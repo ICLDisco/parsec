@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009-2024 The University of Tennessee and The University
+ * Copyright (c) 2009-2025 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  * Copyright (c) 2023-2026 NVIDIA Corporation.  All rights reserved.
@@ -1024,6 +1024,14 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
     if(output->data.remote.dst_count == 0) {
         /* control dep */
         return PARSEC_ITERATE_STOP;
+    }
+    if(PARSEC_DATATYPE_NULL == output->data.remote.dst_datatype) {
+        parsec_fatal("Retrieving the datatype for flow %s of task class %s [dep_datatype_index %x] "
+                     "found count=%d, but the datatype is NULL. Forgetting to set the "
+                     "arena_datatypes in a PTG taskpool is usually the root cause.",
+                     (NULL != dep->flow->name) ? dep->flow->name : "<unnamed>",
+                     newcontext->task_class->name, dep->dep_datatype_index,
+                     output->data.remote.dst_count);
     }
     if(old_dtt != PARSEC_DATATYPE_NULL) {
         /* multiple input deps from the same predecessor exists. Be careful on what format
