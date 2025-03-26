@@ -97,6 +97,12 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(gpu_output_copy PRIVATE "gpu_output_copy.jdf")
   target_link_libraries(gpu_output_copy PRIVATE tests_runtime_common)
 
+  # The completion of a GPU task run by a worker thread instead of the device
+  parsec_addtest_executable(C gpu_shift_completion)
+  target_include_directories(gpu_shift_completion PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_shift_completion PRIVATE "gpu_shift_completion.jdf")
+  target_link_libraries(gpu_shift_completion PRIVATE tests_runtime_common)
+
   # A flow that reads and writes data the runtime creates: RW <- NEW
   parsec_addtest_executable(C gpu_rw_new)
   target_include_directories(gpu_rw_new PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)

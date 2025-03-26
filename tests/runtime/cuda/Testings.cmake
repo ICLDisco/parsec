@@ -102,6 +102,12 @@ if(PARSEC_HAVE_CUDA)
     parsec_addtest_cmd(runtime/cuda/gpu_output_copy:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_output_copy)
     set_tests_properties(runtime/cuda/gpu_output_copy:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
+  if(TARGET gpu_shift_completion)
+    # Self-checking: the result is the exit code. Several threads, so that the
+    # completions run by other threads than the one that manages the device.
+    parsec_addtest_cmd(runtime/cuda/gpu_shift_completion:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_shift_completion --mca runtime_num_cores 4)
+    set_tests_properties(runtime/cuda/gpu_shift_completion:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
   foreach(_name gpu_rw_new gpu_writeback_other)
     if(TARGET ${_name})
       # Self-checking: the result is the exit code.

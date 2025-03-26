@@ -439,9 +439,12 @@ int parsec_update_deps_with_counter_count_task(parsec_taskpool_t *tp,
                                                const parsec_task_t* PARSEC_RESTRICT origin,
                                                const parsec_flow_t* PARSEC_RESTRICT origin_flow,
                                                const parsec_flow_t* PARSEC_RESTRICT dest_flow);
-    
+
+#define PARSEC_CHORE_FLAG_NONE                  0x00
+#define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01
 typedef struct __parsec_internal_incarnation_s {
     int32_t                     type;
+    int32_t                     flags;
     parsec_evaluate_function_t *evaluate;
     parsec_hook_t              *hook;
     char                       *dyld;
@@ -628,6 +631,9 @@ PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
     int16_t                        selected_chore;   \
     uint32_t                       pinned_input_mask; /* Flows whose data_in the body is counted as
                                                        * reading; outlives a hook returning ASYNC. */ \
+    uint32_t                       held_output_mask;  /* Flows whose data_out a device keeps alive until the
+                                                       * completion of the task has run, when the completion is
+                                                       * not run by the device (PARSEC_CHORE_FLAG_SHIFT_COMPLETION). */ \
     parsec_device_module_t        *selected_device;  \
     uint64_t                       load;             \
     struct data_repo_entry_s      *repo_entry; /* The task contains its own data repo entry;
