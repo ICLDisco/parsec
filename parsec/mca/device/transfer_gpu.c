@@ -133,16 +133,19 @@ flow_of_gpu_d2h_task_direct_access( const parsec_gpu_d2h_task_t* this_task,
 static const __parsec_chore_t __gpu_d2h_task_chores[] = {
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     {.type = PARSEC_DEV_CUDA,
+     .flags = PARSEC_CHORE_FLAG_NONE,
      .evaluate = NULL,
      .hook = (parsec_hook_t *) hook_of_gpu_d2h_task},
 #endif
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
     {.type = PARSEC_DEV_HIP,
+     .flags = PARSEC_CHORE_FLAG_NONE,
      .evaluate = NULL,
      .hook = (parsec_hook_t *) hook_of_gpu_d2h_task},
 #endif
 
     {.type = PARSEC_DEV_NONE,
+     .flags = PARSEC_CHORE_FLAG_NONE,
      .evaluate = NULL,
      .hook = (parsec_hook_t *) NULL},   /* End marker */
 };

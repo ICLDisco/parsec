@@ -4039,6 +4039,7 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
             string_arena_add_string(sa, " | PARSEC_DEV_CHORE_ALLOW_BATCH");
         }
         string_arena_add_string(sa, ",\n");
+        string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
         if( NULL == dyld_property ) {
             string_arena_add_string(sa, "      .dyld     = NULL,\n");
         } else {
@@ -4070,7 +4071,7 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
     } while (NULL != body);
     string_arena_add_string(sa,
                             "    { .type     = PARSEC_DEV_NONE,\n"
-                            "      .evaluate = NULL,\n"
+                            "      .flags    = PARSEC_CHORE_FLAG_NONE,\n"
                             "      .hook     = (parsec_hook_t*)NULL },  /* End marker */\n"
                             "};\n\n");
 }

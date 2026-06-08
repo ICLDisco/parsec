@@ -212,6 +212,7 @@ testing_hook_of_dtd_task(parsec_execution_stream_t *es,
  */
 static __parsec_chore_t dtd_chore_for_testing =
         {.type      = PARSEC_DEV_CPU,
+         .flags     = PARSEC_CHORE_FLAG_NONE,
          .evaluate  = NULL,
          .hook      = (parsec_hook_t*)testing_hook_of_dtd_task };
 

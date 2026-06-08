@@ -102,9 +102,11 @@ parsec_empty_function_without_arguments(parsec_execution_stream_t *es,
 
 static const __parsec_chore_t __parsec_generic_startup_chores[] = {
     {.type = PARSEC_DEV_CPU,
+     .flags = PARSEC_CHORE_FLAG_NONE,
      .evaluate = NULL,
      .hook = (parsec_hook_t *) parsec_empty_function_without_arguments},  /* To be replaced at runtime with the correct point to the startup tasks */
     {.type = PARSEC_DEV_NONE,
+     .flags = PARSEC_CHORE_FLAG_NONE,
      .evaluate = NULL,
      .hook = (parsec_hook_t *) NULL},                                     /* End marker */
 };
