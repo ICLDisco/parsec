@@ -19,6 +19,7 @@ parsec_addtest_cmd(dsl/dtd/task_insertion ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_
 parsec_addtest_cmd(dsl/dtd/war ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war)
 parsec_addtest_cmd(dsl/dtd/reader_release ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_reader_release)
 parsec_addtest_cmd(dsl/dtd/war_loop:cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 0)
+parsec_addtest_cmd(dsl/dtd/graph_replay ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_graph_replay)
 parsec_addtest_cmd(dsl/dtd/interleave_actions ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_interleave_actions)
 # Few tasks and one rep: as a test this checks that every way of reading a
 # task's arguments returns the values that were inserted. Give it a realistic

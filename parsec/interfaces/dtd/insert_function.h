@@ -537,6 +537,99 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
                                        int device_type,
                                        ...);
 
+/**
+ * @defgroup DTD_GRAPH DTD record and replay
+ * @ingroup DTD_INTERFACE
+ *
+ * Record a sequence of DTD insertions once, resolve its dependencies once, and
+ * launch the whole set of tasks again with a single call, without paying the
+ * insertion cost a second time. See docs/design/dtd-record-replay.md.
+ *
+ * Usage:
+ * @code
+ *   parsec_dtd_graph_begin_capture(tp);
+ *   parsec_dtd_insert_task(tp, ...);          // recorded, not executed
+ *   parsec_dtd_insert_task(tp, ...);
+ *   parsec_dtd_graph_end_capture(tp, &graph);
+ *
+ *   for(iteration ...) {
+ *       parsec_dtd_graph_launch(graph);       // all tasks, one call
+ *       parsec_taskpool_wait(tp);
+ *   }
+ *   parsec_dtd_graph_destroy(graph);
+ * @endcode
+ *
+ * Current restrictions (see the design document for the rationale):
+ *  - single process only (nb_nodes == 1), CPU task classes only;
+ *  - the taskpool must be quiescent (no task in flight) when capture begins,
+ *    and no task using the same tiles may be inserted while a launch is
+ *    running;
+ *  - capture is driven by a single thread, and tasks must not be inserted
+ *    from within a task body while capturing;
+ *  - the captured tasks keep the parameter values, tiles and priorities they
+ *    were inserted with, there is no way yet to change them between launches;
+ *  - a task may not name the same tile in two of its flows;
+ *  - PARSEC_ATOMIC_WRITE flows cannot be captured;
+ *  - a data flush issued while capturing (parsec_dtd_data_flush(),
+ *    parsec_dtd_data_flush_all()) is recorded as a node of the graph: it runs
+ *    at every launch, ordered after all the previous users of the tile by the
+ *    usual data dependencies. The tile leaves the data collection at capture
+ *    time, no later task may use it, and the graph keeps it alive until it is
+ *    destroyed. A flush of a tile the graph never touched is the regular
+ *    flush and runs immediately;
+ *  - tiles flushed outside the capture must not be launched again; the
+ *    taskpool must not be freed with a graph attached (leftover graphs are
+ *    destroyed with the taskpool).
+ * @{
+ */
+
+/** Opaque handle on a recorded set of DTD tasks. */
+typedef struct parsec_dtd_graph_s parsec_dtd_graph_t;
+
+/**
+ * Start recording. From now on, until parsec_dtd_graph_end_capture(), every
+ * task inserted into @p tp is recorded in the graph instead of being
+ * scheduled.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM if @p tp is not a DTD taskpool
+ *         attached to a context, PARSEC_ERR_EXISTS if a capture is already in
+ *         progress, PARSEC_ERR_NOT_SUPPORTED in a multi-process run.
+ */
+int parsec_dtd_graph_begin_capture(parsec_taskpool_t *tp);
+
+/**
+ * Stop recording, resolve the dependencies between the recorded tasks and
+ * return the graph in @p graph. Nothing has been executed at this point.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if no capture is in progress.
+ */
+int parsec_dtd_graph_end_capture(parsec_taskpool_t *tp, parsec_dtd_graph_t **graph);
+
+/**
+ * Schedule every task of the graph. The caller then waits on the taskpool
+ * (parsec_taskpool_wait) exactly as it would after inserting the same tasks.
+ * The graph can be launched again once that wait has returned.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, or
+ *         PARSEC_ERR_EXISTS if the previous launch has not completed.
+ */
+int parsec_dtd_graph_launch(parsec_dtd_graph_t *graph);
+
+/**
+ * Release the graph and the tasks it holds. It must not be running.
+ */
+int parsec_dtd_graph_destroy(parsec_dtd_graph_t *graph);
+
+/** Number of tasks recorded in the graph. */
+int parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph);
+
+/** Number of dependencies (edges) between recorded tasks. */
+int parsec_dtd_graph_nb_edges(const parsec_dtd_graph_t *graph);
+
+/**
+ * @}
+ */
+
 void
 parsec_dtd_register_task_class(parsec_taskpool_t *tp,
                                uint64_t key,

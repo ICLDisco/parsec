@@ -204,6 +204,11 @@ struct parsec_dtd_task_s {
     parsec_dtd_task_atomic_write_t atomic_write;
     /* for testing PTG inserting task in DTD */
     parsec_task_t  *orig_task;
+    /* Set when the task belongs to a recorded graph (dtd_graph.c). Such a task
+     * is owned by the graph, is never returned to its mempool when it
+     * completes, and has its dependencies released from the graph's tables. */
+    struct parsec_dtd_graph_s   *graph;
+    int32_t                      graph_index;
 };
 
 /* For creating objects of class parsec_dtd_task_t */
@@ -302,6 +307,10 @@ struct parsec_dtd_taskpool_s {
     parsec_mempool_t            *hash_table_bucket_mempool;
     parsec_hash_table_t         *task_hash_table;
     parsec_hash_table_t         *function_h_table;
+    /* Record and replay: the graph being captured (NULL when not capturing),
+     * and all the live graphs of this taskpool, linked through their next field. */
+    struct parsec_dtd_graph_s   *graph_capture;
+    struct parsec_dtd_graph_s   *graphs;
     /* from here to end is for the testing interface */
     struct hook_info             actual_hook[PARSEC_DTD_NB_TASK_CLASSES];
 };
@@ -473,6 +482,32 @@ parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp);
 
 int
 set_deps_for_flush_task(const parsec_task_class_t *tc);
+
+/* Record and replay (dtd_graph.c). */
+
+/** Record a freshly created task instead of resolving and scheduling it. The
+ *  graph takes ownership of the task. */
+void
+parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *tp, parsec_dtd_task_t *task);
+
+/** Record the flush of a tile during a capture, as a node ordered after all
+ *  the previous users of the tile. Returns 0, and does nothing, if the graph
+ *  never touched the tile (the caller then flushes it the regular way). */
+int
+parsec_dtd_graph_capture_flush(struct parsec_dtd_graph_s *graph, parsec_dtd_tile_t *tile);
+
+/** Release the dependencies of a completed graph task and schedule the
+ *  successors that became ready. */
+void
+parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *task);
+
+/** A graph task has completed and is done with the runtime. */
+void
+parsec_dtd_graph_task_done(parsec_dtd_task_t *task);
+
+/** Destroy every graph still attached to the taskpool. */
+void
+parsec_dtd_graph_taskpool_fini(parsec_dtd_taskpool_t *tp);
 
 void
 parsec_dtd_fini();
