@@ -829,6 +829,9 @@ void parsec_dtd_taskpool_constructor(parsec_dtd_taskpool_t *tp)
 
     parsec_atomic_lock_init(&tp->task_class_lock);
 
+    tp->graph_capture = NULL;
+    tp->graphs = NULL;
+
     dtd_task_hash_table_create(tp, parsec_dtd_task_hash_table_size);
 
     tp->function_h_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
@@ -875,6 +878,9 @@ void
 parsec_dtd_taskpool_destructor(parsec_dtd_taskpool_t *tp)
 {
     uint32_t i;
+
+    /* Recorded tasks live in the task-class mempools destroyed below. */
+    parsec_dtd_graph_taskpool_fini(tp);
 
     if(NULL != tp->super.context) { /* Initialized only if taskpool startup hook ran */
         /* The taskpool is just out of a wait and is ready to receive new tasks at this time, so it has a termination detector */
@@ -2549,6 +2555,17 @@ parsec_dtd_release_deps_handing(parsec_execution_stream_t *es,
 
     assert(NULL != es);
 
+    /* Only the completion of a local task hands over a task of ours: what the communication engine
+     * passes for a remote activation is a bare task, with no DTD fields behind it. */
+    if( (action_mask & PARSEC_ACTION_COMPLETE_LOCAL_TASK) &&
+        NULL != ((parsec_dtd_task_t *)this_task)->graph ) {
+        /* A recorded task: the successors come from the graph tables. */
+        PARSEC_PINS(es, RELEASE_DEPS_BEGIN, this_task);
+        parsec_dtd_graph_release_deps(es, (parsec_dtd_task_t *)this_task);
+        PARSEC_PINS(es, RELEASE_DEPS_END, this_task);
+        return 0;
+    }
+
     PARSEC_PINS(es, RELEASE_DEPS_BEGIN, this_task);
 #if defined(DISTRIBUTED)
     arg.remote_deps = deps;
@@ -2735,6 +2752,15 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
                                    parsec_task_t *this_task)
 {
     parsec_taskpool_t *tp = this_task->taskpool;
+
+    if( NULL != ((parsec_dtd_task_t *)this_task)->graph ) {
+        /* A recorded task stays with its graph, ready for the next launch.
+         * The graph is told first, so that a waiter released by the
+         * termination detector never sees the launch as still running. */
+        parsec_dtd_graph_task_done((parsec_dtd_task_t *)this_task);
+        tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
+        return PARSEC_HOOK_RETURN_DONE;
+    }
 
     /*
      * Return the task to its task-class mempool before decrementing the
@@ -3636,6 +3662,8 @@ parsec_dtd_create_task_with_id(parsec_dtd_taskpool_t *dtd_tp, parsec_task_class_
     assert(this_task->super.super.super.obj_reference_count == 1);
 
     this_task->orig_task = NULL;
+    this_task->graph = NULL;
+    this_task->graph_index = -1;
     this_task->super.taskpool = (parsec_taskpool_t *)dtd_tp;
     this_task->ht_item.key = (parsec_key_t)(uintptr_t)task_id;
     /* this is needed for grapher to work properly */
@@ -3877,6 +3905,16 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
     int should_block = 0;
     parsec_dtd_tile_t *tile = NULL;
     parsec_dtd_atomic_write_check_task(this_task);
+
+    if( NULL != dtd_tp->graph_capture ) {
+        /* Recording: keep the task, resolve nothing, schedule nothing. */
+#if defined(PARSEC_PROF_TRACE)
+        if( parsec_dtd_profile_verbose )
+            parsec_profiling_ts_trace_flags_info_fn(insert_task_trace_keyout, 0, dtd_tp->super.taskpool_id, NULL, NULL, 0);
+#endif
+        parsec_dtd_graph_capture_task(dtd_tp, this_task);
+        return;
+    }
 
     /* Retaining every remote_task */
     if( parsec_dtd_task_is_remote(this_task)) {
