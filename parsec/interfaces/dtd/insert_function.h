@@ -566,8 +566,10 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
  *    running;
  *  - capture is driven by a single thread, and tasks must not be inserted
  *    from within a task body while capturing;
- *  - the captured tasks keep the parameter values, tiles and priorities they
- *    were inserted with, there is no way yet to change them between launches;
+ *  - the captured tasks keep the parameter values and tiles they were inserted
+ *    with, there is no way yet to change them between launches. Their
+ *    priorities are the ones they were inserted with until
+ *    parsec_dtd_graph_assign_priorities() is called;
  *  - a task may not name the same tile in two of its flows;
  *  - PARSEC_ATOMIC_WRITE flows cannot be captured;
  *  - a data flush issued while capturing (parsec_dtd_data_flush(),
@@ -625,6 +627,65 @@ int parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph);
 
 /** Number of dependencies (edges) between recorded tasks. */
 int parsec_dtd_graph_nb_edges(const parsec_dtd_graph_t *graph);
+
+/**
+ * Cost of a recorded task, in whatever unit the caller prefers (nanoseconds,
+ * flops, ...), as long as it is the same for every task. It may look at the
+ * task class and at the parameters of the task. A negative value counts as 0.
+ */
+typedef int32_t (*parsec_dtd_graph_cost_fn_t)(const parsec_task_t *task, void *cost_arg);
+
+/**
+ * Drive the schedule along the critical path: every task gets, on top of the
+ * priority it was inserted with, the length of the longest chain of tasks that
+ * starts with it, so that the tasks that hold up the most work run first. The
+ * chain follows every dependency, including the ones that only order a write
+ * after the reads of the previous value.
+ *
+ * It can be called as often as needed, it always starts from the priorities
+ * the tasks were inserted with. When the longest chain does not fit in a
+ * priority all the lengths are scaled down together, which keeps their order.
+ *
+ * @param[in]  graph          a finished graph that is not running
+ * @param[in]  cost           cost of each task, NULL to count every task as 1
+ * @param[in]  cost_arg       handed back to @p cost
+ * @param[out] critical_path  if not NULL, length of the longest chain, in the
+ *                            unit of @p cost and before any scaling
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, or
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_assign_priorities(parsec_dtd_graph_t *graph,
+                                       parsec_dtd_graph_cost_fn_t cost, void *cost_arg,
+                                       int64_t *critical_path);
+
+/**
+ * Time the tasks of the following launches, from the moment their input is
+ * ready to the moment their body is done. The last duration of every task is
+ * kept. A task that declines (PARSEC_HOOK_RETURN_AGAIN) is charged the time it
+ * waited to be run again. Timing costs two clock reads per task.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable);
+
+/**
+ * Same as parsec_dtd_graph_assign_priorities() with the durations measured by
+ * the last launch (see parsec_dtd_graph_set_timing()) as costs. Typical use:
+ * time one launch, assign, and keep launching.
+ *
+ * @param[out] critical_path_ns  if not NULL, length of the longest chain in
+ *                               nanoseconds, before any scaling
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND
+ *         if some task has never been timed.
+ */
+int parsec_dtd_graph_assign_priorities_from_timing(parsec_dtd_graph_t *graph,
+                                                   int64_t *critical_path_ns);
+
+/** Priority a task of the graph will be launched with. */
+int parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index,
+                                       int32_t *priority);
 
 /**
  * @}

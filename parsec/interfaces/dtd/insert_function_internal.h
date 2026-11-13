@@ -501,6 +501,10 @@ parsec_dtd_graph_capture_flush(struct parsec_dtd_graph_s *graph, parsec_dtd_tile
 void
 parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *task);
 
+/** A graph task is about to run its body: start its clock if the graph is timed. */
+void
+parsec_dtd_graph_task_started(parsec_dtd_task_t *task);
+
 /** A graph task has completed and is done with the runtime. */
 void
 parsec_dtd_graph_task_done(parsec_dtd_task_t *task);

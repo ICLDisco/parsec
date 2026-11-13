@@ -2413,6 +2413,10 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
     int current_dep, op_type_on_current_flow;
     parsec_dtd_task_t *current_task = (parsec_dtd_task_t *)this_task;
 
+    if( NULL != current_task->graph ) {
+        parsec_dtd_graph_task_started(current_task);
+    }
+
     for( current_dep = 0; current_dep < current_task->super.task_class->nb_flows; current_dep++ ) {
         parsec_data_copy_t *copy;
         op_type_on_current_flow = ((FLOW_OF(current_task, current_dep))->op_type & PARSEC_GET_OP_TYPE);
