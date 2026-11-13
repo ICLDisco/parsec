@@ -906,6 +906,398 @@ scenario_timing(parsec_context_t *context)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: parameters changed between launches                             */
+/* ------------------------------------------------------------------------- */
+
+#define PARAM_NB_TILES     3
+#define PARAM_NB_TASKS     60
+#define PARAM_NB_LAUNCHES  5
+#define PARAM_SHARED_LABEL 1000
+#define PARAM_SALT_INDEX   1   /* tile first, then the salt: position in the insertion call */
+
+static int
+salt_for(int launch, int task)
+{
+    return launch * 1000 + task * 7;
+}
+
+static int
+body_add_reference(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    int *cell;
+    parsec_dtd_unpack_args(this_task, &cell);
+    (void)parsec_atomic_fetch_add_int64((volatile int64_t *)&value_sum, *cell);
+    (void)parsec_atomic_fetch_inc_int32(&bodies_executed);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+scenario_update_values(parsec_context_t *context)
+{
+    static const char *name = "update_values";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, PARAM_NB_TILES);
+    const int arena = fixture.arena;
+
+    /* A chain of order-sensitive updates over three tiles: any salt that does
+     * not reach its task changes the final value. Every task has a label of its
+     * own, except every tenth one: those share a label and are updated together. */
+    int salts[PARAM_NB_TASKS];
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int task = 0; task < PARAM_NB_TASKS; task++ ) {
+        salts[task] = salt_for(0, task);
+        rc = parsec_dtd_graph_set_next_label(fixture.taskpool, (0 == task % 10) ? PARAM_SHARED_LABEL : task);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_set_next_label");
+        parsec_dtd_insert_task(fixture.taskpool, body_inc, 0, PARSEC_DEV_CPU, "Inc",
+                               PASSED_BY_REF, tile_of(&fixture, task % PARAM_NB_TILES),
+                               PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               sizeof(int), &salts[task], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    for( int launch = 0; launch < PARAM_NB_LAUNCHES; launch++ ) {
+        uint32_t expected[PARAM_NB_TILES];
+        for( int tile = 0; tile < PARAM_NB_TILES; tile++ ) {
+            expected[tile] = initial_value(tile);
+            *tile_storage(&fixture, tile) = expected[tile];
+        }
+        for( int task = 0; task < PARAM_NB_TASKS; task++ ) {
+            const int salt = salt_for(launch, task);
+            const int label = (0 == task % 10) ? PARAM_SHARED_LABEL : task;
+            if( 0 == task % 10 && task != 0 ) {
+                continue;  /* the shared label is set once, below */
+            }
+            int nb_updated = -1;
+            rc = parsec_dtd_graph_set_value(graph, label, PARAM_SALT_INDEX, &salt, sizeof(salt), &nb_updated);
+            failures += expect(PARSEC_SUCCESS == rc, name, "set_value succeeds");
+            failures += expect(nb_updated == ((0 == task) ? PARAM_NB_TASKS / 10 : 1), name,
+                               "the number of tasks updated is the number that carry the label");
+        }
+        /* The tasks that share a label got the value of task 0 for this launch:
+         * the reference does the same. */
+        for( int task = 0; task < PARAM_NB_TASKS; task++ ) {
+            const int salt = salt_for(launch, (0 == task % 10) ? 0 : task);
+            expected[task % PARAM_NB_TILES] = apply_inc(expected[task % PARAM_NB_TILES], salt);
+        }
+        bodies_executed = 0;
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+        failures += expect(PARAM_NB_TASKS == bodies_executed, name, "every task ran");
+        for( int tile = 0; tile < PARAM_NB_TILES; tile++ ) {
+            if( expected[tile] != *tile_storage(&fixture, tile) ) {
+                parsec_output(0, "[%s] FAILED: launch %d, tile %d holds %u, expected %u\n",
+                              name, launch, tile, *tile_storage(&fixture, tile), expected[tile]);
+                failures++;
+            }
+        }
+    }
+
+    /* What is refused. */
+    int salt = 1, nb_updated = 99;
+    long wrong_size_value = 1;
+    failures += expect(PARSEC_ERR_NOT_FOUND == parsec_dtd_graph_set_value(graph, 424242, PARAM_SALT_INDEX, &salt,
+                                                                          sizeof(salt), &nb_updated) && 0 == nb_updated,
+                       name, "a label nobody carries is not found");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 1, PARAM_SALT_INDEX, &wrong_size_value,
+                                                                          sizeof(wrong_size_value), NULL),
+                       name, "a value of another size is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 1, 0, &salt, sizeof(salt), NULL),
+                       name, "a tile is not a value");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 1, 2, &salt, sizeof(salt), NULL),
+                       name, "a position past the last argument is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 1, -1, &salt, sizeof(salt), NULL),
+                       name, "a negative position is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 1, PARAM_SALT_INDEX, NULL, sizeof(salt), NULL),
+                       name, "no value is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, INT64_MIN, PARAM_SALT_INDEX, &salt,
+                                                                          sizeof(salt), NULL),
+                       name, "INT64_MIN is not a label");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(NULL, 1, PARAM_SALT_INDEX, &salt,
+                                                                          sizeof(salt), NULL),
+                       name, "no graph is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_next_label(fixture.taskpool, 5), name,
+                       "a label cannot be set outside a capture");
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+
+    /* Nothing changes unless every task of the label accepts the value: one
+     * task takes the position, the other has nothing there. */
+    int increment_salt = 1, plain_value = 10;
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    (void)parsec_dtd_graph_set_next_label(fixture.taskpool, 5);
+    parsec_dtd_insert_task(fixture.taskpool, body_inc, 0, PARSEC_DEV_CPU, "Inc",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                           sizeof(int), &increment_salt, PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);
+    (void)parsec_dtd_graph_set_next_label(fixture.taskpool, 5);
+    parsec_dtd_insert_task(fixture.taskpool, body_add_value, 0, PARSEC_DEV_CPU, "AddValue",
+                           sizeof(int), &plain_value, PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+    int new_salt = 500;
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 5, PARAM_SALT_INDEX, &new_salt,
+                                                                          sizeof(new_salt), &nb_updated) && 0 == nb_updated,
+                       name, "a label shared by tasks that do not all accept the update is rejected");
+    *tile_storage(&fixture, 0) = 20;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(apply_inc(20, 1) == *tile_storage(&fixture, 0), name,
+                       "the task that would have accepted it kept its value");
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+
+    fixture_fini(&fixture);
+    return failures;
+}
+
+static int
+scenario_update_references(parsec_context_t *context)
+{
+    static const char *name = "update_references";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1);
+
+    int first_cell = 3, second_cell = 100;
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int task = 0; task < 4; task++ ) {
+        (void)parsec_dtd_graph_set_next_label(fixture.taskpool, 7);
+        parsec_dtd_insert_task(fixture.taskpool, body_add_reference, 0, PARSEC_DEV_CPU, "AddReference",
+                               sizeof(int), &first_cell, PARSEC_REF,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    value_sum = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(4 * 3 == value_sum, name, "the recorded reference is used at the first launch");
+
+    int nb_updated = 0;
+    rc = parsec_dtd_graph_set_reference(graph, 7, 0, &second_cell, &nb_updated);
+    failures += expect(PARSEC_SUCCESS == rc && 4 == nb_updated, name, "set_reference updates every labeled task");
+    value_sum = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(4 * 100 == value_sum, name, "the new reference is used");
+
+    int value = 1;
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_set_value(graph, 7, 0, &value, sizeof(value), NULL), name,
+                       "a reference is not a value");
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Scenario: tiles renamed between launches                                  */
+/* ------------------------------------------------------------------------- */
+
+#define REBIND_NB_ROLES   3
+#define REBIND_NB_TILES   5     /* the roles, and spares to move to */
+#define REBIND_NB_STEPS   12
+
+typedef struct {
+    parsec_dtd_tile_t *tile[REBIND_NB_ROLES];       /* what each role is bound to now */
+    int                physical[REBIND_NB_ROLES];   /* the position of that tile in the collection */
+} binding_t;
+
+static int
+check_rebind(parsec_dtd_graph_t *graph, int expected_rc, int count,
+             parsec_dtd_tile_t *const from[], parsec_dtd_tile_t *const to[],
+             const char *name, const char *what)
+{
+    return expect(expected_rc == parsec_dtd_graph_rebind_tiles(graph, count, from, to), name, what);
+}
+
+static int
+refcount_of(parsec_dtd_tile_t *tile)
+{
+    return (int)tile->super.super.obj_reference_count;
+}
+
+/* Run the graph with its roles bound as given, from the initial values, and
+ * compare the three tiles with a sequential execution. */
+static int
+launch_and_compare(parsec_dtd_graph_t *graph, fixture_t *fixture, const binding_t *binding,
+                   const char *name, const char *what)
+{
+    int failures = 0, rc;
+    uint32_t role_value[REBIND_NB_ROLES];
+    for( int role = 0; role < REBIND_NB_ROLES; role++ ) {
+        role_value[role] = initial_value(binding->physical[role]);
+        *tile_storage(fixture, binding->physical[role]) = role_value[role];
+    }
+    for( int step = 0; step < REBIND_NB_STEPS; step++ ) {
+        role_value[1] = apply_mix(role_value[1], role_value[0], role_value[2], step);
+        role_value[0] = apply_inc(role_value[0], step);
+        role_value[2] = apply_mix(role_value[2], role_value[1], role_value[0], step);
+    }
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(fixture);
+    for( int role = 0; role < REBIND_NB_ROLES; role++ ) {
+        if( role_value[role] != *tile_storage(fixture, binding->physical[role]) ) {
+            parsec_output(0, "[%s] FAILED: %s (role %d on tile %d holds %u, expected %u)\n", name, what, role,
+                          binding->physical[role], *tile_storage(fixture, binding->physical[role]), role_value[role]);
+            failures++;
+        }
+    }
+    return failures;
+}
+
+static int
+scenario_rebind_tiles(parsec_context_t *context)
+{
+    static const char *name = "rebind_tiles";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, REBIND_NB_TILES);
+    const int arena = fixture.arena;
+
+    binding_t binding = { { NULL }, { 0, 1, 2 } };
+    for( int role = 0; role < REBIND_NB_ROLES; role++ ) {
+        binding.tile[role] = tile_of(&fixture, binding.physical[role]);
+    }
+    parsec_dtd_tile_t *spare_a = tile_of(&fixture, 3), *spare_b = tile_of(&fixture, 4);
+
+    /* Three roles, every step touches all of them, in an order that matters. */
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    int steps[REBIND_NB_STEPS];
+    for( int step = 0; step < REBIND_NB_STEPS; step++ ) {
+        steps[step] = step;
+        parsec_dtd_insert_task(fixture.taskpool, body_mix, 0, PARSEC_DEV_CPU, "Mix",
+                               PASSED_BY_REF, binding.tile[1], PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               PASSED_BY_REF, binding.tile[0], PARSEC_INPUT | arena,
+                               PASSED_BY_REF, binding.tile[2], PARSEC_INPUT | arena,
+                               sizeof(int), &steps[step], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+        parsec_dtd_insert_task(fixture.taskpool, body_inc, 0, PARSEC_DEV_CPU, "Inc",
+                               PASSED_BY_REF, binding.tile[0], PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               sizeof(int), &steps[step], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+        parsec_dtd_insert_task(fixture.taskpool, body_mix, 0, PARSEC_DEV_CPU, "Mix",
+                               PASSED_BY_REF, binding.tile[2], PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               PASSED_BY_REF, binding.tile[1], PARSEC_INPUT | arena,
+                               PASSED_BY_REF, binding.tile[0], PARSEC_INPUT | arena,
+                               sizeof(int), &steps[step], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    failures += launch_and_compare(graph, &fixture, &binding, name, "as recorded");
+
+    /* Every mapping that is not a renaming is refused and leaves the graph as it was. */
+    {
+        parsec_dtd_tile_t *only_unused[1] = { spare_a };
+        parsec_dtd_tile_t *any_target[1] = { spare_b };
+        failures += check_rebind(graph, PARSEC_ERR_NOT_FOUND, 1, only_unused, any_target,
+                                 name, "a tile the graph does not use cannot be renamed");
+
+        parsec_dtd_tile_t *from_one[1] = { binding.tile[0] };
+        parsec_dtd_tile_t *onto_a_staying_tile[1] = { binding.tile[1] };
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, 1, from_one, onto_a_staying_tile,
+                                 name, "a tile cannot take the place of one that stays");
+
+        parsec_dtd_tile_t *from_two[2] = { binding.tile[0], binding.tile[1] };
+        parsec_dtd_tile_t *the_same_twice[2] = { spare_a, spare_a };
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, 2, from_two, the_same_twice,
+                                 name, "two tiles cannot become one");
+
+        parsec_dtd_tile_t *named_twice[2] = { binding.tile[0], binding.tile[0] };
+        parsec_dtd_tile_t *two_targets[2] = { spare_a, spare_b };
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, 2, named_twice, two_targets,
+                                 name, "a tile cannot be renamed twice");
+
+        parsec_dtd_tile_t *with_null[2] = { binding.tile[0], NULL };
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, 2, with_null, two_targets,
+                                 name, "no tile is rejected");
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, -1, from_two, two_targets,
+                                 name, "a negative count is rejected");
+        failures += check_rebind(graph, PARSEC_SUCCESS, 0, NULL, NULL,
+                                 name, "nothing to rename is fine");
+        failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_rebind_tiles(NULL, 1, from_one, onto_a_staying_tile),
+                           name, "no graph is rejected");
+
+        /* A mapping with a good start and a bad end must not rename the good start. */
+        parsec_dtd_tile_t *good_then_bad_to[2] = { spare_a, binding.tile[2] };
+        failures += check_rebind(graph, PARSEC_ERR_BAD_PARAM, 2, from_two, good_then_bad_to,
+                                 name, "a mapping that is only partly valid is refused whole");
+    }
+    failures += launch_and_compare(graph, &fixture, &binding, name, "after the refused renamings");
+
+    /* Ping-pong: rename the roles to a rotating set of five tiles, keeping two,
+     * bringing one new tile in and letting one go. */
+    for( int round = 1; round <= REBIND_NB_TILES; round++ ) {
+        int next_physical[REBIND_NB_ROLES];
+        parsec_dtd_tile_t *next_tile[REBIND_NB_ROLES];
+        for( int role = 0; role < REBIND_NB_ROLES; role++ ) {
+            next_physical[role] = (binding.physical[role] + 1) % REBIND_NB_TILES;
+            next_tile[role] = tile_of(&fixture, next_physical[role]);
+        }
+        const int leaving = refcount_of(binding.tile[0]);
+        const int arriving = refcount_of(next_tile[REBIND_NB_ROLES - 1]);
+        const int staying = refcount_of(binding.tile[1]);
+
+        rc = parsec_dtd_graph_rebind_tiles(graph, REBIND_NB_ROLES, binding.tile, next_tile);
+        failures += expect(PARSEC_SUCCESS == rc, name, "a rotation of the tiles is a valid renaming");
+        failures += expect(refcount_of(binding.tile[0]) == leaving - 1, name, "the tile that leaves gives its reference back");
+        failures += expect(refcount_of(next_tile[REBIND_NB_ROLES - 1]) == arriving + 1, name,
+                           "the tile that comes in is held by the graph");
+        failures += expect(refcount_of(binding.tile[1]) == staying, name, "a tile that stays in the graph keeps its reference");
+
+        for( int role = 0; role < REBIND_NB_ROLES; role++ ) {
+            binding.tile[role] = next_tile[role];
+            binding.physical[role] = next_physical[role];
+        }
+        failures += launch_and_compare(graph, &fixture, &binding, name, "after a rotation");
+    }
+
+    /* Swapping two roles is allowed: ping-pong buffers. */
+    {
+        parsec_dtd_tile_t *swap_from[2] = { binding.tile[0], binding.tile[1] };
+        parsec_dtd_tile_t *swap_to[2]   = { binding.tile[1], binding.tile[0] };
+        const int count_before_0 = refcount_of(binding.tile[0]), count_before_1 = refcount_of(binding.tile[1]);
+        rc = parsec_dtd_graph_rebind_tiles(graph, 2, swap_from, swap_to);
+        failures += expect(PARSEC_SUCCESS == rc, name, "swapping two tiles is a valid renaming");
+        failures += expect(refcount_of(binding.tile[0]) == count_before_0 && refcount_of(binding.tile[1]) == count_before_1,
+                           name, "swapping tiles does not change what the graph holds");
+        parsec_dtd_tile_t *swapped = binding.tile[0];
+        binding.tile[0] = binding.tile[1];
+        binding.tile[1] = swapped;
+        const int swapped_physical = binding.physical[0];
+        binding.physical[0] = binding.physical[1];
+        binding.physical[1] = swapped_physical;
+        failures += launch_and_compare(graph, &fixture, &binding, name, "after swapping two roles");
+    }
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Scenario: error codes, relaunch and destroy while running                 */
 /* ------------------------------------------------------------------------- */
 
@@ -989,6 +1381,11 @@ scenario_busy_and_errors(parsec_context_t *context)
                            "changing the priorities of a graph that is running is rejected");
         failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_set_timing(graph, 1), name,
                            "changing the timing of a graph that is running is rejected");
+        int unused_salt = 0;
+        failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_set_value(graph, 1, 0, &unused_salt, sizeof(int), NULL), name,
+                           "changing the values of a graph that is running is rejected");
+        failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_rebind_tiles(graph, 0, NULL, NULL), name,
+                           "renaming the tiles of a graph that is running is rejected");
         gate_is_open = 1;
         wait_for_taskpool(&fixture);
         failures += expect(!gate_timed_out, name, "the gate was opened in time");
@@ -1228,6 +1625,9 @@ int main(int argc, char **argv)
     failures += scenario_priorities(parsec);
     failures += scenario_priority_order(parsec);
     failures += scenario_timing(parsec);
+    failures += scenario_update_values(parsec);
+    failures += scenario_update_references(parsec);
+    failures += scenario_rebind_tiles(parsec);
     failures += scenario_busy_and_errors(parsec);
     failures += scenario_again(parsec);
     failures += scenario_tile_lifetime(parsec);

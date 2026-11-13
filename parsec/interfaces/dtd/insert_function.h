@@ -566,10 +566,14 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
  *    running;
  *  - capture is driven by a single thread, and tasks must not be inserted
  *    from within a task body while capturing;
- *  - the captured tasks keep the parameter values and tiles they were inserted
- *    with, there is no way yet to change them between launches. Their
- *    priorities are the ones they were inserted with until
- *    parsec_dtd_graph_assign_priorities() is called;
+ *  - what a launch works on can be changed between launches, within limits
+ *    that keep the recorded dependencies valid: the value or the reference
+ *    parameters of tasks the caller labeled while recording
+ *    (parsec_dtd_graph_set_next_label(), parsec_dtd_graph_set_value(),
+ *    parsec_dtd_graph_set_reference()), and the tiles, by renaming them all at
+ *    once (parsec_dtd_graph_rebind_tiles()). Which tasks run, in which order
+ *    and on which flows cannot change. Priorities are the ones the tasks were
+ *    inserted with until parsec_dtd_graph_assign_priorities() is called;
  *  - a task may not name the same tile in two of its flows;
  *  - PARSEC_ATOMIC_WRITE flows cannot be captured;
  *  - a data flush issued while capturing (parsec_dtd_data_flush(),
@@ -621,6 +625,62 @@ int parsec_dtd_graph_launch(parsec_dtd_graph_t *graph);
  * Release the graph and the tasks it holds. It must not be running.
  */
 int parsec_dtd_graph_destroy(parsec_dtd_graph_t *graph);
+
+/**
+ * Give a label to the next task recorded, so that its parameters can be
+ * changed later without knowing where it ended up in the graph. Several tasks
+ * may carry the same label, they are then updated together. A label applies to
+ * one task only: set it again for the next one. A data flush recorded on the way
+ * does not take it. Any value but INT64_MIN is accepted.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if no capture is in progress
+ *         on @p tp or the label is not valid.
+ */
+int parsec_dtd_graph_set_next_label(parsec_taskpool_t *tp, int64_t label);
+
+/**
+ * Change the value of a PARSEC_VALUE argument of every task labeled @p label.
+ * @p param_index is the position of the argument in the insertion call, tiles
+ * included, counting from 0: the same position parsec_dtd_unpack_args() uses.
+ * The new value must have the size of the one recorded. Nothing is changed
+ * unless all the tasks accept it.
+ *
+ * @param[out] nb_updated  if not NULL, the number of tasks changed
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM (invalid graph, value, position,
+ *         size, or the argument is not a PARSEC_VALUE), PARSEC_ERR_NOT_FOUND (no
+ *         task has this label) or PARSEC_ERR_EXISTS (the graph is running).
+ */
+int parsec_dtd_graph_set_value(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                               const void *value, size_t size, int *nb_updated);
+
+/**
+ * Same for a PARSEC_REF argument: the tasks labeled @p label get a new
+ * pointer. The caller keeps the memory alive for as long as the graph can be
+ * launched.
+ */
+int parsec_dtd_graph_set_reference(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                                   void *reference, int *nb_updated);
+
+/**
+ * Rename tiles: from the next launch on, every task of the graph that used
+ * from[i] uses to[i]. The dependencies are the recorded ones, so the mapping
+ * must keep them true: it has to be a renaming of the tiles of the graph.
+ *   - every from[i] is a tile of the graph, named once;
+ *   - the to[i] are all different;
+ *   - a to[i] that is a tile of the graph is also one of the from[j], which
+ *     allows to swap tiles (ping-pong buffers); a to[i] that the graph does not
+ *     use is free to take the place;
+ *   - none of the tiles was flushed, in or out of the graph.
+ * The new tiles must hold data of the type the flows were recorded with. Nothing
+ * is changed unless the whole mapping is accepted. The graph takes a reference
+ * on the tiles that come in and gives back one on those that leave.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM (invalid graph or mapping),
+ *         PARSEC_ERR_NOT_FOUND (a from[i] is not used by the graph) or
+ *         PARSEC_ERR_EXISTS (the graph is running).
+ */
+int parsec_dtd_graph_rebind_tiles(parsec_dtd_graph_t *graph, int count,
+                                  parsec_dtd_tile_t *const from[], parsec_dtd_tile_t *const to[]);
 
 /** Number of tasks recorded in the graph. */
 int parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph);

@@ -48,6 +48,7 @@
 
 #define GRAPH_NO_FLOW   UINT8_MAX
 #define GRAPH_NO_TASK   (-1)
+#define GRAPH_NO_LABEL  INT64_MIN
 
 typedef enum {
     GRAPH_STATE_CAPTURING = 0,
@@ -75,11 +76,30 @@ typedef struct parsec_dtd_graph_edge_s {
 typedef struct parsec_dtd_graph_task_info_s {
     int32_t   priority;          /* a body that returns AGAIN gets demoted */
     int32_t   recorded_priority; /* what the task was inserted with, the base of assigned priorities */
+    int64_t   label;             /* chosen by the user to find the task again, GRAPH_NO_LABEL if none */
     uint32_t  data_fed_flows;    /* flows that receive their data from a predecessor, one bit
                                   * per flow; the other tracked flows start from the data
                                   * copy their tile holds at launch time */
     uint8_t   chore_mask;
 } parsec_dtd_graph_task_info_t;
+
+/* The tasks that carry a label, sorted, to find them without a scan. */
+typedef struct parsec_dtd_graph_label_entry_s {
+    int64_t  label;
+    int32_t  task_index;
+} parsec_dtd_graph_label_entry_t;
+
+/* A tile of the graph and where it sits in graph->tiles, sorted by tile. */
+typedef struct parsec_dtd_graph_tile_ref_s {
+    parsec_dtd_tile_t *tile;
+    int32_t            index;
+} parsec_dtd_graph_tile_ref_t;
+
+/* A flow of a recorded task that names a tile. */
+typedef struct parsec_dtd_graph_tile_use_s {
+    int32_t  task_index;
+    int32_t  flow_index;
+} parsec_dtd_graph_tile_use_t;
 
 /* What the capture remembers about a tile. */
 typedef struct parsec_dtd_graph_tile_state_s {
@@ -124,6 +144,16 @@ struct parsec_dtd_graph_s {
     int32_t                          nb_edges;
     int32_t                          nb_roots;
     int32_t                         *roots;          /* tasks without predecessor */
+
+    /* Built when first needed, once the graph is finished (it is immutable):
+     * the labeled tasks, and for every tile of graph->tiles the flows that name it. */
+    int64_t                          pending_label;  /* for the next task recorded */
+    int32_t                          nb_labeled;
+    parsec_dtd_graph_label_entry_t  *label_index;
+    int                              label_index_built;
+    parsec_dtd_graph_tile_ref_t     *tile_refs;      /* NULL when it has to be rebuilt */
+    int32_t                         *tile_use_start; /* nb_tiles + 1 offsets in tile_uses */
+    parsec_dtd_graph_tile_use_t     *tile_uses;
 
     /* Tasks of the current launch that have not completed yet. Also used to
      * hold the graph while its priorities are being rewritten (-1). */
@@ -312,6 +342,7 @@ parsec_dtd_graph_begin_capture(parsec_taskpool_t *taskpool)
         return PARSEC_ERR_OUT_OF_RESOURCE;
     }
     graph->taskpool = dtd_tp;
+    graph->pending_label = GRAPH_NO_LABEL;
     graph->state = GRAPH_STATE_CAPTURING;
     dtd_tp->graph_capture = graph;
     return PARSEC_SUCCESS;
@@ -349,6 +380,8 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     graph->tasks[task_index] = task;
     graph->task_info[task_index].priority = task->super.priority;
     graph->task_info[task_index].recorded_priority = task->super.priority;
+    graph->task_info[task_index].label = graph->pending_label;
+    graph->pending_label = GRAPH_NO_LABEL;
     graph->task_info[task_index].chore_mask = task->super.chore_mask;
     graph->task_info[task_index].data_fed_flows = 0;
     graph->nb_tasks++;
@@ -434,7 +467,11 @@ parsec_dtd_graph_capture_flush(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *til
     int flow_index = 0;
     parsec_dtd_set_params_of_task(flush_task, tile, PARSEC_INOUT, &flow_index, NULL, NULL, PASSED_BY_REF);
     FLOW_OF(flush_task, 0)->arena_index = tile->arena_index;
+    /* A label set for the next task is meant for a task of the user, not for this one. */
+    const int64_t pending_label = graph->pending_label;
+    graph->pending_label = GRAPH_NO_LABEL;
     parsec_dtd_graph_capture_task(dtd_tp, flush_task);
+    graph->pending_label = pending_label;
 
     /* What a flush does once, as opposed to at every launch: the tile is out of
      * the data collection from now on, and no further task may use it. The
@@ -912,6 +949,342 @@ parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_ind
 }
 
 /* **************************************************************************** */
+/* Changing what a graph works on between launches                              */
+/* **************************************************************************** */
+
+int
+parsec_dtd_graph_set_next_label(parsec_taskpool_t *taskpool, int64_t label)
+{
+    if( NULL == taskpool || PARSEC_TASKPOOL_TYPE_DTD != taskpool->taskpool_type ||
+        GRAPH_NO_LABEL == label ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    parsec_dtd_graph_t *graph = ((parsec_dtd_taskpool_t *)taskpool)->graph_capture;
+    if( NULL == graph ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    graph->pending_label = label;
+    return PARSEC_SUCCESS;
+}
+
+static int
+graph_label_entry_compare(const void *left, const void *right)
+{
+    const parsec_dtd_graph_label_entry_t *first = (const parsec_dtd_graph_label_entry_t *)left;
+    const parsec_dtd_graph_label_entry_t *second = (const parsec_dtd_graph_label_entry_t *)right;
+    if( first->label != second->label ) {
+        return (first->label > second->label) ? 1 : -1;
+    }
+    return (first->task_index > second->task_index) - (first->task_index < second->task_index);
+}
+
+/* The graph is held by the caller. */
+static void
+graph_build_label_index(parsec_dtd_graph_t *graph)
+{
+    if( graph->label_index_built ) {
+        return;
+    }
+    int32_t nb_labeled = 0;
+    for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+        if( GRAPH_NO_LABEL != graph->task_info[task_index].label ) {
+            nb_labeled++;
+        }
+    }
+    graph->label_index = (parsec_dtd_graph_label_entry_t *)malloc(((size_t)nb_labeled + 1) * sizeof(*graph->label_index));
+    if( NULL == graph->label_index ) {
+        parsec_fatal("DTD graph: out of memory indexing the labels\n");
+    }
+    graph->nb_labeled = 0;
+    for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+        if( GRAPH_NO_LABEL != graph->task_info[task_index].label ) {
+            graph->label_index[graph->nb_labeled].label = graph->task_info[task_index].label;
+            graph->label_index[graph->nb_labeled].task_index = task_index;
+            graph->nb_labeled++;
+        }
+    }
+    qsort(graph->label_index, (size_t)graph->nb_labeled, sizeof(*graph->label_index), graph_label_entry_compare);
+    graph->label_index_built = 1;
+}
+
+/* The labeled tasks with this label are label_index[first] to label_index[last - 1]. */
+static void
+graph_find_label(const parsec_dtd_graph_t *graph, int64_t label, int32_t *first, int32_t *last)
+{
+    int32_t low = 0, high = graph->nb_labeled;
+    while( low < high ) {  /* first entry not below the label */
+        const int32_t middle = low + (high - low) / 2;
+        if( graph->label_index[middle].label < label ) low = middle + 1; else high = middle;
+    }
+    *first = low;
+    high = graph->nb_labeled;
+    while( low < high ) {  /* first entry above the label */
+        const int32_t middle = low + (high - low) / 2;
+        if( graph->label_index[middle].label <= label ) low = middle + 1; else high = middle;
+    }
+    *last = low;
+}
+
+static parsec_dtd_task_param_t *
+graph_param_of(const parsec_dtd_task_t *task, int param_index)
+{
+    const parsec_dtd_task_class_t *task_class = (const parsec_dtd_task_class_t *)task->super.task_class;
+    if( param_index < 0 || param_index >= task_class->count_of_params ) {
+        return NULL;
+    }
+    return GET_HEAD_OF_PARAM_LIST(task) + param_index;
+}
+
+/* Update one parameter of all the tasks that carry a label. Nothing is changed
+ * unless every one of them accepts the new value. */
+static int
+graph_update_param(parsec_dtd_graph_t *graph, int64_t label, int param_index, int expected_op_type,
+                   const void *value, size_t size, int *nb_updated)
+{
+    if( NULL != nb_updated ) {
+        *nb_updated = 0;
+    }
+    if( GRAPH_NO_LABEL == label ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    graph_build_label_index(graph);
+    int32_t first, last;
+    graph_find_label(graph, label, &first, &last);
+    if( first == last ) {
+        graph_unhold(graph);
+        return PARSEC_ERR_NOT_FOUND;
+    }
+
+    for( int32_t entry = first; entry < last; entry++ ) {
+        const parsec_dtd_task_t *task = graph->tasks[graph->label_index[entry].task_index];
+        const parsec_dtd_task_param_t *param = graph_param_of(task, param_index);
+        if( NULL == param || expected_op_type != (int)(param->op_type & PARSEC_GET_OP_TYPE) ||
+            (PARSEC_VALUE == expected_op_type && (size_t)param->arg_size != size) ) {
+            graph_unhold(graph);
+            return PARSEC_ERR_BAD_PARAM;
+        }
+    }
+    for( int32_t entry = first; entry < last; entry++ ) {
+        parsec_dtd_task_param_t *param =
+            graph_param_of(graph->tasks[graph->label_index[entry].task_index], param_index);
+        if( PARSEC_VALUE == expected_op_type ) {
+            memcpy(param->pointer_to_tile, value, size);  /* the value lives in the task */
+        } else {
+            param->pointer_to_tile = (void *)value;
+        }
+    }
+    if( NULL != nb_updated ) {
+        *nb_updated = last - first;
+    }
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_set_value(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                           const void *value, size_t size, int *nb_updated)
+{
+    if( NULL == value || 0 == size ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    return graph_update_param(graph, label, param_index, PARSEC_VALUE, value, size, nb_updated);
+}
+
+int
+parsec_dtd_graph_set_reference(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                               void *reference, int *nb_updated)
+{
+    return graph_update_param(graph, label, param_index, PARSEC_REF, reference, 0, nb_updated);
+}
+
+static int
+graph_tile_ref_compare(const void *left, const void *right)
+{
+    const parsec_dtd_tile_t *first = ((const parsec_dtd_graph_tile_ref_t *)left)->tile;
+    const parsec_dtd_tile_t *second = ((const parsec_dtd_graph_tile_ref_t *)right)->tile;
+    return (first > second) - (first < second);
+}
+
+static int
+graph_pointer_compare(const void *left, const void *right)
+{
+    const void *first = *(const void *const *)left;
+    const void *second = *(const void *const *)right;
+    return (first > second) - (first < second);
+}
+
+/* Index in graph->tiles of a tile of the graph, -1 if the graph does not use it. */
+static int32_t
+graph_tile_index(const parsec_dtd_graph_t *graph, parsec_dtd_tile_t *tile)
+{
+    parsec_dtd_graph_tile_ref_t key = { tile, 0 };
+    const parsec_dtd_graph_tile_ref_t *found = (const parsec_dtd_graph_tile_ref_t *)
+        bsearch(&key, graph->tile_refs, (size_t)graph->nb_tiles, sizeof(*graph->tile_refs), graph_tile_ref_compare);
+    return (NULL == found) ? -1 : found->index;
+}
+
+/* The graph is held by the caller. The tiles of a graph are found by pointer,
+ * and the flows that name each one are listed once; the lists are by position in
+ * graph->tiles, so they stay valid when a tile is replaced by another. */
+static void
+graph_build_tile_index(parsec_dtd_graph_t *graph)
+{
+    const int32_t nb_tiles = graph->nb_tiles;
+    if( NULL == graph->tile_refs ) {
+        graph->tile_refs = (parsec_dtd_graph_tile_ref_t *)malloc(((size_t)nb_tiles + 1) * sizeof(*graph->tile_refs));
+        if( NULL == graph->tile_refs ) {
+            parsec_fatal("DTD graph: out of memory indexing the tiles\n");
+        }
+        for( int32_t index = 0; index < nb_tiles; index++ ) {
+            graph->tile_refs[index].tile = graph->tiles[index];
+            graph->tile_refs[index].index = index;
+        }
+        qsort(graph->tile_refs, (size_t)nb_tiles, sizeof(*graph->tile_refs), graph_tile_ref_compare);
+    }
+    if( NULL != graph->tile_uses ) {
+        return;
+    }
+
+    graph->tile_use_start = (int32_t *)calloc((size_t)nb_tiles + 2, sizeof(int32_t));
+    if( NULL == graph->tile_use_start ) {
+        parsec_fatal("DTD graph: out of memory indexing the tiles\n");
+    }
+    for( int pass = 0; pass < 2; pass++ ) {
+        for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+            const parsec_dtd_task_t *task = graph->tasks[task_index];
+            for( int flow_index = 0; flow_index < task->super.task_class->nb_flows; flow_index++ ) {
+                parsec_dtd_tile_t *tile = FLOW_OF(task, flow_index)->tile;
+                if( NULL == tile ) {
+                    continue;
+                }
+                const int32_t tile_slot = graph_tile_index(graph, tile);
+                assert(tile_slot >= 0);
+                if( 0 == pass ) {
+                    graph->tile_use_start[tile_slot + 1]++;
+                } else {
+                    graph->tile_uses[graph->tile_use_start[tile_slot]].task_index = task_index;
+                    graph->tile_uses[graph->tile_use_start[tile_slot]].flow_index = flow_index;
+                    graph->tile_use_start[tile_slot]++;
+                }
+            }
+        }
+        if( 0 == pass ) {
+            for( int32_t index = 0; index < nb_tiles; index++ ) {
+                graph->tile_use_start[index + 1] += graph->tile_use_start[index];
+            }
+            graph->tile_uses = (parsec_dtd_graph_tile_use_t *)malloc(
+                ((size_t)graph->tile_use_start[nb_tiles] + 1) * sizeof(*graph->tile_uses));
+            if( NULL == graph->tile_uses ) {
+                parsec_fatal("DTD graph: out of memory indexing the tiles\n");
+            }
+        }
+    }
+    /* The second pass moved every start to the end of its list: shift them back. */
+    for( int32_t index = nb_tiles; index > 0; index-- ) {
+        graph->tile_use_start[index] = graph->tile_use_start[index - 1];
+    }
+    graph->tile_use_start[0] = 0;
+}
+
+int
+parsec_dtd_graph_rebind_tiles(parsec_dtd_graph_t *graph, int count,
+                              parsec_dtd_tile_t *const from[], parsec_dtd_tile_t *const to[])
+{
+    if( count < 0 || (count > 0 && (NULL == from || NULL == to)) ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( 0 == count ) {
+        graph_unhold(graph);
+        return PARSEC_SUCCESS;
+    }
+    graph_build_tile_index(graph);
+
+    int32_t *slot_of = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+    uint8_t *is_rebound = (uint8_t *)calloc((size_t)graph->nb_tiles + 1, sizeof(uint8_t));
+    parsec_dtd_tile_t **sorted_to = (parsec_dtd_tile_t **)malloc((size_t)count * sizeof(*sorted_to));
+    if( NULL == slot_of || NULL == is_rebound || NULL == sorted_to ) {
+        free(slot_of); free(is_rebound); free(sorted_to);
+        graph_unhold(graph);
+        return PARSEC_ERR_OUT_OF_RESOURCE;
+    }
+
+    /* The mapping must be a renaming: the tiles of the graph that are not
+     * mentioned keep their name, and no two tiles may end up with the same one.
+     * Then every dependency of the graph is still the one that was recorded. */
+    for( int item = 0; PARSEC_SUCCESS == rc && item < count; item++ ) {
+        if( NULL == from[item] || NULL == to[item] ) {
+            rc = PARSEC_ERR_BAD_PARAM;
+            break;
+        }
+        slot_of[item] = graph_tile_index(graph, from[item]);
+        if( slot_of[item] < 0 ) {
+            rc = PARSEC_ERR_NOT_FOUND;                 /* the graph does not use it */
+        } else if( is_rebound[slot_of[item]] ) {
+            rc = PARSEC_ERR_BAD_PARAM;                 /* named twice */
+        } else if( FLUSHED == from[item]->flushed || FLUSHED == to[item]->flushed ) {
+            rc = PARSEC_ERR_BAD_PARAM;                 /* flushed tiles are gone for good */
+        } else {
+            is_rebound[slot_of[item]] = 1;
+            sorted_to[item] = to[item];
+        }
+    }
+    if( PARSEC_SUCCESS == rc ) {
+        qsort(sorted_to, (size_t)count, sizeof(*sorted_to), graph_pointer_compare);
+        for( int item = 1; item < count; item++ ) {
+            if( sorted_to[item] == sorted_to[item - 1] ) {
+                rc = PARSEC_ERR_BAD_PARAM;             /* two tiles would become one */
+            }
+        }
+    }
+    for( int item = 0; PARSEC_SUCCESS == rc && item < count; item++ ) {
+        const int32_t existing = graph_tile_index(graph, to[item]);
+        if( existing >= 0 && !is_rebound[existing] ) {
+            rc = PARSEC_ERR_BAD_PARAM;                 /* a tile of the graph that stays where it is */
+        }
+    }
+    if( PARSEC_SUCCESS != rc ) {
+        free(slot_of); free(is_rebound); free(sorted_to);
+        graph_unhold(graph);
+        return rc;
+    }
+
+    /* The graph keeps one reference on each of its tiles: take one on those that
+     * come in, give back those of the ones that leave. A tile that only moves
+     * around keeps its reference. */
+    for( int item = 0; item < count; item++ ) {
+        if( graph_tile_index(graph, to[item]) < 0 ) {
+            parsec_dtd_tile_retain(to[item]);
+        }
+        if( NULL == bsearch(&from[item], sorted_to, (size_t)count, sizeof(*sorted_to), graph_pointer_compare) ) {
+            (void)parsec_atomic_fetch_dec_int32(&from[item]->super.super.obj_reference_count);
+        }
+    }
+    for( int item = 0; item < count; item++ ) {
+        for( int32_t use = graph->tile_use_start[slot_of[item]]; use < graph->tile_use_start[slot_of[item] + 1]; use++ ) {
+            parsec_dtd_task_t *task = graph->tasks[graph->tile_uses[use].task_index];
+            FLOW_OF(task, graph->tile_uses[use].flow_index)->tile = to[item];
+        }
+    }
+    for( int item = 0; item < count; item++ ) {
+        graph->tiles[slot_of[item]] = to[item];
+    }
+    free(graph->tile_refs);  /* sorted by the old names: rebuilt when next needed */
+    graph->tile_refs = NULL;
+
+    free(slot_of); free(is_rebound); free(sorted_to);
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+/* **************************************************************************** */
 /* Destruction                                                                  */
 /* **************************************************************************** */
 
@@ -957,6 +1330,10 @@ graph_free(parsec_dtd_graph_t *graph)
     free(graph->task_info);
     free(graph->start_ns);
     free(graph->measured_ns);
+    free(graph->label_index);
+    free(graph->tile_refs);
+    free(graph->tile_use_start);
+    free(graph->tile_uses);
     free(graph->tiles);
     free(graph->in_degree);
     free(graph->successor_start);
