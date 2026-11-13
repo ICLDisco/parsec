@@ -556,6 +556,356 @@ scenario_capture_beyond_window(parsec_context_t *context)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: priorities from the critical path                               */
+/* ------------------------------------------------------------------------- */
+
+/* Four task classes with the same effect and different names: the cost of a
+ * task is told by its class. */
+#define DEFINE_STEP_BODY(function_name)                                          \
+    static int function_name(parsec_execution_stream_t *es, parsec_task_t *task) \
+    {                                                                            \
+        (void)es; (void)task;                                                    \
+        (void)parsec_atomic_fetch_inc_int32(&bodies_executed);                   \
+        return PARSEC_HOOK_RETURN_DONE;                                          \
+    }
+DEFINE_STEP_BODY(body_write_first)
+DEFINE_STEP_BODY(body_read_heavy)
+DEFINE_STEP_BODY(body_read_light)
+DEFINE_STEP_BODY(body_write_second)
+
+static int32_t
+cost_by_class_name(const parsec_task_t *task, void *unused)
+{
+    (void)unused;
+    return (0 == strcmp(task->task_class->name, "ReadHeavy")) ? 3 : 1;
+}
+
+static int
+check_priority(const parsec_dtd_graph_t *graph, int task_index, int32_t expected,
+               const char *name, const char *what)
+{
+    int32_t priority = -1;
+    int rc = parsec_dtd_graph_get_task_priority(graph, task_index, &priority);
+    if( PARSEC_SUCCESS != rc || expected != priority ) {
+        parsec_output(0, "[%s] FAILED: %s (task %d has priority %d, expected %d)\n",
+                      name, what, task_index, priority, expected);
+        return 1;
+    }
+    return 0;
+}
+
+static int
+scenario_priorities(parsec_context_t *context)
+{
+    static const char *name = "priorities";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1);
+    const int arena = fixture.arena;
+
+    /* A write, two reads of it (one three times as costly as the other), then a
+     * write that must wait for both reads: only a control edge orders that last
+     * write after the reads. Bottom levels with the costs 1, 3, 1, 1:
+     *   write_second 1, read_heavy 3+1, read_light 1+1, write_first 1+max(4,2) = 5.
+     * Plus a chain of 3 independent of all that, and a task without data that
+     * was given a priority of its own. */
+    int independent_value = 0;
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    parsec_dtd_insert_task(fixture.taskpool, body_write_first, 0, PARSEC_DEV_CPU, "WriteFirst",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                           PARSEC_DTD_ARG_END);                                              /* 0 */
+    parsec_dtd_insert_task(fixture.taskpool, body_read_heavy, 0, PARSEC_DEV_CPU, "ReadHeavy",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INPUT | arena,
+                           PARSEC_DTD_ARG_END);                                              /* 1 */
+    parsec_dtd_insert_task(fixture.taskpool, body_read_light, 0, PARSEC_DEV_CPU, "ReadLight",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INPUT | arena,
+                           PARSEC_DTD_ARG_END);                                              /* 2 */
+    parsec_dtd_insert_task(fixture.taskpool, body_write_second, 100, PARSEC_DEV_CPU, "WriteSecond",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                           PARSEC_DTD_ARG_END);                                              /* 3 */
+    parsec_dtd_insert_task(fixture.taskpool, body_add_value, 7, PARSEC_DEV_CPU, "AddValue",
+                           sizeof(int), &independent_value, PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);                                              /* 4 */
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    failures += check_priority(graph, 0, 0, name, "recorded priorities are kept before assigning");
+    failures += check_priority(graph, 3, 100, name, "recorded priorities are kept before assigning");
+
+    int64_t critical_path = -1;
+    rc = parsec_dtd_graph_assign_priorities(graph, cost_by_class_name, NULL, &critical_path);
+    failures += expect(PARSEC_SUCCESS == rc, name, "assign succeeds");
+    failures += expect(5 == critical_path, name, "the critical path follows the control edge to the last write");
+    failures += check_priority(graph, 0, 0 + 5, name, "first write: its cost and the longest successor chain");
+    failures += check_priority(graph, 1, 0 + 4, name, "heavy read: its cost and the write that waits for it");
+    failures += check_priority(graph, 2, 0 + 2, name, "light read: its cost and the write that waits for it");
+    failures += check_priority(graph, 3, 100 + 1, name, "last write: the recorded priority is the base");
+    failures += check_priority(graph, 4, 7 + 1, name, "a task without dependencies keeps its priority and adds its cost");
+
+    /* Assigning again starts from the recorded priorities, it does not pile up. */
+    rc = parsec_dtd_graph_assign_priorities(graph, cost_by_class_name, NULL, NULL);
+    failures += expect(PARSEC_SUCCESS == rc, name, "assign again succeeds");
+    failures += check_priority(graph, 3, 100 + 1, name, "assigning twice gives the same priorities");
+    failures += check_priority(graph, 0, 0 + 5, name, "assigning twice gives the same priorities");
+
+    /* Unit costs by default. */
+    rc = parsec_dtd_graph_assign_priorities(graph, NULL, NULL, &critical_path);
+    failures += expect(PARSEC_SUCCESS == rc && 3 == critical_path, name,
+                       "without a cost function every task counts as 1: write, read, write is 3");
+    failures += check_priority(graph, 1, 0 + 2, name, "unit costs: read then the last write");
+
+    /* Whatever the priorities, the graph still does its work. */
+    bodies_executed = 0;
+    value_sum = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(5 == bodies_executed, name, "all the tasks run after the priorities changed");
+
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_assign_priorities(NULL, NULL, NULL, NULL), name,
+                       "NULL graph is rejected");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_get_task_priority(graph, 5, &(int32_t){0}), name,
+                       "task index out of range is rejected");
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* The order in which tasks begin, when a single execution stream picks them. */
+#define ORDER_NB_INDEPENDENT 40
+#define ORDER_CHAIN_LENGTH   8
+
+static volatile int32_t start_counter = 0;
+static int32_t          start_position[ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH];
+
+static int
+body_order_independent(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    int index;
+    parsec_dtd_unpack_args(this_task, &index);
+    start_position[index] = parsec_atomic_fetch_inc_int32(&start_counter);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_order_chain(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *tile;
+    int index;
+    parsec_dtd_unpack_args(this_task, &tile, &index);
+    start_position[index] = parsec_atomic_fetch_inc_int32(&start_counter);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+scenario_priority_order(parsec_context_t *context)
+{
+    static const char *name = "priority_order";
+    int failures = 0, rc;
+
+    /* Which task is picked first depends on every worker when there are
+     * several; with one, it is the scheduler's choice alone. */
+    if( context->nb_vp != 1 || context->virtual_processes[0]->nb_cores != 1 ) {
+        return 0;
+    }
+
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1);
+    const int arena = fixture.arena;
+    int indexes[ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH];
+    for( int index = 0; index < ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH; index++ ) {
+        indexes[index] = index;
+    }
+
+    /* The chain comes last in insertion order, behind many tasks that hold up
+     * nothing. */
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int index = 0; index < ORDER_NB_INDEPENDENT; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_order_independent, 0, PARSEC_DEV_CPU, "Independent",
+                               sizeof(int), &indexes[index], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    for( int index = ORDER_NB_INDEPENDENT; index < ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_order_chain, 0, PARSEC_DEV_CPU, "Chain",
+                               PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               sizeof(int), &indexes[index], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    rc = parsec_dtd_graph_assign_priorities(graph, NULL, NULL, NULL);
+    failures += expect(PARSEC_SUCCESS == rc, name, "assign succeeds");
+
+    start_counter = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+
+    /* The chain is the longest path: all of it must begin before any of the
+     * tasks that hold up nothing. */
+    int32_t last_chain_start = -1, first_independent_start = ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH;
+    for( int index = 0; index < ORDER_NB_INDEPENDENT; index++ ) {
+        if( start_position[index] < first_independent_start ) first_independent_start = start_position[index];
+    }
+    for( int index = ORDER_NB_INDEPENDENT; index < ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH; index++ ) {
+        if( start_position[index] > last_chain_start ) last_chain_start = start_position[index];
+    }
+    if( getenv("GRAPH_TEST_DEBUG") ) {
+        char line[1024]; int len = 0;
+        for( int slot = 0; slot < ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH; slot++ ) {
+            for( int index = 0; index < ORDER_NB_INDEPENDENT + ORDER_CHAIN_LENGTH; index++ ) {
+                if( start_position[index] == slot ) len += snprintf(line + len, sizeof(line) - len, "%s%d", index >= ORDER_NB_INDEPENDENT ? "C" : "i", index);
+            }
+            len += snprintf(line + len, sizeof(line) - len, " ");
+        }
+        parsec_output(0, "order: %s\n", line);
+    }
+    failures += expect(last_chain_start < first_independent_start, name,
+                       "the whole critical chain begins before any task that holds nothing up");
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+
+    /* The priorities given at insertion order the ready tasks too, without any
+     * assignment: tasks inserted with a higher priority begin first. */
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int index = 0; index < ORDER_NB_INDEPENDENT; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_order_independent, index, PARSEC_DEV_CPU, "Independent",
+                               sizeof(int), &indexes[index], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+    start_counter = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    int in_priority_order = 1;
+    for( int index = 1; index < ORDER_NB_INDEPENDENT; index++ ) {
+        if( start_position[index] >= start_position[index - 1] ) in_priority_order = 0;
+    }
+    failures += expect(in_priority_order, name, "tasks inserted with a higher priority begin first");
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* Priorities from measured durations. */
+#define TIMING_CHAIN_LENGTH   4
+#define TIMING_NB_FREE        6
+#define TIMING_CHAIN_MICROS   3000
+
+static int
+body_sleep_chain(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *tile;
+    int micros;
+    parsec_dtd_unpack_args(this_task, &tile, &micros);
+    usleep((useconds_t)micros);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_sleep_free(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    int micros;
+    parsec_dtd_unpack_args(this_task, &micros);
+    usleep((useconds_t)micros);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+scenario_timing(parsec_context_t *context)
+{
+    static const char *name = "timing";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1);
+    const int arena = fixture.arena;
+    int chain_micros = TIMING_CHAIN_MICROS, free_micros = 0;
+
+    /* The free tasks come first in insertion order, the chain last. */
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int index = 0; index < TIMING_NB_FREE; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_sleep_free, 0, PARSEC_DEV_CPU, "Free",
+                               sizeof(int), &free_micros, PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    for( int index = 0; index < TIMING_CHAIN_LENGTH; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_sleep_chain, 0, PARSEC_DEV_CPU, "TimedChain",
+                               PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               sizeof(int), &chain_micros, PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    int64_t critical_path_ns = -1;
+    failures += expect(PARSEC_ERR_NOT_FOUND ==
+                       parsec_dtd_graph_assign_priorities_from_timing(graph, &critical_path_ns), name,
+                       "nothing has been timed yet");
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_timing(graph, 1), name, "timing can be turned on");
+    failures += expect(PARSEC_ERR_NOT_FOUND ==
+                       parsec_dtd_graph_assign_priorities_from_timing(graph, &critical_path_ns), name,
+                       "timing is on but nothing has run");
+
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+
+    rc = parsec_dtd_graph_assign_priorities_from_timing(graph, &critical_path_ns);
+    failures += expect(PARSEC_SUCCESS == rc, name, "priorities from the measured durations");
+    failures += expect(critical_path_ns >= (int64_t)TIMING_CHAIN_LENGTH * TIMING_CHAIN_MICROS * 1000 * 9 / 10, name,
+                       "the critical path is at least the time the chain sleeps");
+
+    int32_t highest_free_priority = INT32_MIN, lowest_chain_priority = INT32_MAX, head_priority = 0;
+    for( int index = 0; index < TIMING_NB_FREE + TIMING_CHAIN_LENGTH; index++ ) {
+        int32_t priority = 0;
+        (void)parsec_dtd_graph_get_task_priority(graph, index, &priority);
+        if( index < TIMING_NB_FREE ) {
+            if( priority > highest_free_priority ) highest_free_priority = priority;
+        } else {
+            if( TIMING_NB_FREE == index ) head_priority = priority;
+            if( priority < lowest_chain_priority ) lowest_chain_priority = priority;
+        }
+    }
+    failures += expect(head_priority > highest_free_priority, name,
+                       "the chain head outranks every task that does not wait for anything");
+    failures += expect(head_priority > lowest_chain_priority, name,
+                       "priorities fall along the chain");
+
+    /* Turned off, timing stops costing, and the last measurements stay usable. */
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_timing(graph, 0), name, "timing can be turned off");
+    bodies_executed = 0;
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_assign_priorities_from_timing(graph, NULL), name,
+                       "the last measurements are kept when timing is off");
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Scenario: error codes, relaunch and destroy while running                 */
 /* ------------------------------------------------------------------------- */
 
@@ -635,6 +985,10 @@ scenario_busy_and_errors(parsec_context_t *context)
                            "launching a graph that is running is rejected");
         failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_destroy(graph), name,
                            "destroying a graph that is running is rejected");
+        failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_assign_priorities(graph, NULL, NULL, NULL), name,
+                           "changing the priorities of a graph that is running is rejected");
+        failures += expect(PARSEC_ERR_EXISTS == parsec_dtd_graph_set_timing(graph, 1), name,
+                           "changing the timing of a graph that is running is rejected");
         gate_is_open = 1;
         wait_for_taskpool(&fixture);
         failures += expect(!gate_timed_out, name, "the gate was opened in time");
@@ -871,6 +1225,9 @@ int main(int argc, char **argv)
     failures += scenario_war_fanout(parsec);
     failures += scenario_no_data(parsec);
     failures += scenario_capture_beyond_window(parsec);
+    failures += scenario_priorities(parsec);
+    failures += scenario_priority_order(parsec);
+    failures += scenario_timing(parsec);
     failures += scenario_busy_and_errors(parsec);
     failures += scenario_again(parsec);
     failures += scenario_tile_lifetime(parsec);

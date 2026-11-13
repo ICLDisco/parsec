@@ -32,8 +32,10 @@
 
 #include "parsec/parsec_config.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "parsec/parsec_internal.h"
 #include "parsec/scheduling.h"
@@ -72,6 +74,7 @@ typedef struct parsec_dtd_graph_edge_s {
 /* What a launch must restore on a task to bring it back to its recorded state. */
 typedef struct parsec_dtd_graph_task_info_s {
     int32_t   priority;          /* a body that returns AGAIN gets demoted */
+    int32_t   recorded_priority; /* what the task was inserted with, the base of assigned priorities */
     uint32_t  data_fed_flows;    /* flows that receive their data from a predecessor, one bit
                                   * per flow; the other tracked flows start from the data
                                   * copy their tile holds at launch time */
@@ -122,8 +125,15 @@ struct parsec_dtd_graph_s {
     int32_t                          nb_roots;
     int32_t                         *roots;          /* tasks without predecessor */
 
-    /* Tasks of the current launch that have not completed yet. */
+    /* Tasks of the current launch that have not completed yet. Also used to
+     * hold the graph while its priorities are being rewritten (-1). */
     volatile int32_t                 remaining;
+
+    /* Execution times, measured at launch when timing is enabled. A task writes
+     * its own slot only, from the thread that runs it. */
+    volatile int32_t                 timing_enabled;
+    uint64_t                        *start_ns;       /* when the task last began its body, 0 if not running */
+    int64_t                         *measured_ns;    /* duration of the last run of each task, -1 if never measured */
 };
 
 /* **************************************************************************** */
@@ -338,6 +348,7 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     }
     graph->tasks[task_index] = task;
     graph->task_info[task_index].priority = task->super.priority;
+    graph->task_info[task_index].recorded_priority = task->super.priority;
     graph->task_info[task_index].chore_mask = task->super.chore_mask;
     graph->task_info[task_index].data_fed_flows = 0;
     graph->nb_tasks++;
@@ -433,6 +444,84 @@ parsec_dtd_graph_capture_flush(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *til
     return 1;
 }
 
+/* The scheduler takes ready tasks in the order it is handed them: its local
+ * buffer is small (a few tasks per core), what does not fit goes to an overflow
+ * queue served in arrival order. A priority only helps if the most urgent tasks
+ * come first. The roots and the successors of every task are therefore kept
+ * sorted by decreasing priority, here, once, instead of at every launch. */
+typedef struct parsec_dtd_graph_sort_key_s {
+    int32_t priority;
+    int32_t position;  /* where the item was, to keep ties in their order */
+} parsec_dtd_graph_sort_key_t;
+
+static int
+graph_sort_key_compare(const void *left, const void *right)
+{
+    const parsec_dtd_graph_sort_key_t *first = (const parsec_dtd_graph_sort_key_t *)left;
+    const parsec_dtd_graph_sort_key_t *second = (const parsec_dtd_graph_sort_key_t *)right;
+    if( first->priority != second->priority ) {
+        return (first->priority > second->priority) ? -1 : 1;
+    }
+    return (first->position > second->position) - (first->position < second->position);
+}
+
+static void
+graph_sort_ready_order(parsec_dtd_graph_t *graph)
+{
+    const int32_t nb_tasks = graph->nb_tasks;
+    int32_t longest_row = graph->nb_roots;
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        const int32_t row_length = graph->successor_start[task_index + 1] - graph->successor_start[task_index];
+        if( row_length > longest_row ) {
+            longest_row = row_length;
+        }
+    }
+    if( longest_row < 2 ) {
+        return;
+    }
+    parsec_dtd_graph_sort_key_t *keys = (parsec_dtd_graph_sort_key_t *)malloc((size_t)longest_row * sizeof(*keys));
+    parsec_dtd_graph_edge_t *edges_before = (parsec_dtd_graph_edge_t *)malloc((size_t)longest_row * sizeof(*edges_before));
+    if( NULL == keys || NULL == edges_before ) {
+        parsec_fatal("DTD graph: out of memory ordering the ready tasks\n");
+    }
+
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        parsec_dtd_graph_edge_t *row = &graph->successors[graph->successor_start[task_index]];
+        const int32_t row_length = graph->successor_start[task_index + 1] - graph->successor_start[task_index];
+        if( row_length < 2 ) {
+            continue;
+        }
+        for( int32_t item = 0; item < row_length; item++ ) {
+            keys[item].priority = graph->task_info[row[item].successor].priority;
+            keys[item].position = item;
+            edges_before[item] = row[item];
+        }
+        qsort(keys, (size_t)row_length, sizeof(*keys), graph_sort_key_compare);
+        for( int32_t item = 0; item < row_length; item++ ) {
+            row[item] = edges_before[keys[item].position];
+        }
+    }
+
+    if( graph->nb_roots >= 2 ) {
+        int32_t *roots_before = (int32_t *)malloc((size_t)graph->nb_roots * sizeof(int32_t));
+        if( NULL == roots_before ) {
+            parsec_fatal("DTD graph: out of memory ordering the ready tasks\n");
+        }
+        for( int32_t item = 0; item < graph->nb_roots; item++ ) {
+            keys[item].priority = graph->task_info[graph->roots[item]].priority;
+            keys[item].position = item;
+            roots_before[item] = graph->roots[item];
+        }
+        qsort(keys, (size_t)graph->nb_roots, sizeof(*keys), graph_sort_key_compare);
+        for( int32_t item = 0; item < graph->nb_roots; item++ ) {
+            graph->roots[item] = roots_before[keys[item].position];
+        }
+        free(roots_before);
+    }
+    free(edges_before);
+    free(keys);
+}
+
 static void
 graph_release_capture_state(parsec_dtd_graph_t *graph)
 {
@@ -507,6 +596,8 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
         }
     }
 
+    graph_sort_ready_order(graph);
+
     graph_release_capture_state(graph);
     graph->state = GRAPH_STATE_READY;
     graph->remaining = 0;
@@ -522,6 +613,14 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
 /* **************************************************************************** */
 /* Launch and completion                                                        */
 /* **************************************************************************** */
+
+static uint64_t
+graph_now_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+}
 
 /* Put a task back in the state it had when it was recorded. */
 static void
@@ -605,6 +704,11 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
     const int32_t task_index = task->graph_index;
     parsec_list_item_t *ready_ring = NULL;
 
+    if( graph->timing_enabled && 0 != graph->start_ns[task_index] ) {
+        graph->measured_ns[task_index] = (int64_t)(graph_now_ns() - graph->start_ns[task_index]);
+        graph->start_ns[task_index] = 0;
+    }
+
     for( int32_t edge_index = graph->successor_start[task_index];
          edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
         const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
@@ -631,6 +735,180 @@ void
 parsec_dtd_graph_task_done(parsec_dtd_task_t *task)
 {
     (void)parsec_atomic_fetch_dec_int32(&task->graph->remaining);
+}
+
+/* **************************************************************************** */
+/* Priorities from the critical path                                            */
+/* **************************************************************************** */
+
+/* The graph cannot be launched, destroyed or reprioritized by someone else
+ * while it is held: a launch claims it by moving `remaining` away from 0 and
+ * so does this. */
+static int
+graph_hold(parsec_dtd_graph_t *graph)
+{
+    if( NULL == graph || GRAPH_STATE_READY != graph->state ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    return parsec_atomic_cas_int32(&graph->remaining, 0, -1) ? PARSEC_SUCCESS : PARSEC_ERR_EXISTS;
+}
+
+static void
+graph_unhold(parsec_dtd_graph_t *graph)
+{
+    (void)parsec_atomic_cas_int32(&graph->remaining, -1, 0);
+}
+
+void
+parsec_dtd_graph_task_started(parsec_dtd_task_t *task)
+{
+    parsec_dtd_graph_t *graph = task->graph;
+    if( graph->timing_enabled ) {
+        graph->start_ns[task->graph_index] = graph_now_ns();
+    }
+}
+
+/* Give every task the length of the longest chain that starts with it, and
+ * add that to the priority the task was inserted with.
+ *
+ * The recorded order is a topological order (a task only depends on earlier
+ * ones), so one backward sweep is enough. Every edge counts, the control ones
+ * as well: a writer really cannot start before the readers it follows.
+ *
+ * Priorities are 32 bits. When the longest chain is too long to fit, all the
+ * lengths are scaled down by the same power of two, which keeps their order. */
+static void
+graph_assign_bottom_levels(parsec_dtd_graph_t *graph, const int64_t *cost, int64_t *critical_path)
+{
+    const int32_t nb_tasks = graph->nb_tasks;
+    int64_t *bottom_level = (int64_t *)malloc(((size_t)nb_tasks + 1) * sizeof(int64_t));
+    if( NULL == bottom_level ) {
+        parsec_fatal("DTD graph: out of memory computing the priorities\n");
+    }
+
+    int64_t longest = 0;
+    for( int32_t task_index = nb_tasks - 1; task_index >= 0; task_index-- ) {
+        int64_t longest_successor = 0;
+        for( int32_t edge_index = graph->successor_start[task_index];
+             edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
+            const int32_t successor = graph->successors[edge_index].successor;
+            assert(successor > task_index);
+            if( bottom_level[successor] > longest_successor ) {
+                longest_successor = bottom_level[successor];
+            }
+        }
+        bottom_level[task_index] = cost[task_index] + longest_successor;
+        if( bottom_level[task_index] > longest ) {
+            longest = bottom_level[task_index];
+        }
+    }
+
+    int scale_shift = 0;
+    while( (longest >> scale_shift) > ((int64_t)1 << 30) ) {
+        scale_shift++;
+    }
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        int64_t priority = (int64_t)graph->task_info[task_index].recorded_priority +
+                           (bottom_level[task_index] >> scale_shift);
+        if( priority > INT32_MAX ) priority = INT32_MAX;
+        if( priority < INT32_MIN ) priority = INT32_MIN;
+        graph->task_info[task_index].priority = (int32_t)priority;
+    }
+    free(bottom_level);
+    graph_sort_ready_order(graph);
+    if( NULL != critical_path ) {
+        *critical_path = longest;
+    }
+}
+
+int
+parsec_dtd_graph_assign_priorities(parsec_dtd_graph_t *graph, parsec_dtd_graph_cost_fn_t cost_function,
+                                   void *cost_arg, int64_t *critical_path)
+{
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    const int32_t nb_tasks = graph->nb_tasks;
+    int64_t *cost = (int64_t *)malloc(((size_t)nb_tasks + 1) * sizeof(int64_t));
+    if( NULL == cost ) {
+        graph_unhold(graph);
+        return PARSEC_ERR_OUT_OF_RESOURCE;
+    }
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        int32_t task_cost = 1;
+        if( NULL != cost_function ) {
+            task_cost = cost_function((const parsec_task_t *)graph->tasks[task_index], cost_arg);
+            if( task_cost < 0 ) {
+                task_cost = 0;
+            }
+        }
+        cost[task_index] = task_cost;
+    }
+    graph_assign_bottom_levels(graph, cost, critical_path);
+    free(cost);
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable)
+{
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( enable && NULL == graph->start_ns ) {
+        const size_t nb_slots = (size_t)graph->nb_tasks + 1;
+        graph->start_ns = (uint64_t *)calloc(nb_slots, sizeof(uint64_t));
+        graph->measured_ns = (int64_t *)malloc(nb_slots * sizeof(int64_t));
+        if( NULL == graph->start_ns || NULL == graph->measured_ns ) {
+            free(graph->start_ns);
+            free(graph->measured_ns);
+            graph->start_ns = NULL;
+            graph->measured_ns = NULL;
+            graph_unhold(graph);
+            return PARSEC_ERR_OUT_OF_RESOURCE;
+        }
+        for( size_t slot = 0; slot < nb_slots; slot++ ) {
+            graph->measured_ns[slot] = -1;
+        }
+    }
+    graph->timing_enabled = enable ? 1 : 0;
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_assign_priorities_from_timing(parsec_dtd_graph_t *graph, int64_t *critical_path_ns)
+{
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( NULL == graph->measured_ns ) {
+        graph_unhold(graph);
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+        if( graph->measured_ns[task_index] < 0 ) {
+            graph_unhold(graph);
+            return PARSEC_ERR_NOT_FOUND;  /* some task has not been timed yet */
+        }
+    }
+    graph_assign_bottom_levels(graph, graph->measured_ns, critical_path_ns);
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index, int32_t *priority)
+{
+    if( NULL == graph || NULL == priority || task_index < 0 || task_index >= graph->nb_tasks ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    *priority = graph->task_info[task_index].priority;
+    return PARSEC_SUCCESS;
 }
 
 /* **************************************************************************** */
@@ -677,6 +955,8 @@ graph_free(parsec_dtd_graph_t *graph)
     graph_release_capture_state(graph);
     free(graph->tasks);
     free(graph->task_info);
+    free(graph->start_ns);
+    free(graph->measured_ns);
     free(graph->tiles);
     free(graph->in_degree);
     free(graph->successor_start);
