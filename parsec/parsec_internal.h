@@ -194,6 +194,10 @@ struct parsec_taskpool_s {
     struct parsec_device_memory_entry_s** memory_entries; /**< Distinct ranges retained until taskpool destruction,
                                                            *   shared across devices and collection views */
     uint32_t                    nb_memory_entries;
+    int32_t                     auto_merge; /**< PARSEC_AUTO_MERGE_*: is this taskpool ordered
+                                             *   with the others of its context */
+    struct parsec_merge_taskpool_s *merge;  /**< What automatic merging tracks for this taskpool,
+                                             *   NULL when it is not merged */
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
