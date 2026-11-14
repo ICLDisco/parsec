@@ -674,6 +674,7 @@ __parsec_get_next_task( parsec_execution_stream_t *es,
         es->next_task = NULL;
         *distance = 1;
     }
+    parsec_taskpool_nb_tasks_selected(es, task);
     return task;
 }
 
@@ -716,6 +717,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    parsec_taskpool_nb_tasks_flush(es);
 
     PARSEC_PINS(es, SELECT_END, NULL);
 
@@ -787,6 +789,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    parsec_taskpool_nb_tasks_flush(es);
 
     if( NULL != tp->on_leave_wait ) tp->on_leave_wait(tp, tp->on_leave_wait_data);
 
