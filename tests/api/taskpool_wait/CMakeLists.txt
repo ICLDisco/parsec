@@ -13,3 +13,4 @@ target_ptg_sources(taskpool_wait PRIVATE "ptg_tp.jdf")
 parsec_addtest_executable(C taskpool_wait_first SOURCES wait_first.c)
 target_link_libraries(taskpool_wait_first PRIVATE tests_runtime_common)
 target_ptg_source_ex(TARGET taskpool_wait_first DESTINATION ptg_tp_wait_first MODE PRIVATE SOURCE ptg_tp.jdf)
+add_dependencies(taskpool_wait_first taskpool_wait) # ptgpp names its include after the JDF: ptg_tp.h comes from taskpool_wait
