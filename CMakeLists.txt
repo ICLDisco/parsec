@@ -1104,6 +1104,9 @@ set(CTEST_CUDA_LAUNCHER_OPTIONS
 set(CTEST_HIP_LAUNCHER_OPTIONS
       "" CACHE STRING
       "Options to pass to the CTEST_MPI_LAUNCHER to select RoCM/HIP nodes")
+set(CTEST_LEVEL_ZERO_LAUNCHER_OPTIONS
+      "" CACHE STRING
+      "Options to pass to the CTEST_MPI_LAUNCHER to select Intel Level Zero nodes")
 
 if( BUILD_TESTING )
   find_program(HOSTNAME_EXE hostname)
