@@ -26,7 +26,7 @@ int main(int argc, char *argv[])
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
 
     /* can the test run? */
-    int nb_gpus = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA);
+    int nb_gpus = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, TARGET_DEVICE_TYPE);
     assert(nb_gpus >= 0);
     if(nb_gpus == 0) {
         parsec_warning("This test can only run if at least one GPU device is present");
@@ -34,7 +34,10 @@ int main(int argc, char *argv[])
         PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
         return -PARSEC_ERR_DEVICE;
     }
-    int full_peer_access = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES_FULL_PEER_ACCESS, PARSEC_DEV_CUDA);
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    /* The CUDA version of this test moves tiles from GPU to GPU. The Level Zero
+     * version has no such transfer: tiles go through the host. */
+    int full_peer_access = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES_FULL_PEER_ACCESS, TARGET_DEVICE_TYPE);
     assert(full_peer_access >= 0);
     if(0 == full_peer_access) {
         parsec_warning("This system does not have a full peer access matrix between all GPU devices");
@@ -42,6 +45,7 @@ int main(int argc, char *argv[])
         PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
         return -PARSEC_ERR_DEVICE;
     }
+#endif
 
     tp = testing_nvlink_New(parsec, 10, 512);
     if( NULL != tp ) {

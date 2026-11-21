@@ -47,6 +47,12 @@ if(PARSEC_HAVE_CUDA)
   endif()
 endif()
 
+if(PARSEC_HAVE_LEVEL_ZERO AND NOT PARSEC_HAVE_CUDA)
+  if(TARGET nvlink)
+    parsec_addtest_cmd(runtime/cuda/nvlink:level_zero ${SHM_TEST_CMD_LIST} ${CTEST_LEVEL_ZERO_LAUNCHER_OPTIONS} runtime/cuda/nvlink --mca device_level_zero_enabled 2 --mca device_show_statistics 1)
+  endif()
+endif()
+
 if(PARSEC_HAVE_HIP)
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:hip ${SHM_TEST_CMD_LIST} ${CTEST_HIP_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_hip_enabled 2 --mca device_show_statistics 1)
