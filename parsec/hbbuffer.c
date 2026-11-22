@@ -261,6 +261,11 @@ parsec_hbbuffer_pop_best(parsec_hbbuffer_t *b, off_t priority_offset)
              * the page back. Closing it needs either the priority kept next to
              * the slot, or the memory of the tasks kept until every worker has
              * left its scan; neither is done.
+             *
+             * The task heaps of the ltq scheduler do not have this problem:
+             * their storage comes from memory pools that are only destructed
+             * when the scheduler is removed, so the read always finds valid
+             * memory (see the description of this function in hbbuffer.h).
              */
             if( (NULL == best_elt) || A_HIGHER_PRIORITY_THAN_B(candidate, best_elt, priority_offset) ) {
                 best_elt  = candidate;
