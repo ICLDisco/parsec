@@ -28,6 +28,11 @@ Unreleased
  - DTD (ABI): the values of `PARSEC_SCRATCH`, `PARSEC_VALUE` and `PARSEC_REF`
    changed to make room for `PARSEC_ATOMIC_WRITE`. Applications must be
    recompiled.
+ - PTG: `AUTO` is a reserved datatype name. `[type = AUTO]` on an input
+   dependency receives data sized at runtime (see CHANGELOG.ptg.md), so a
+   JDF that names one of its own datatypes `AUTO` must rename it. The AUTO
+   buffers are not pinned (`PARSEC_ARENA_AUTO` uses the default allocator): an
+   application that needs pinned receive buffers must use its own arena.
 
 v4.0.2411
 ---------
