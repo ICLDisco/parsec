@@ -633,7 +633,7 @@ static int32_t twoDBC_kcyclic_vpid_of_key(parsec_data_collection_t *desc, parsec
 static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...)
 {
     size_t pos = 0;
-    int m, n, local_m, local_n, position;
+    int m, n, m_cycle, n_cycle, local_m, local_n, position;
     va_list ap;
     parsec_matrix_block_cyclic_t * dc;
     dc = (parsec_matrix_block_cyclic_t *)desc;
@@ -653,17 +653,18 @@ static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...
     m += dc->super.i / dc->super.mb;
     n += dc->super.j / dc->super.nb;
 
-    /* Compute the local tile row */
+    /* Compute the local tile row. m keeps the global row: the key below
+     * names the tile by its global coordinates, as data_key does. */
     local_m = ( m / (dc->grid.krows * dc->grid.rows) ) * dc->grid.krows;
-    m = m % (dc->grid.krows * dc->grid.rows);
-    assert( m / dc->grid.krows == dc->grid.rrank);
-    local_m += m % dc->grid.krows;
+    m_cycle = m % (dc->grid.krows * dc->grid.rows);
+    assert( m_cycle / dc->grid.krows == dc->grid.rrank);
+    local_m += m_cycle % dc->grid.krows;
 
     /* Compute the local column */
     local_n = ( n / (dc->grid.kcols * dc->grid.cols) ) * dc->grid.kcols;
-    n = n % (dc->grid.kcols * dc->grid.cols);
-    assert( n / dc->grid.kcols == dc->grid.crank);
-    local_n += n % dc->grid.kcols;
+    n_cycle = n % (dc->grid.kcols * dc->grid.cols);
+    assert( n_cycle / dc->grid.kcols == dc->grid.crank);
+    local_n += n_cycle % dc->grid.kcols;
 
     position = dc->nb_elem_r * local_n + local_m;;
 

@@ -1040,7 +1040,7 @@ static void parsec_device_memory_release_list(parsec_device_gpu_module_t* gpu_de
         }
         if (PARSEC_DATA_COHERENCY_OWNED == gpu_copy->coherency_state &&
             NULL != original) {
-            parsec_warning("GPU[%d:%s] still OWNS the master memory copy for data %d (%p) and it is discarding it!",
+            parsec_warning("GPU[%d:%s] still OWNS the master memory copy for data %" PRIu64 " (%p) and it is discarding it!",
                            gpu_device->super.device_index, gpu_device->super.name, original->key, (void*)gpu_copy->device_private);
         }
         assert(0 != (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED));
@@ -2500,7 +2500,7 @@ parsec_device_gpu_audit_source(parsec_device_gpu_module_t *gpu_device,
         snprintf(task_name, MAX_TASK_STRLEN, "<gpu task type %d>", gpu_task->task_type);
     }
 
-    parsec_inform("STAGEIN%s GPU[%d:%s] %s flow %s access %s key %x: %s from dev %d v%u,"
+    parsec_inform("STAGEIN%s GPU[%d:%s] %s flow %s access %s key %" PRIx64 ": %s from dev %d v%u,"
                   " data_in dev %d v%u, newest dev %d v%u, owner %d, copies:%s",
                   stale ? "-STALE" : "",
                   gpu_device->super.device_index, gpu_device->super.name,
@@ -2670,7 +2670,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
         transfer_from = parsec_data_start_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
         gpu_device->super.required_data_in += original->span;
         PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                             "GPU[%d:%s]:\t\tMove data copy %p [ref_count %d, key %x] of %zu bytes: data copy is already under transfer, ignoring double request",
+                             "GPU[%d:%s]:\t\tMove data copy %p [ref_count %d, key %" PRIx64 "] of %zu bytes: data copy is already under transfer, ignoring double request",
                              gpu_device->super.device_index, gpu_device->super.name,
                              gpu_elem, gpu_elem->super.super.obj_reference_count, original->key, span);
         parsec_atomic_unlock( &original->lock );
@@ -2810,7 +2810,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
              * would wait forever and reading it would compute on the wrong
              * bytes, so say so instead of doing either silently. */
             char task_name[MAX_TASK_STRLEN];
-            parsec_fatal("GPU[%d:%s]: no source for v%d of data %p [key %x] on flow %s of %s:"
+            parsec_fatal("GPU[%d:%s]: no source for v%d of data %p [key %" PRIx64 "] on flow %s of %s:"
                          " the host copy is v%d, coherency %d, transfer status %d, %s"
                          " -- the value is only on an accelerator this device cannot read",
                          gpu_device->super.device_index, gpu_device->super.name,
@@ -2841,7 +2841,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
         if( PARSEC_DEV_IS_GPU(candidate_dev->super.type) ) {
             if( !parsec_gpu_data_copy_acquire_reader(candidate, original, task_data->data_in->version) ) {
                 PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                                     "GPU[%d:%s]:\tCould not acquire GPU source copy %p [ref_count %d, key %x] on device %d; retry later",
+                                     "GPU[%d:%s]:\tCould not acquire GPU source copy %p [ref_count %d, key %" PRIx64 "] on device %d; retry later",
                                      gpu_device->super.device_index, gpu_device->super.name,
                                      candidate, candidate->super.super.obj_reference_count,
                                      original->key, candidate_dev->super.device_index);
@@ -2858,7 +2858,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
              */
             if( !parsec_device_data_copy_try_pin_reader(candidate) ) {
                 PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                                     "GPU[%d:%s]:\tHost copy %p [ref_count %d, key %x] is being written back; retry later",
+                                     "GPU[%d:%s]:\tHost copy %p [ref_count %d, key %" PRIx64 "] is being written back; retry later",
                                      gpu_device->super.device_index, gpu_device->super.name,
                                      candidate, candidate->super.super.obj_reference_count, original->key);
                 parsec_atomic_unlock( &original->lock );
@@ -2914,7 +2914,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
         }
 
         PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                             "GPU[%d:%s]:\t\tNO Move for data copy %p v%d [ref_count %d, key %x]",
+                             "GPU[%d:%s]:\t\tNO Move for data copy %p v%d [ref_count %d, key %" PRIx64 "]",
                              gpu_device->super.device_index, gpu_device->super.name,
                              gpu_elem, gpu_elem->version, gpu_elem->super.super.obj_reference_count, original->key);
 #if defined(PARSEC_DEBUG_NOISIER)
@@ -2932,7 +2932,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
     }
 
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                         "GPU[%d:%s]:\t\tMove %s data copy %p [ref_count %d, key %x] of %zu bytes\t(src dev: %d, v:%d, ptr:%p, copy:%p [ref_count %d, under_transfer: %d, coherency_state: %d] / dst dev: %d, v:%d, ptr:%p)",
+                         "GPU[%d:%s]:\t\tMove %s data copy %p [ref_count %d, key %" PRIx64 "] of %zu bytes\t(src dev: %d, v:%d, ptr:%p, copy:%p [ref_count %d, under_transfer: %d, coherency_state: %d] / dst dev: %d, v:%d, ptr:%p)",
                          gpu_device->super.device_index, gpu_device->super.name,
                          PARSEC_DEV_IS_GPU(candidate_dev->super.type) ? "D2D": "H2D",
                          gpu_elem, gpu_elem->super.super.obj_reference_count, original->key, span,
@@ -4838,7 +4838,7 @@ parsec_device_kernel_push_task( parsec_device_gpu_module_t      *gpu_device,
          * host mirror and the stage in reads it from there, or defers.
          */
         PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
-                             "GPU[%d:%s]:\t\tIN  Data of %s <%x> on GPU",
+                             "GPU[%d:%s]:\t\tIN  Data of %s <%" PRIx64 "> on GPU",
                              gpu_device->super.device_index, gpu_device->super.name, flow->name,
                              this_task->data[i].data_out->original->key);
         ret = parsec_device_data_stage_in( gpu_device, flow,
@@ -5260,7 +5260,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
                  */
                 cpu_copy = parsec_device_gpu_ensure_host_mirror(es, this_task, flow, gpu_copy);
                 if( NULL == cpu_copy ) {
-                    parsec_warning("GPU[%d:%s]: unable to create host mirror for data <%s:%x> copy %p\n",
+                    parsec_warning("GPU[%d:%s]: unable to create host mirror for data <%s:%" PRIx64 "> copy %p\n",
                                    gpu_device->super.device_index, gpu_device->super.name,
                                    flow->name, original->key, gpu_copy);
                     return_code = PARSEC_HOOK_RETURN_DISABLE;
@@ -5276,7 +5276,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
                     claimed_mirrors |= (1U << i);
                 }
                 PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                                    "GPU[%d:%s]:\tMove D2H data <%s:%x> copy %p [ref_count %d] -- D:%p -> H:%p requested",
+                                    "GPU[%d:%s]:\tMove D2H data <%s:%" PRIx64 "> copy %p [ref_count %d] -- D:%p -> H:%p requested",
                                     gpu_device->super.device_index, gpu_device->super.name, flow->name, original->key, gpu_copy, gpu_copy->super.super.obj_reference_count,
                                      (void*)gpu_copy->device_private, cpu_copy->device_private);
 #if defined(PARSEC_PROF_TRACE)

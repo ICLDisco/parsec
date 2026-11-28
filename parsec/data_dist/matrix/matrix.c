@@ -247,7 +247,7 @@ static int  tiled_matrix_key_to_string(struct parsec_data_collection_s *desc, pa
     res = snprintf(buffer, buffer_size, "(%u, %u)", m, n);
     if (res < 0)
     {
-        parsec_warning("Wrong key_to_string for tile (%u, %u) key: %u", m, n, datakey);
+        parsec_warning("Wrong key_to_string for tile (%u, %u) key: %" PRIu64, m, n, datakey);
     }
     return res;
 }
