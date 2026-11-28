@@ -183,6 +183,11 @@ option(PARSEC_DIST_COLLECTIVES
 set   (PARSEC_DIST_SHORT_LIMIT 1 CACHE STRING
   "Use the short protocol (no flow control) for messages smaller than the limit in KB. Performs better if smaller than the MTU.")
 
+### Data collection parameters
+option(PARSEC_TILED_MATRIX_64BIT
+  "Build the tile keys of tiled matrices in 64 bits, so that a matrix can hold 2^31 tiles or more" OFF)
+mark_as_advanced(PARSEC_TILED_MATRIX_64BIT)
+
 ### Batched task parameters
 option(PARSEC_HAVE_DEV_CAPABILITY_BATCH
   "Enable batched task operations on all devices that support batching" ON)

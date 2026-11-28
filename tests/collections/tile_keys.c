@@ -12,6 +12,9 @@
  * key must be the tile's position n * lmt + m in the whole matrix. The
  * collections own no memory (mat stays NULL) and the test plays rank 0 of a
  * process grid of any size, so one process can look at very large matrices.
+ *
+ * Keys of 2^31 and more need PARSEC_TILED_MATRIX_64BIT: those cases run in
+ * such builds, and with -L in the others, where they show the 32-bit keys.
  */
 
 #include "parsec/runtime.h"
@@ -92,30 +95,26 @@ static uint64_t check_tile(const char *name, parsec_tiled_matrix_t *dc, int m, i
     return data->key;
 }
 
-static int is_stored(int uplo, int m, int n)
-{
-    if( PARSEC_MATRIX_LOWER == uplo ) return m >= n;
-    if( PARSEC_MATRIX_UPPER == uplo ) return m <= n;
-    return 1;
-}
-
-/* Checks the first and the last local tile of every column. */
+/* Checks the first and the last local tile of every column; a symmetric
+ * distribution stores only the rows of its triangle. */
 static void check_columns(const char *name, parsec_tiled_matrix_t *dc, int uplo)
 {
     parsec_data_collection_t *d = &dc->super;
-    int m, n, found;
+    int m, n, first, last, found;
 
     for( n = 0; n < dc->nt; n++ ) {
+        first = (PARSEC_MATRIX_LOWER == uplo) ? n : 0;
+        last  = ((PARSEC_MATRIX_UPPER == uplo) && (n < dc->mt)) ? n : dc->mt - 1;
         found = 0;
-        for( m = 0; m < dc->mt; m++ ) {
-            if( is_stored(uplo, m, n) && d->rank_of(d, m, n) == d->myrank ) {
+        for( m = first; m <= last; m++ ) {
+            if( d->rank_of(d, m, n) == d->myrank ) {
                 check_tile(name, dc, m, n);
                 found = 1;
                 break;
             }
         }
-        for( m = dc->mt - 1; found && m >= 0; m-- ) {
-            if( is_stored(uplo, m, n) && d->rank_of(d, m, n) == d->myrank ) {
+        for( m = last; found && m >= first; m-- ) {
+            if( d->rank_of(d, m, n) == d->myrank ) {
                 check_tile(name, dc, m, n);
                 break;
             }
@@ -188,10 +187,33 @@ static void check_sbc(const char *name, int mb, int nb, int lm, int ln,
 int main(int argc, char *argv[])
 {
     parsec_context_t *parsec;
-    int rc, rank = 0, world = 1;
+    int rc, rank = 0, world = 1, i;
+    int pargc = 0;
+    char **pargv = NULL;
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    int large_keys = 1;
+#else
+    int large_keys = 0;
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+
+    for( i = 1; i < argc; i++ ) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( 0 == strcmp(argv[i], "-L") ) {
+            large_keys = 1;
+            continue;
+        }
+        fprintf(stderr, "usage: %s [-L] [-- parsec options]\n"
+                "  -L  check keys of 2^31 and more even without PARSEC_TILED_MATRIX_64BIT\n",
+                argv[0]);
+        return EXIT_FAILURE;
+    }
 
     rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED,
-                                   &argc, &argv, &parsec, &rank, &world);
+                                   &pargc, &pargv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
 
     /* Keys that fit in 31 bits, in every build */
@@ -204,6 +226,20 @@ int main(int argc, char *argv[])
     check_sym("sym upper", 10, 10, 1000, 1000, 2, 2, PARSEC_MATRIX_UPPER);
     check_sbc("sbc lower", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_LOWER);
     check_sbc("sbc upper", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_UPPER);
+
+    if( large_keys ) {
+        /* A tall matrix of 2^30 x 8 one-element tiles: tile column 2 starts
+         * at key 2^31 and column 4 at 2^32. Rank 0 of a grid of 2^16 rows
+         * holds 2^17 of its tiles. SBC keeps the upper triangle, whose
+         * tiles all sit in the first 8 rows: its lower triangle would make
+         * the initialization visit all 2^33 tiles. */
+        const int lm = 1 << 30, P = 1 << 16;
+        check_block_cyclic("block-cyclic, 2^33 tiles", 1, 1, lm, 8, 0, 0, lm, 8, P, 1, 1, 1);
+        check_block_cyclic("block-cyclic submatrix, 2^33 tiles", 1, 1, lm, 8, P, 1, lm - P, 7, P, 1, 1, 1);
+        check_block_cyclic("k-cyclic, 2^33 tiles", 1, 1, lm, 8, 0, 0, lm, 8, P / 2, 1, 2, 2);
+        check_sym("sym lower, 2^33 tiles", 1, 1, lm, 8, P, 1, PARSEC_MATRIX_LOWER);
+        check_sbc("sbc upper, 2^33 tiles", 1, 1, lm, 8, 1, 2, PARSEC_MATRIX_UPPER);
+    }
 
     printf("tile_keys: %d tiles checked, %d errors\n", nb_checks, nb_errors);
 

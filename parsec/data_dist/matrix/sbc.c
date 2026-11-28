@@ -34,6 +34,7 @@
 #include <stdlib.h>
 
 #include "parsec/data_dist/matrix/sbc.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/vpmap.h"
 
@@ -286,7 +287,7 @@ static parsec_data_t* parsec_matrix_sbc_data_of(parsec_data_collection_t *desc, 
 
     return parsec_tiled_matrix_create_data(&dc->super,
                                            (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
-                                           position, (n * dc->super.lmt) + m);
+                                           position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n));
 }
 
 static parsec_data_t* parsec_matrix_sbc_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)

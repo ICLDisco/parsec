@@ -18,6 +18,7 @@
 #include "parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic.h"
 #include "parsec/data_dist/matrix/sbc.h"
 #include "parsec/data_dist/matrix/two_dim_tabular.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 
 #if defined(PARSEC_HAVE_MPI)
 #include <mpi.h>
@@ -232,7 +233,7 @@ static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *
     m += dc->i / dc->mb;
     n += dc->j / dc->nb;
 
-    return ((n * dc->lmt) + m);
+    return PARSEC_TILED_MATRIX_TILE_KEY(dc, m, n);
 }
 
 static int  tiled_matrix_key_to_string(struct parsec_data_collection_s *desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size)
