@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "parsec/parsec_config.h"
 
 /**
  * @defgroup parsec_public_profiling Tracing System
@@ -462,15 +463,24 @@ uint64_t parsec_profiling_get_time(void);
  */
 typedef struct {
     struct parsec_data_collection_s *desc;      /**< The pointer to the data collection used as a key to identify the collection */
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    uint64_t                         data_id;   /**< The id of each data defines a unique element in the collection */
+#else
     uint32_t                         data_id;   /**< The id of each data defines a unique element in the collection */
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 } parsec_profile_data_collection_info_t;
 
 /**
  * @brief Convertor for parsec_profile_data_collection_info_t
  * @details This macro is the character string to convert a parsec_profile_data_collection_info_t into
  * meaningful numbers from the binary profile format. To be used in parsec_profiling_add_dictionary_keyword.
+ * With PARSEC_TILED_MATRIX_64BIT the data id is the whole 64-bit key; otherwise it is its low 32 bits.
  */
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+#define PARSEC_PROFILE_DATA_COLLECTION_INFO_CONVERTOR "dc_key{uint64_t};dc_dataid{uint64_t}"
+#else
 #define PARSEC_PROFILE_DATA_COLLECTION_INFO_CONVERTOR "dc_key{uint64_t};dc_dataid{uint32_t};dc_padding{uint32_t}"
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
 /**
  * per-task profiling information.
@@ -480,13 +490,29 @@ typedef struct {
  */
 typedef struct {
     struct parsec_data_collection_s *desc;
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    /* The 64-bit data id comes first, so that no field needs a hole before
+     * it; the explicit padding makes the size a multiple of 8, and the
+     * convertor lists it, because the PTG locals and the DTD parameters
+     * follow the structure in the trace record. */
+    uint64_t                         data_id;
+    int32_t                          priority;
+    int32_t                          task_class_id;
+    int32_t                          task_return_code;
+    int32_t                          padding;
+#else
     int32_t                          priority;
     uint32_t                         data_id;
     int32_t                          task_class_id;
     int32_t                          task_return_code;
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 } parsec_task_prof_info_t;
 
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+#define PARSEC_TASK_PROF_INFO_CONVERTOR "dc_key{uint64_t};dc_dataid{uint64_t};priority{int32_t};tcid{uint32_t};trc{int32_t};dc_padding{uint32_t}"
+#else
 #define PARSEC_TASK_PROF_INFO_CONVERTOR "dc_key{uint64_t};priority{int32_t};dc_dataid{uint32_t};tcid{uint32_t};trc{int32_t}"
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
 /**
  * @brief String used to identify GPU streams
