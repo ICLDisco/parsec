@@ -237,9 +237,9 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
                                    parsec_matrix_type_t mtype,
                                    int myrank,
                                    int mb,   int nb,   /* Tile size */
-                                   int lm,   int ln,   /* Global matrix size (what is stored)*/
-                                   int i,    int j,    /* Staring point in the global matrix */
-                                   int m,    int n,    /* Submatrix size (the one concerned by the computation */
+                                   parsec_matrix_extent_t lm, parsec_matrix_extent_t ln, /* Global matrix size (what is stored)*/
+                                   parsec_matrix_extent_t i,  parsec_matrix_extent_t j,  /* Staring point in the global matrix */
+                                   parsec_matrix_extent_t m,  parsec_matrix_extent_t n,  /* Submatrix size (the one concerned by the computation */
                                    int P,    int Q,    /* process process grid */
                                    parsec_matrix_uplo_t uplo )
 {

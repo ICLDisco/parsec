@@ -185,7 +185,7 @@ set   (PARSEC_DIST_SHORT_LIMIT 1 CACHE STRING
 
 ### Data collection parameters
 option(PARSEC_TILED_MATRIX_64BIT
-  "Build the tile keys of tiled matrices in 64 bits, so that a matrix can hold 2^31 tiles or more" OFF)
+  "Build the tile keys of tiled matrices in 64 bits, so that a matrix can hold 2^31 tiles or more, and keep their element extents (lm, ln, i, j, m, n, llm, lln, slm, sln) in int64_t, so that a dimension can hold 2^31 elements or more. Tile sizes and tile counts stay int. Changes the layout of the tiled matrix structures: build everything that uses PaRSEC against the same setting" OFF)
 mark_as_advanced(PARSEC_TILED_MATRIX_64BIT)
 
 ### Batched task parameters

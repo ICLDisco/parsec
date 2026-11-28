@@ -43,9 +43,9 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
                                  enum parsec_vector_two_dim_cyclic_distrib_t distrib,
                                  int myrank,
                                  int mb,   /* Segment size                                           */
-                                 int lm,   /* Global vector size (what is stored)                    */
-                                 int i,    /* Staring point in the global vector                     */
-                                 int m,    /* Sub-vector size (the one concerned by the computation) */
+                                 parsec_matrix_extent_t lm, /* Global vector size (what is stored)   */
+                                 parsec_matrix_extent_t i,  /* Staring point in the global vector    */
+                                 parsec_matrix_extent_t m,  /* Sub-vector size (the one concerned by the computation) */
                                  int P, int Q )/* process process grid */
 {
     int nodes = P*Q;
@@ -118,7 +118,7 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
     }
 
     /* Update llm and lln */
-    dc->super.llm = dc->super.nb_local_tiles * mb;
+    dc->super.llm = (parsec_matrix_extent_t)dc->super.nb_local_tiles * mb;
     dc->super.lln = 1;
 
     /* set the methods */
@@ -139,7 +139,9 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
 
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "parsec_vector_two_dim_cyclic_init: \n"
             "      dc = %p, mtype = %d, nodes = %u, myrank = %d, \n"
-            "      mb = %d, nb = %d, lm = %d, ln = %d, i = %d, j = %d, m = %d, n = %d, \n"
+            "      mb = %d, nb = %d, lm = %" PARSEC_MATRIX_EXTENT_PRI ", ln = %" PARSEC_MATRIX_EXTENT_PRI
+            ", i = %" PARSEC_MATRIX_EXTENT_PRI ", j = %" PARSEC_MATRIX_EXTENT_PRI
+            ", m = %" PARSEC_MATRIX_EXTENT_PRI ", n = %" PARSEC_MATRIX_EXTENT_PRI ", \n"
             "      kp = %d, kq = %d, P = %d, Q = %d",
             dc, dc->super.mtype, dc->super.super.nodes, dc->super.super.myrank,
             dc->super.mb, dc->super.nb,
@@ -258,7 +260,7 @@ static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
 
     /* If mat allocated, set pos to the right position for each tile */
     if( NULL != dc->mat ) {
-        pos = local_m * dc->super.mb;
+        pos = (parsec_matrix_extent_t)local_m * dc->super.mb;
         pos *= parsec_datadist_getsizeoftype(dc->super.mtype);
     }
 

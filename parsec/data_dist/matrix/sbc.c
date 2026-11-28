@@ -339,8 +339,10 @@ static int32_t parsec_matrix_sbc_vpid_of_key(parsec_data_collection_t *desc, par
 int parsec_matrix_sbc_init( parsec_matrix_sbc_t * dc,
                             parsec_matrix_type_t mtype,
                             int myrank,
-                            int mb, int nb, int lm, int ln,
-                            int i, int j, int m, int n,
+                            int mb, int nb,
+                            parsec_matrix_extent_t lm, parsec_matrix_extent_t ln,
+                            parsec_matrix_extent_t i,  parsec_matrix_extent_t j,
+                            parsec_matrix_extent_t m,  parsec_matrix_extent_t n,
                             int nodes, int r,
                             parsec_matrix_uplo_t uplo )
 {
@@ -408,7 +410,9 @@ int parsec_matrix_sbc_init( parsec_matrix_sbc_t * dc,
 
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "parsec_matrix_sbc_init: \n"
            "      dc = %p, mtype = %d, nodes = %u, myrank = %d, \n"
-           "      mb = %d, nb = %d, lm = %d, ln = %d, i = %d, j = %d, m = %d, n = %d, \n"
+           "      mb = %d, nb = %d, lm = %" PARSEC_MATRIX_EXTENT_PRI ", ln = %" PARSEC_MATRIX_EXTENT_PRI
+           ", i = %" PARSEC_MATRIX_EXTENT_PRI ", j = %" PARSEC_MATRIX_EXTENT_PRI
+           ", m = %" PARSEC_MATRIX_EXTENT_PRI ", n = %" PARSEC_MATRIX_EXTENT_PRI ", \n"
            "      mt = %d, nt = %d, lmt = %d, lnt = %d, nb_local_tile = %d, \n"
            "      r = %d, variant = %s, diagonal patterns = %d",
            dc, dc->super.mtype, dc->super.super.nodes,

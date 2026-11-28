@@ -67,11 +67,23 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
                              parsec_matrix_storage_t storage,
                              int dtype, int nodes, int myrank,
                              int mb, int nb,
-                             int lm, int ln,
-                             int i,  int j,
-                             int m,  int n)
+                             parsec_matrix_extent_t lm, parsec_matrix_extent_t ln,
+                             parsec_matrix_extent_t i,  parsec_matrix_extent_t j,
+                             parsec_matrix_extent_t m,  parsec_matrix_extent_t n)
 {
     parsec_data_collection_t *o = (parsec_data_collection_t*)tdesc;
+
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    /* The extents are 64-bit, the tile counts and the leading dimension of
+     * LAPACK storage are not. */
+    parsec_tiled_matrix_check_int("the number of tile rows", (lm + mb - 1) / mb);
+    parsec_tiled_matrix_check_int("the number of tile columns", (ln + nb - 1) / nb);
+    parsec_tiled_matrix_check_int("the number of tile rows of the submatrix", (i+m-1)/mb - i/mb + 1);
+    parsec_tiled_matrix_check_int("the number of tile columns of the submatrix", (j+n-1)/nb - j/nb + 1);
+    if( PARSEC_MATRIX_LAPACK == storage ) {
+        parsec_tiled_matrix_check_int("the leading dimension (lm) of LAPACK storage", lm);
+    }
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
     /* Super setup */
     parsec_data_collection_init( o, nodes, myrank );
@@ -94,7 +106,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     tdesc->mtype    = mtyp;
     tdesc->storage  = storage;
     tdesc->dtype    = parsec_matrix_type | dtype;
-    tdesc->tileld   = (storage == PARSEC_MATRIX_TILE) ? mb : lm;
+    tdesc->tileld   = (storage == PARSEC_MATRIX_TILE) ? mb : (int)lm;
     tdesc->mb       = mb;
     tdesc->nb       = nb;
     tdesc->bsiz     = (size_t)mb * nb;
@@ -106,13 +118,13 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     /* Large matrix derived parameters */
     /* tdesc->lm1 = (lm/mb); */
     /* tdesc->ln1 = (ln/nb); */
-    tdesc->lmt = (lm%mb==0) ? (lm/mb) : (lm/mb+1);
-    tdesc->lnt = (ln%nb==0) ? (ln/nb) : (ln/nb+1);
+    tdesc->lmt = (int)((lm%mb==0) ? (lm/mb) : (lm/mb+1));
+    tdesc->lnt = (int)((ln%nb==0) ? (ln/nb) : (ln/nb+1));
 
     /* Update lm and ln to include the padding */
     if ( storage != PARSEC_MATRIX_LAPACK ) {
-        tdesc->lm = tdesc->lmt * tdesc->mb;
-        tdesc->ln = tdesc->lnt * tdesc->nb;
+        tdesc->lm = (parsec_matrix_extent_t)tdesc->lmt * tdesc->mb;
+        tdesc->ln = (parsec_matrix_extent_t)tdesc->lnt * tdesc->nb;
     }
 
     /* Locally stored matrix dimensions */
@@ -126,8 +138,8 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     tdesc->n = n;
 
     /* Submatrix derived parameters */
-    tdesc->mt = (i+m-1)/mb - i/mb + 1;
-    tdesc->nt = (j+n-1)/nb - j/nb + 1;
+    tdesc->mt = (int)((i+m-1)/mb - i/mb + 1);
+    tdesc->nt = (int)((j+n-1)/nb - j/nb + 1);
 
     /* finish to update the main object properties */
     o->key_to_string = tiled_matrix_key_to_string;
@@ -159,7 +171,8 @@ parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc )
 
 parsec_tiled_matrix_t *
 parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc,
-                        int i, int j, int m, int n)
+                        parsec_matrix_extent_t i, parsec_matrix_extent_t j,
+                        parsec_matrix_extent_t m, parsec_matrix_extent_t n)
 {
     int mb, nb;
     parsec_tiled_matrix_t *newdesc;
@@ -210,8 +223,8 @@ parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc,
     newdesc->m = m;
     newdesc->n = n;
     // Submatrix derived parameters
-    newdesc->mt = (i+m-1)/mb - i/mb + 1;
-    newdesc->nt = (j+n-1)/nb - j/nb + 1;
+    newdesc->mt = (int)((i+m-1)/mb - i/mb + 1);
+    newdesc->nt = (int)((j+n-1)/nb - j/nb + 1);
     return newdesc;
 }
 

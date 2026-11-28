@@ -63,15 +63,19 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
                                parsec_matrix_storage_t storage,
                                int myrank,
                                int mb,   int nb,   /* Tile size */
-                               int lm,   int ln,   /* Global matrix size (what is stored)*/
-                               int i,    int j,    /* Staring point in the global matrix */
-                               int m,    int n,    /* Submatrix size (the one concerned by the computation */
+                               parsec_matrix_extent_t lm, parsec_matrix_extent_t ln, /* Global matrix size (what is stored)*/
+                               parsec_matrix_extent_t i,  parsec_matrix_extent_t j,  /* Staring point in the global matrix */
+                               parsec_matrix_extent_t m,  parsec_matrix_extent_t n,  /* Submatrix size (the one concerned by the computation */
                                int P,    int Q,    /* process process grid */
                                int kp,   int kq,   /* k-cyclicity */
                                int ip,   int jq,   /* starting point on the process grid */
-                               int mloc, int nloc){/* number of local rows and cols of the matrix */
+                               parsec_matrix_extent_t mloc, parsec_matrix_extent_t nloc){/* number of local rows and cols of the matrix */
 
     assert(storage == PARSEC_MATRIX_LAPACK);
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    /* mloc is the leading dimension of the local storage, an int below */
+    parsec_tiled_matrix_check_int("the local leading dimension (mloc) of LAPACK storage", mloc);
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
     parsec_matrix_block_cyclic_init(dc,
                               mtype,
@@ -100,7 +104,7 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
                                               PARSEC_MATRIX_FULL, 1 /*diag*/,
                                               (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb),
                                               (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb),
-                                              tdesc->llm/*ld*/,
+                                              (int)tdesc->llm/*ld*/,
                                               -1/*resized*/, &extent)){
         parsec_fatal("Unable to create a datatype for the data collection.");
     }
@@ -111,9 +115,9 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
                                parsec_matrix_storage_t storage,
                                int myrank,
                                int mb,    int nb,   /* Tile size */
-                               int lm,    int ln,   /* Global matrix size (what is stored)*/
-                               int i,     int j,    /* Staring point in the global matrix */
-                               int m,     int n,    /* Submatrix size (the one concerned by the computation */
+                               parsec_matrix_extent_t lm, parsec_matrix_extent_t ln, /* Global matrix size (what is stored)*/
+                               parsec_matrix_extent_t i,  parsec_matrix_extent_t j,  /* Staring point in the global matrix */
+                               parsec_matrix_extent_t m,  parsec_matrix_extent_t n,  /* Submatrix size (the one concerned by the computation */
                                int P,     int Q,    /* process process grid */
                                int kp,    int kq,   /* k-cyclicity */
                                int ip,    int jq)   /* starting point on the process grid */
@@ -181,13 +185,16 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
     if(dc->nb_elem_r == 0) dc->nb_elem_c = 0;
     if(dc->nb_elem_c == 0) dc->nb_elem_r = 0;
     /* Total number of tiles stored locally */
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    parsec_tiled_matrix_check_int("the number of local tiles", (int64_t)dc->nb_elem_r * dc->nb_elem_c);
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
     tdesc->nb_local_tiles = dc->nb_elem_r * dc->nb_elem_c;
     tdesc->data_map = (parsec_data_t**)calloc(tdesc->nb_local_tiles, sizeof(parsec_data_t*));
 
     /* Update llm and lln */
     if(storage != PARSEC_MATRIX_LAPACK) {
-        tdesc->slm = tdesc->llm = dc->nb_elem_r * mb;
-        tdesc->sln = tdesc->lln = dc->nb_elem_c * nb;
+        tdesc->slm = tdesc->llm = (parsec_matrix_extent_t)dc->nb_elem_r * mb;
+        tdesc->sln = tdesc->lln = (parsec_matrix_extent_t)dc->nb_elem_c * nb;
     }
 
     /* set the methods */
@@ -215,8 +222,11 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
 
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "parsec_matrix_block_cyclic_init: \n"
            "      dc = %p, mtype = %d, nodes = %u, myrank = %d, \n"
-           "      mb = %d, nb = %d, lm = %d, ln = %d, i = %d, j = %d, m = %d, n = %d, \n"
-           "      mt = %d, nt = %d, lmt = %d, lnt = %d, llm = %d, lln = %d, slm = %d, sln = %d, nb_local_tile = %d \n"
+           "      mb = %d, nb = %d, lm = %" PARSEC_MATRIX_EXTENT_PRI ", ln = %" PARSEC_MATRIX_EXTENT_PRI
+           ", i = %" PARSEC_MATRIX_EXTENT_PRI ", j = %" PARSEC_MATRIX_EXTENT_PRI
+           ", m = %" PARSEC_MATRIX_EXTENT_PRI ", n = %" PARSEC_MATRIX_EXTENT_PRI ", \n"
+           "      mt = %d, nt = %d, lmt = %d, lnt = %d, llm = %" PARSEC_MATRIX_EXTENT_PRI ", lln = %" PARSEC_MATRIX_EXTENT_PRI
+           ", slm = %" PARSEC_MATRIX_EXTENT_PRI ", sln = %" PARSEC_MATRIX_EXTENT_PRI ", nb_local_tile = %d \n"
            "      kp = %d, kq = %d, ip = %d, jq = %d, P = %d, Q = %d, rowrank %d, colrank %d",
            dc, tdesc->mtype, tdesc->super.nodes,
            tdesc->super.myrank,

@@ -68,9 +68,9 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * twoDBCdesc,
                                parsec_matrix_storage_t storage,
                                int myrank,
                                int mb,    int nb,   /* Tile size */
-                               int lm,    int ln,   /* Global matrix size (what is stored)*/
-                               int i,     int j,    /* Staring point in the global matrix */
-                               int m,     int n,    /* Submatrix size (the one concerned by the computation */
+                               parsec_matrix_extent_t lm, parsec_matrix_extent_t ln, /* Global matrix size (what is stored)*/
+                               parsec_matrix_extent_t i,  parsec_matrix_extent_t j,  /* Staring point in the global matrix */
+                               parsec_matrix_extent_t m,  parsec_matrix_extent_t n,  /* Submatrix size (the one concerned by the computation */
                                int p,     int q,    /* process process grid*/
                                int kp,    int kq,   /* k-cyclicity */
                                int ip,    int jq);   /* starting point on the process grid*/
@@ -80,13 +80,13 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * twoDB
                                       parsec_matrix_storage_t storage,
                                       int myrank,
                                       int mb,   int nb,   /* Tile size */
-                                      int lm,   int ln,   /* Global matrix size (what is stored)*/
-                                      int i,    int j,    /* Staring point in the global matrix */
-                                      int m,    int n,    /* Submatrix size (the one concerned by the computation */
+                                      parsec_matrix_extent_t lm, parsec_matrix_extent_t ln, /* Global matrix size (what is stored)*/
+                                      parsec_matrix_extent_t i,  parsec_matrix_extent_t j,  /* Staring point in the global matrix */
+                                      parsec_matrix_extent_t m,  parsec_matrix_extent_t n,  /* Submatrix size (the one concerned by the computation */
                                       int p,     int q,   /* process process grid*/
                                       int kp,    int kq,  /* k-cyclicity */
                                       int ip,    int jq,  /* starting point on the process grid*/
-                                      int mloc, int nloc);/* number of local rows and cols of the matrix */
+                                      parsec_matrix_extent_t mloc, parsec_matrix_extent_t nloc);/* number of local rows and cols of the matrix */
 
 /**
  * kcyclic _view_ of the 2-D Block cyclic distributed matrix. The goal is to

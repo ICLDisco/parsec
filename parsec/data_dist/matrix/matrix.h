@@ -32,6 +32,22 @@ typedef enum parsec_matrix_type_e {
     PARSEC_MATRIX_COMPLEX_DOUBLE = 5  /**< complex double */
 } parsec_matrix_type_t;
 
+/**
+ * The type of the global element extents of a tiled matrix: the sizes lm,
+ * ln, m, n, llm, lln, slm, sln and the offsets i, j. It is int unless PaRSEC
+ * is built with PARSEC_TILED_MATRIX_64BIT, which makes it int64_t so that a
+ * matrix can have 2^31 elements or more in one dimension. Tile sizes and
+ * tile counts stay int. PARSEC_MATRIX_EXTENT_PRI prints an extent:
+ * printf("%" PARSEC_MATRIX_EXTENT_PRI, dc->lm).
+ */
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+typedef int64_t parsec_matrix_extent_t;
+#define PARSEC_MATRIX_EXTENT_PRI PRId64
+#else
+typedef int parsec_matrix_extent_t;
+#define PARSEC_MATRIX_EXTENT_PRI "d"
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+
 typedef enum parsec_matrix_storage_e {
     PARSEC_MATRIX_LAPACK        = 0, /**< LAPACK Layout or Column Major  */
     PARSEC_MATRIX_TILE          = 1, /**< Tile Layout or Column-Column Rectangular Block (CCRB) */
@@ -108,30 +124,35 @@ typedef struct parsec_tiled_matrix_s {
     int mb;             /**< number of rows in a tile */
     int nb;             /**< number of columns in a tile */
     size_t bsiz;        /**< size in elements including padding of a tile - derived parameter */
-    int lm;             /**< number of rows of the entire matrix */
-    int ln;             /**< number of columns of the entire matrix */
+    parsec_matrix_extent_t lm;  /**< number of rows of the entire matrix */
+    parsec_matrix_extent_t ln;  /**< number of columns of the entire matrix */
     int lmt;            /**< number of tile rows of the entire matrix - derived parameter */
     int lnt;            /**< number of tile columns of the entire matrix - derived parameter */
-    int llm;            /**< number of rows of the matrix stored locally - derived parameter */
-    int lln;            /**< number of columns of the matrix stored locally - derived parameter */
-    int i;              /**< row index to the beginning of the submatrix */
-    int j;              /**< column index to the beginning of the submatrix */
-    int m;              /**< number of rows of the submatrix */
-    int n;              /**< number of columns of the submatrix */
+    parsec_matrix_extent_t llm; /**< number of rows of the matrix stored locally - derived parameter */
+    parsec_matrix_extent_t lln; /**< number of columns of the matrix stored locally - derived parameter */
+    parsec_matrix_extent_t i;   /**< row index to the beginning of the submatrix */
+    parsec_matrix_extent_t j;   /**< column index to the beginning of the submatrix */
+    parsec_matrix_extent_t m;   /**< number of rows of the submatrix */
+    parsec_matrix_extent_t n;   /**< number of columns of the submatrix */
     int mt;             /**< number of tile rows of the submatrix - derived parameter */
     int nt;             /**< number of tile columns of the submatrix - derived parameter */
     int nb_local_tiles; /**< number of tile handled locally */
-    int slm;            /**< number of local rows of the submatrix */
-    int sln;            /**< number of local columns of the submatrix */
+    parsec_matrix_extent_t slm; /**< number of local rows of the submatrix */
+    parsec_matrix_extent_t sln; /**< number of local columns of the submatrix */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,
                              int matrix_distribution_type, int nodes, int myrank,
-                             int mb, int nb, int lm, int ln, int i,  int j, int m,  int n);
+                             int mb, int nb,
+                             parsec_matrix_extent_t lm, parsec_matrix_extent_t ln,
+                             parsec_matrix_extent_t i,  parsec_matrix_extent_t j,
+                             parsec_matrix_extent_t m,  parsec_matrix_extent_t n);
 
 void parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc );
 
-parsec_tiled_matrix_t *parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc, int i, int j, int m, int n);
+parsec_tiled_matrix_t *parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc,
+                                                      parsec_matrix_extent_t i, parsec_matrix_extent_t j,
+                                                      parsec_matrix_extent_t m, parsec_matrix_extent_t n);
 
 int  parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename);
 

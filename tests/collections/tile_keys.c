@@ -15,6 +15,8 @@
  *
  * Keys of 2^31 and more need PARSEC_TILED_MATRIX_64BIT: those cases run in
  * such builds, and with -L in the others, where they show the 32-bit keys.
+ * Such builds also check matrices of 2^31 elements or more in one dimension,
+ * and -g asks for a matrix of more than 2^31 tile rows, which must abort.
  */
 
 #include "parsec/runtime.h"
@@ -22,6 +24,7 @@
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic.h"
 #include "parsec/data_dist/matrix/sbc.h"
+#include "parsec/data_dist/matrix/vector_two_dim_cyclic.h"
 #include "parsec/utils/debug.h"
 #include "tests/tests_runtime.h"
 #include <inttypes.h>
@@ -184,6 +187,69 @@ static void check_sbc(const char *name, int mb, int nb, int lm, int ln,
     parsec_tiled_matrix_destroy(&dc.super);
 }
 
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+static void check_extent(const char *name, const char *what, int64_t got, int64_t want)
+{
+    if( got != want ) {
+        nb_errors++;
+        fprintf(stderr, "%s: %s is %" PRId64 ", expected %" PRId64 "\n", name, what, got, want);
+    }
+}
+
+/* Matrices of 2^31 elements or more in one dimension. */
+static void check_large_extents(void)
+{
+    const int64_t lm = INT64_C(1) << 33, i = INT64_C(1) << 32;
+    const int mb = 1 << 12, P = 1 << 10;
+    const int lmt = (int)(lm / mb);
+    /* data_of only computes the address of a tile: a made-up base address
+     * stands for memory the test never touches */
+    const uintptr_t base = 0x100000;
+    parsec_matrix_block_cyclic_t dc;
+    parsec_vector_two_dim_cyclic_t v;
+    parsec_data_collection_t *d;
+    parsec_data_t *data;
+    uintptr_t want;
+
+    /* 2^33 rows of 2^12-element tiles: 2^21 tile rows, 2^11 on rank 0 */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    mb, 1, lm, 8, 0, 0, lm, 8, P, 1, 1, 1, 0, 0);
+    check_extent("block-cyclic, 2^33 rows", "lm", dc.super.lm, lm);
+    check_extent("block-cyclic, 2^33 rows", "lmt", dc.super.lmt, lmt);
+    check_extent("block-cyclic, 2^33 rows", "mt", dc.super.mt, lmt);
+    check_extent("block-cyclic, 2^33 rows", "m", dc.super.m, lm);
+    check_extent("block-cyclic, 2^33 rows", "llm", dc.super.llm, (int64_t)(lmt / P) * mb);
+    check_extent("block-cyclic, 2^33 rows", "nb_local_tiles", dc.super.nb_local_tiles, (lmt / P) * 8);
+    check_columns("block-cyclic, 2^33 rows", &dc.super, FULL);
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* Its submatrix that starts at row 2^32 */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    mb, 1, lm, 8, i, 1, lm - i, 7, P, 1, 1, 1, 0, 0);
+    check_extent("block-cyclic, rows from 2^32", "i", dc.super.i, i);
+    check_extent("block-cyclic, rows from 2^32", "mt", dc.super.mt, (int)((lm - i) / mb));
+    check_columns("block-cyclic, rows from 2^32", &dc.super, FULL);
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* A vector of 2^33 elements, all on rank 0 */
+    parsec_vector_two_dim_cyclic_init(&v, TYPE, PARSEC_VECTOR_DISTRIB_COL, 0,
+                                      mb, lm, 0, lm, 1, 1);
+    check_extent("vector, 2^33 elements", "lm", v.super.lm, lm);
+    check_extent("vector, 2^33 elements", "llm", v.super.llm, lm);
+    d = &v.super.super;
+    v.mat = (void*)base;
+    data = d->data_of(d, lmt - 1);
+    want = base + (uintptr_t)(lmt - 1) * mb * sizeof(double);
+    nb_checks++;
+    if( (uintptr_t)parsec_data_get_ptr(data, 0) != want ) {
+        nb_errors++;
+        fprintf(stderr, "vector, 2^33 elements: the last tile is at %p, expected %p\n",
+                parsec_data_get_ptr(data, 0), (void*)want);
+    }
+    parsec_tiled_matrix_destroy(&v.super);
+}
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+
 int main(int argc, char *argv[])
 {
     parsec_context_t *parsec;
@@ -195,6 +261,7 @@ int main(int argc, char *argv[])
 #else
     int large_keys = 0;
 #endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+    int too_many_tiles = 0;
 
     for( i = 1; i < argc; i++ ) {
         if( 0 == strcmp(argv[i], "--") ) {
@@ -206,8 +273,13 @@ int main(int argc, char *argv[])
             large_keys = 1;
             continue;
         }
-        fprintf(stderr, "usage: %s [-L] [-- parsec options]\n"
-                "  -L  check keys of 2^31 and more even without PARSEC_TILED_MATRIX_64BIT\n",
+        if( 0 == strcmp(argv[i], "-g") ) {
+            too_many_tiles = 1;
+            continue;
+        }
+        fprintf(stderr, "usage: %s [-L] [-g] [-- parsec options]\n"
+                "  -L  check keys of 2^31 and more even without PARSEC_TILED_MATRIX_64BIT\n"
+                "  -g  create a matrix of 2^40 tile rows, which must abort\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -215,6 +287,20 @@ int main(int argc, char *argv[])
     rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED,
                                    &pargc, &pargv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    if( too_many_tiles ) {
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+        /* Tile counts stay int: the initialization must refuse 2^40 tile rows */
+        parsec_matrix_block_cyclic_t dc;
+        parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                        1, 1, INT64_C(1) << 40, 1, 0, 0, INT64_C(1) << 40, 1,
+                                        1, 1, 1, 1, 0, 0);
+        fprintf(stderr, "tile_keys: a matrix of 2^40 tile rows was accepted\n");
+#else
+        fprintf(stderr, "tile_keys: -g needs PARSEC_TILED_MATRIX_64BIT\n");
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+        return EXIT_FAILURE;
+    }
 
     /* Keys that fit in 31 bits, in every build */
     check_kcyclic_all_tiles();
@@ -240,6 +326,9 @@ int main(int argc, char *argv[])
         check_sym("sym lower, 2^33 tiles", 1, 1, lm, 8, P, 1, PARSEC_MATRIX_LOWER);
         check_sbc("sbc upper, 2^33 tiles", 1, 1, lm, 8, 1, 2, PARSEC_MATRIX_UPPER);
     }
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    check_large_extents();
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
     printf("tile_keys: %d tiles checked, %d errors\n", nb_checks, nb_errors);
 

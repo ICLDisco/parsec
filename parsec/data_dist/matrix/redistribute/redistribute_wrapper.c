@@ -43,15 +43,15 @@ parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
         return NULL;
     }
 
-    if( (disi_Y+size_row > dcY->lmt*dcY->mb) ||
-        (disj_Y+size_col > dcY->lnt*dcY->nb) ){
+    if( (disi_Y+size_row > (parsec_matrix_extent_t)dcY->lmt*dcY->mb) ||
+        (disj_Y+size_col > (parsec_matrix_extent_t)dcY->lnt*dcY->nb) ){
         if( 0 == dcY->super.myrank )
             parsec_warning("ERROR: Submatrix exceed SOURCE size\n");
         return NULL;
     }
 
-    if( (disi_T+size_row > dcT->lmt*dcT->mb)
-        || (disj_T+size_col > dcT->lnt*dcT->nb) ){
+    if( (disi_T+size_row > (parsec_matrix_extent_t)dcT->lmt*dcT->mb)
+        || (disj_T+size_col > (parsec_matrix_extent_t)dcT->lnt*dcT->nb) ){
         if( 0 == dcY->super.myrank )
             parsec_warning("ERROR: Submatrix exceed TARGET size\n");
         return NULL;

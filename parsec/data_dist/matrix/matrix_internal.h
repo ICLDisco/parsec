@@ -28,6 +28,23 @@ BEGIN_C_DECLS
 #define PARSEC_TILED_MATRIX_TILE_KEY(DC, M, N) (((N) * (DC)->lmt) + (M))
 #endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+#include <limits.h>
+#include "parsec/utils/debug.h"
+
+/**
+ * With 64-bit extents, tile counts, local tile counts and the leading
+ * dimension of LAPACK storage are still kept in an int: abort with a clear
+ * message when VALUE, the WHAT of a matrix, does not fit.
+ */
+static inline void parsec_tiled_matrix_check_int(const char *what, int64_t value)
+{
+    if( (value > INT_MAX) || (value < INT_MIN) ) {
+        parsec_fatal("Tiled matrix: %s is %" PRId64 ", which does not fit in an int", what, value);
+    }
+}
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+
 /* Also use in *band* structure */
 void parsec_matrix_block_cyclic_key2coords(parsec_data_collection_t *desc,
                                            parsec_data_key_t key, int *m, int *n);

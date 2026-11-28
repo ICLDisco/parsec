@@ -20,6 +20,8 @@
 #include "parsec/interfaces/interface.h"
 #include "parsec/execution_stream.h"
 
+#include <limits.h>
+
 #if defined(PARSEC_PROF_TRACE)
 int parsec_map_operator_profiling_array[2] = {-1};
 #endif
@@ -45,7 +47,7 @@ static inline int minexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_a
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)tp;
     (void)assignments;
-    return __tp->src->i;
+    return (int)__tp->src->i;
 }
 static const parsec_expr_t minexpr_of_row = {
     .op = PARSEC_EXPR_OP_INLINE,
@@ -77,7 +79,7 @@ static inline int minexpr_of_column_fct(const parsec_taskpool_t *tp, const parse
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)tp;
     (void)assignments;
-    return __tp->src->j;
+    return (int)__tp->src->j;
 }
 
 static const parsec_expr_t minexpr_of_column = {
@@ -542,6 +544,15 @@ parsec_map_operator_New(const parsec_tiled_matrix_t* src,
                         parsec_operator_t op,
                         void* op_data)
 {
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    /* The first row and column of the task space are src->i and src->j,
+     * which the task space keeps in an int */
+    if( (src->i > INT_MAX) || (src->j > INT_MAX) ) {
+        parsec_warning("parsec_map_operator_New: a submatrix starting at (%" PARSEC_MATRIX_EXTENT_PRI ", %"
+                       PARSEC_MATRIX_EXTENT_PRI ") is not supported", src->i, src->j);
+        return NULL;
+    }
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
     parsec_map_operator_taskpool_t *tp = PARSEC_OBJ_NEW(parsec_map_operator_taskpool_t);
 
     tp->src     = src;
