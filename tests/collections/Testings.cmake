@@ -9,6 +9,11 @@ if( PARSEC_TILED_MATRIX_64BIT )
   parsec_addtest_cmd(collections/matrix/tile_keys:too_many_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -g)
   set_tests_properties(collections/matrix/tile_keys:too_many_tiles PROPERTIES
                        PASS_REGULAR_EXPRESSION "the number of tile rows is 1099511627776, which does not fit in an int")
+else( PARSEC_TILED_MATRIX_64BIT )
+  # The local tile count is an int: a symmetric matrix of more local tiles must be refused
+  parsec_addtest_cmd(collections/matrix/tile_keys:too_many_local_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -s)
+  set_tests_properties(collections/matrix/tile_keys:too_many_local_tiles PROPERTIES
+                       PASS_REGULAR_EXPRESSION "the number of local tiles is 2450035000, which does not fit in an int")
 endif( PARSEC_TILED_MATRIX_64BIT )
 
 if( MPI_C_FOUND )

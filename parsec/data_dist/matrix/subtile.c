@@ -7,6 +7,7 @@
 #include "parsec/parsec_config.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/subtile.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 
 static uint32_t      subtile_rank_of(parsec_data_collection_t* dc, ...);
 static int32_t       subtile_vpid_of(parsec_data_collection_t* dc, ...);
@@ -31,6 +32,7 @@ subtile_desc_t *subtile_desc_create( const parsec_tiled_matrix_t *tdesc,
                             mb, nb, BLKLDD( tdesc, mt ), tdesc->nb,
                             i, j, m, n );
 
+    parsec_tiled_matrix_check_local_tiles((int64_t)sdesc->super.lmt * sdesc->super.lnt);
     sdesc->super.nb_local_tiles = sdesc->super.lmt * sdesc->super.lnt;
     sdesc->super.data_map = (parsec_data_t**)calloc(sdesc->super.nb_local_tiles, sizeof(parsec_data_t*));
 
@@ -115,8 +117,8 @@ static parsec_data_t* subtile_data_of(parsec_data_collection_t *desc, ...)
 
     /* If mat allocated, set pos to the right position for each tile */
     if( NULL != sdesc->mat ) {
-        pos = (n * sdesc->super.nb) * sdesc->super.lm
-            +  m * sdesc->super.mb;
+        pos = ((size_t)n * (size_t)sdesc->super.nb) * (size_t)sdesc->super.lm
+            +  (size_t)m * (size_t)sdesc->super.mb;
         pos *= parsec_datadist_getsizeoftype(sdesc->super.mtype);
     }
 

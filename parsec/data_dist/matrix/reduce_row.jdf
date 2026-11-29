@@ -8,6 +8,9 @@ extern "C" %{
 #include <math.h>
 #include "parsec/runtime.h"
 #include "parsec/data_dist/matrix/matrix.h"
+
+/* 2^L in 64 bits: depth is 31 when mt is close to INT_MAX */
+#define REDUCE_POW2(L) ((int64_t)1 << (L))
 %}
 
 %option no_taskpool_instance = true  /* can be anything */
@@ -29,7 +32,7 @@ N          [type = int]
  * Reduction by row                            *
  **************************************************/
 reduce_in_row( index, column )  [profile = off]
-    index = 0 .. (1 << depth) - 1
+    index = 0 .. %{ return (int)(REDUCE_POW2(depth) - 1); %}
     column = IA .. N
 
     : src( index, 0 )
@@ -44,7 +47,7 @@ END
 
 reduce_row( level, index, column )
     level = 1 .. depth
-    index = 0 .. ((1 << (depth - level)) - 1)
+    index = 0 .. %{ return (int)((REDUCE_POW2(depth - level)) - 1); %}
     column = IA .. N
 
     : src( 2 * index, column )

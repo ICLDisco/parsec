@@ -138,11 +138,11 @@ parsec_matrix_sbc_rank_of_global(const parsec_matrix_sbc_t *dc, int m, int n)
     return (uint32_t)((max * (max - 1)) / 2 + min);
 }
 
-static int
+static int64_t
 parsec_matrix_sbc_coordinates_to_position(const parsec_matrix_sbc_t *dc, int m, int n)
 {
     int col, row;
-    int position = 0;
+    int64_t position = 0;
 
     assert(((dc->uplo == PARSEC_MATRIX_LOWER) && (m >= n)) ||
            ((dc->uplo == PARSEC_MATRIX_UPPER) && (n >= m)));
@@ -177,11 +177,11 @@ parsec_matrix_sbc_coordinates_to_position(const parsec_matrix_sbc_t *dc, int m, 
     return -1;
 }
 
-static int
+static int64_t
 parsec_matrix_sbc_count_local_tiles(const parsec_matrix_sbc_t *dc)
 {
     int col, row;
-    int total = 0;
+    int64_t total = 0;
 
     for(col = 0; col < dc->super.lnt; col++) {
         int first_row = (dc->uplo == PARSEC_MATRIX_UPPER) ? 0 : col;
@@ -260,7 +260,8 @@ static uint32_t parsec_matrix_sbc_rank_of_key(parsec_data_collection_t *desc, pa
 
 static parsec_data_t* parsec_matrix_sbc_data_of(parsec_data_collection_t *desc, ...)
 {
-    int m, n, position;
+    int m, n;
+    int64_t position;
     size_t pos = 0;
     va_list ap;
     parsec_matrix_sbc_t *dc = (parsec_matrix_sbc_t *)desc;
@@ -285,9 +286,10 @@ static parsec_data_t* parsec_matrix_sbc_data_of(parsec_data_collection_t *desc, 
         pos = (size_t)position * dc->super.bsiz;
     }
 
+    assert(position < (int64_t)dc->super.nb_local_tiles);
     return parsec_tiled_matrix_create_data(&dc->super,
                                            (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
-                                           position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n));
+                                           (int)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n));
 }
 
 static parsec_data_t* parsec_matrix_sbc_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
@@ -302,7 +304,8 @@ static parsec_data_t* parsec_matrix_sbc_data_of_key(parsec_data_collection_t *de
 
 static int32_t parsec_matrix_sbc_vpid_of(parsec_data_collection_t *desc, ...)
 {
-    int m, n, position;
+    int m, n;
+    int64_t position;
     int nbvp = parsec_vpmap_get_nb_vp();
     va_list ap;
     parsec_matrix_sbc_t *dc = (parsec_matrix_sbc_t *)desc;
@@ -323,7 +326,7 @@ static int32_t parsec_matrix_sbc_vpid_of(parsec_data_collection_t *desc, ...)
     n += dc->super.j / dc->super.nb;
 
     position = parsec_matrix_sbc_coordinates_to_position(dc, m, n);
-    return position % nbvp;
+    return (int32_t)(position % nbvp);
 }
 
 static int32_t parsec_matrix_sbc_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
@@ -403,7 +406,11 @@ int parsec_matrix_sbc_init( parsec_matrix_sbc_t * dc,
     o->register_memory   = parsec_matrix_sbc_memory_register;
     o->unregister_memory = parsec_matrix_sbc_memory_unregister;
 
-    dc->super.nb_local_tiles = parsec_matrix_sbc_count_local_tiles(dc);
+    {
+        int64_t count = parsec_matrix_sbc_count_local_tiles(dc);
+        parsec_tiled_matrix_check_local_tiles(count);
+        dc->super.nb_local_tiles = count;
+    }
     dc->super.data_map = (parsec_data_t**)calloc(dc->super.nb_local_tiles, sizeof(parsec_data_t*));
     dc->super.slm = dc->super.llm = dc->super.lm;
     dc->super.sln = dc->super.lln = dc->super.ln;

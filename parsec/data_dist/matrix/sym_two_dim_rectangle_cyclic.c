@@ -127,7 +127,8 @@ static uint32_t sym_twoDBC_rank_of_key(parsec_data_collection_t *desc, parsec_da
 
 static parsec_data_t* sym_twoDBC_data_of(parsec_data_collection_t *desc, ...)
 {
-    int m, n, position;
+    int m, n;
+    size_t position;
     parsec_matrix_sym_block_cyclic_t * dc;
     size_t pos = 0;
     va_list ap;
@@ -162,9 +163,10 @@ static parsec_data_t* sym_twoDBC_data_of(parsec_data_collection_t *desc, ...)
     if( NULL != dc->mat )
         pos = position;
 
+    assert( position < (size_t)dc->super.nb_local_tiles );
     return parsec_tiled_matrix_create_data( &dc->super,
                                      (char*)dc->mat + pos * dc->super.bsiz * parsec_datadist_getsizeoftype(dc->super.mtype),
-                                     position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
+                                     (int)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
 }
 
 static parsec_data_t* sym_twoDBC_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
@@ -243,7 +245,8 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
                                    int P,    int Q,    /* process process grid */
                                    parsec_matrix_uplo_t uplo )
 {
-    int nb_elem, total;
+    int nb_elem;
+    int64_t total;
     int nodes = P*Q;
     /* Initialize the tiled_matrix descriptor */
     parsec_data_collection_t *o = &(dc->super.super);
@@ -278,7 +281,7 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
     /* find the number of tiles this process will handle */
     total = 0; /* number of tiles handled by the process */
     if ( uplo == PARSEC_MATRIX_LOWER ) {
-        int column = dc->grid.crank; /* tile column considered */
+        int64_t column = dc->grid.crank; /* tile column considered */
         int nb_elem_col = (dc->super.lmt) / (dc->grid.rows); //nb of tile associated to that proc in a full column
         if( (dc->super.lmt) % (dc->grid.rows) > dc->grid.rrank )
             nb_elem_col++;
@@ -286,7 +289,7 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
         /* for each column of tiles in memory before searched element, compute the number of tile for displacement */
         while(column < dc->super.lnt)
         {
-            nb_elem = column / (dc->grid.rows);
+            nb_elem = (int)(column / (dc->grid.rows));
             if ( (column % (dc->grid.rows)) > dc->grid.rrank)
                 nb_elem++;
 
@@ -294,7 +297,7 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
             column += dc->grid.cols;
         }
     } else { /* Upper */
-        int row = dc->grid.rrank; /* tile row considered */
+        int64_t row = dc->grid.rrank; /* tile row considered */
         int nb_elem_row = (dc->super.lnt) / (dc->grid.cols); //nb of tile associated to that proc in a full row
         if( (dc->super.lnt) % (dc->grid.cols) > dc->grid.crank )
             nb_elem_row++;
@@ -302,7 +305,7 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
         /* for each row of tiles in memory before searched element, compute the number of tile for displacement */
         while(row < dc->super.lmt)
         {
-            nb_elem = row / (dc->grid.cols);
+            nb_elem = (int)(row / (dc->grid.cols));
             if ( (row % (dc->grid.cols)) > dc->grid.crank)
                 nb_elem++;
 
@@ -311,6 +314,7 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
         }
     }
 
+    parsec_tiled_matrix_check_local_tiles(total);
     dc->super.nb_local_tiles = total;
     dc->super.data_map = (parsec_data_t**)calloc(dc->super.nb_local_tiles, sizeof(parsec_data_t*));
 }
@@ -334,7 +338,7 @@ size_t parsec_matrix_sym_block_cyclic_coord2pos(
 
         while(column != n) {
             /* for each column of tiles in memory before searched element, compute the number of tile for displacement */
-            nb_elem = column / (dc->grid.rows);
+            nb_elem = (int)(column / (dc->grid.rows));
             if ( (column % (dc->grid.rows)) > dc->grid.rrank)
                 nb_elem++;
 

@@ -122,7 +122,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
                                int kp,    int kq,   /* k-cyclicity */
                                int ip,    int jq)   /* starting point on the process grid */
 {
-    int temp;
+    int64_t temp;  /* steps past lmt (lnt) before the loops end */
     int nodes = P*Q;
     parsec_data_collection_t *o     = &(dc->super.super);
     parsec_tiled_matrix_t *tdesc = &(dc->super);
@@ -145,7 +145,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
 
     /* Compute the number of rows handled by the local process */
     dc->nb_elem_r = 0;
-    temp = dc->grid.rrank * dc->grid.krows; /* row coordinate of the first tile to handle */
+    temp = (int64_t)dc->grid.rrank * dc->grid.krows; /* row coordinate of the first tile to handle */
     while( temp < tdesc->lmt ) {
         if(storage == PARSEC_MATRIX_LAPACK) {
             tdesc->slm += temp == 0          ? ((i % mb) == 0 ? mb : mb - i) /* first row */
@@ -154,16 +154,16 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
         }
         if( (temp + (dc->grid.krows)) < tdesc->lmt ) {
             dc->nb_elem_r += (dc->grid.krows);
-            temp += ((dc->grid.rows) * (dc->grid.krows));
+            temp += ((int64_t)(dc->grid.rows) * (dc->grid.krows));
             continue;
         }
-        dc->nb_elem_r += ((tdesc->lmt) - temp);
+        dc->nb_elem_r += (int)((tdesc->lmt) - temp);
         break;
     }
 
     /* Compute the number of columns handled by the local process */
     dc->nb_elem_c = 0;
-    temp = dc->grid.crank * dc->grid.kcols;
+    temp = (int64_t)dc->grid.crank * dc->grid.kcols;
     while( temp < tdesc->lnt ) {
         if(storage == PARSEC_MATRIX_LAPACK) {
             tdesc->sln += temp == 0          ? ((j % nb) == 0 ? nb : nb - j) /* first col */
@@ -172,10 +172,10 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
         }
         if( (temp + (dc->grid.kcols)) < tdesc->lnt ) {
             dc->nb_elem_c += (dc->grid.kcols);
-            temp += (dc->grid.cols) * (dc->grid.kcols);
+            temp += (int64_t)(dc->grid.cols) * (dc->grid.kcols);
             continue;
         }
-        dc->nb_elem_c += ((tdesc->lnt) - temp);
+        dc->nb_elem_c += (int)((tdesc->lnt) - temp);
         break;
     }
 
@@ -185,9 +185,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
     if(dc->nb_elem_r == 0) dc->nb_elem_c = 0;
     if(dc->nb_elem_c == 0) dc->nb_elem_r = 0;
     /* Total number of tiles stored locally */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
-    parsec_tiled_matrix_check_int("the number of local tiles", (int64_t)dc->nb_elem_r * dc->nb_elem_c);
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+    parsec_tiled_matrix_check_local_tiles((int64_t)dc->nb_elem_r * dc->nb_elem_c);
     tdesc->nb_local_tiles = dc->nb_elem_r * dc->nb_elem_c;
     tdesc->data_map = (parsec_data_t**)calloc(tdesc->nb_local_tiles, sizeof(parsec_data_t*));
 

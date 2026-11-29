@@ -17,6 +17,13 @@
  * such builds, and with -L in the others, where they show the 32-bit keys.
  * Such builds also check matrices of 2^31 elements or more in one dimension,
  * and -g asks for a matrix of more than 2^31 tile rows, which must abort.
+ *
+ * Every build also checks the places where a size used to be computed in 32
+ * bits: the keys of a vector, a matrix of INT_MAX tile rows, the tabular and
+ * hash distributions, a write/read round trip of LAPACK storage, the extent
+ * of a triangle datatype with a long leading dimension, and redistribute's
+ * bound checks. -s asks for a symmetric matrix of more local tiles than an
+ * int holds, which must abort in builds without PARSEC_TILED_MATRIX_64BIT.
  */
 
 #include "parsec/runtime.h"
@@ -25,12 +32,17 @@
 #include "parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic.h"
 #include "parsec/data_dist/matrix/sbc.h"
 #include "parsec/data_dist/matrix/vector_two_dim_cyclic.h"
+#include "parsec/data_dist/matrix/two_dim_tabular.h"
+#include "parsec/data_dist/hash_datadist.h"
+#include "parsec/datatype.h"
 #include "parsec/utils/debug.h"
 #include "tests/tests_runtime.h"
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define TYPE PARSEC_MATRIX_DOUBLE
 
@@ -187,7 +199,6 @@ static void check_sbc(const char *name, int mb, int nb, int lm, int ln,
     parsec_tiled_matrix_destroy(&dc.super);
 }
 
-#if defined(PARSEC_TILED_MATRIX_64BIT)
 static void check_extent(const char *name, const char *what, int64_t got, int64_t want)
 {
     if( got != want ) {
@@ -195,6 +206,207 @@ static void check_extent(const char *name, const char *what, int64_t got, int64_
         fprintf(stderr, "%s: %s is %" PRId64 ", expected %" PRId64 "\n", name, what, got, want);
     }
 }
+
+/* Every segment of rank 0: keys, data, and the *_of_key functions. The
+ * offset of a sub-vector must be applied once. */
+static void check_vector(const char *name, int mb, int lm, int i, int m, int P, int Q,
+                         enum parsec_vector_two_dim_cyclic_distrib_t distrib)
+{
+    parsec_vector_two_dim_cyclic_t v;
+    parsec_data_collection_t *d = &v.super.super;
+    int k, nlocal = 0;
+
+    parsec_vector_two_dim_cyclic_init(&v, TYPE, distrib, 0, mb, lm, i, m, P, Q);
+    if( (NULL == d->rank_of_key) || (NULL == d->vpid_of_key) || (NULL == d->data_of_key) ) {
+        nb_errors++;
+        fprintf(stderr, "%s: the vector has no rank_of_key, vpid_of_key or data_of_key\n", name);
+        parsec_tiled_matrix_destroy(&v.super);
+        return;
+    }
+    for( k = 0; k < v.super.mt; k++ ) {
+        uint64_t want = (uint64_t)k + (uint64_t)(v.super.i / v.super.mb);
+        parsec_data_key_t key;
+        parsec_data_t *data;
+
+        if( d->rank_of(d, k) != d->myrank ) continue;
+        nb_checks++;
+        nlocal++;
+        key = d->data_key(d, k);
+        if( key != want ) {
+            report(name, k, 0, "data_key", key, want);
+            continue;
+        }
+        data = d->data_of(d, k);
+        if( data->key != key ) {
+            report(name, k, 0, "the key data_of stored", data->key, key);
+        }
+        if( d->data_of_key(d, key) != data ) {
+            nb_errors++;
+            fprintf(stderr, "%s: segment %d: data_of_key(%" PRIu64 ") is another segment\n",
+                    name, k, key);
+        }
+        if( d->rank_of_key(d, key) != d->rank_of(d, k) ) {
+            report(name, k, 0, "rank_of_key", d->rank_of_key(d, key), d->rank_of(d, k));
+        }
+        if( d->vpid_of_key(d, key) != d->vpid_of(d, k) ) {
+            report(name, k, 0, "vpid_of_key", d->vpid_of_key(d, key), d->vpid_of(d, k));
+        }
+    }
+    if( 0 == nlocal ) {
+        nb_errors++;
+        fprintf(stderr, "%s: rank 0 holds no segment\n", name);
+    }
+    parsec_tiled_matrix_destroy(&v.super);
+}
+
+/* INT_MAX one-element tile rows on a grid of 2^16 rows: counting the rows of
+ * rank 0 steps past INT_MAX. */
+static void check_int_max_rows(void)
+{
+    const int P = 1 << 16;
+    parsec_matrix_block_cyclic_t dc;
+
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, INT_MAX, 1, 0, 0, INT_MAX, 1, P, 1, 1, 1, 0, 0);
+    nb_checks++;
+    check_extent("block-cyclic, INT_MAX rows", "nb_local_tiles", dc.super.nb_local_tiles,
+                 ((int64_t)INT_MAX + P - 1) / P);
+    check_columns("block-cyclic, INT_MAX rows", &dc.super, FULL);
+    parsec_tiled_matrix_destroy(&dc.super);
+}
+
+static void check_tabular(void)
+{
+    parsec_matrix_tabular_t dc;
+
+    parsec_matrix_tabular_init(&dc, TYPE, 4, 0, 10, 9, 1000, 900, 20, 27, 700, 600, NULL);
+    parsec_matrix_tabular_set_random_table(&dc, 3872);
+    check_columns("tabular submatrix", &dc.super, FULL);
+    parsec_matrix_tabular_destroy(&dc);
+}
+
+/* The hash distribution must not find the entry of key k for key 2^32 + k */
+static void check_hash(void)
+{
+    const parsec_data_key_t small = 5, big = (UINT64_C(1) << 32) + 5;
+    parsec_hash_datadist_t *h = parsec_hash_datadist_create(2, 0);
+    parsec_data_collection_t *d = &h->super;
+    double buf = 0.0;
+    uint32_t want_big = d->nodes;  /* the rank an unknown key gets */
+
+    parsec_hash_datadist_set_data(h, &buf, small, 0, 0, sizeof(double));
+    nb_checks++;
+    if( 0 != d->rank_of_key(d, small) ) {
+        report("hash", (int)small, 0, "rank_of_key", d->rank_of_key(d, small), 0);
+    }
+    if( want_big != d->rank_of_key(d, big) ) {
+        report("hash, key 2^32 + 5", 0, 0, "rank_of_key", d->rank_of_key(d, big), want_big);
+    }
+    parsec_hash_datadist_destroy(h);
+}
+
+/* Write and read back LAPACK storage held by rank 0 of a 2x1 grid, whose
+ * leading dimension (llm = 4) is not the global one (lm = 8). */
+static void check_io(void)
+{
+    const int mb = 2, nb = 3, lm = 8, ln = 9, P = 2;
+    parsec_matrix_block_cyclic_t dc;
+    double *mat, *copy;
+    size_t count, k, nb_wrong = 0;
+    char fname[64];
+    int rc;
+
+    parsec_matrix_block_cyclic_lapack_init(&dc, TYPE, PARSEC_MATRIX_LAPACK, 0,
+                                           mb, nb, lm, ln, 0, 0, lm, ln,
+                                           P, 1, 1, 1, 0, 0, lm / P, ln);
+    count = (size_t)dc.super.llm * (size_t)dc.super.lln;
+    mat  = (double*)malloc(count * sizeof(double));
+    copy = (double*)malloc(count * sizeof(double));
+    for( k = 0; k < count; k++ ) {
+        mat[k] = copy[k] = (double)(k + 1);
+    }
+    dc.mat = mat;
+
+    snprintf(fname, sizeof(fname), "tile_keys_io.%d.bin", (int)getpid());
+    rc = parsec_tiled_matrix_data_write(&dc.super, fname);
+    memset(mat, 0, count * sizeof(double));
+    if( PARSEC_SUCCESS == rc ) {
+        rc = parsec_tiled_matrix_data_read(&dc.super, fname);
+    }
+    nb_checks++;
+    if( PARSEC_SUCCESS != rc ) {
+        nb_errors++;
+        fprintf(stderr, "LAPACK storage round trip: write or read returned %d\n", rc);
+    } else {
+        for( k = 0; k < count; k++ ) {
+            nb_wrong += (mat[k] != copy[k]);
+        }
+        if( 0 != nb_wrong ) {
+            nb_errors++;
+            fprintf(stderr, "LAPACK storage round trip: %zu of %zu elements differ\n", nb_wrong, count);
+        }
+    }
+    unlink(fname);
+    parsec_tiled_matrix_destroy(&dc.super);
+    free(mat);
+    free(copy);
+}
+
+/* A lower triangle of 64x64 elements with a leading dimension of 2^26: its
+ * extent, 2^35 bytes, and its displacements pass 32 bits. */
+static void check_triangle_extent(void)
+{
+    const unsigned int n = 64, ld = 1u << 26;
+    const ptrdiff_t want = (ptrdiff_t)ld * n * (ptrdiff_t)sizeof(double);
+    parsec_datatype_t t = PARSEC_DATATYPE_NULL;
+    ptrdiff_t extent = 0;
+    int rc;
+
+    rc = parsec_matrix_define_datatype(&t, parsec_datatype_double_t, PARSEC_MATRIX_LOWER, 1,
+                                       n, n, ld, -1, &extent);
+    nb_checks++;
+    if( PARSEC_SUCCESS != rc ) {
+        nb_errors++;
+        fprintf(stderr, "triangle datatype, ld 2^26: creation returned %d\n", rc);
+        return;
+    }
+    check_extent("triangle datatype, ld 2^26", "the extent", extent, want);
+#if defined(PARSEC_HAVE_MPI)
+    {
+        int size = 0;
+        parsec_type_size(t, &size);
+        check_extent("triangle datatype, ld 2^26", "the size", size,
+                     (int64_t)(n * (n + 1) / 2) * (int64_t)sizeof(double));
+    }
+    parsec_type_free(&t);
+#endif  /* defined(PARSEC_HAVE_MPI) */
+}
+
+/* A submatrix whose last row is past INT_MAX must be refused, not wrapped
+ * around: rows lm-50 .. lm-50+2P-1 of matrices of lm = INT_MAX - P rows. */
+static void check_redistribute_bounds(void)
+{
+    const int P = 1 << 16, lm = INT_MAX - P;
+    parsec_matrix_block_cyclic_t Y, T;
+    parsec_taskpool_t *tp;
+
+    parsec_matrix_block_cyclic_init(&Y, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, lm, 1, 0, 0, lm, 1, P, 1, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&T, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, lm, 1, 0, 0, lm, 1, P, 1, 1, 1, 0, 0);
+    tp = parsec_redistribute_New(&Y.super, &T.super, 2 * P, 1, lm - 50, 0, 0, 0);
+    nb_checks++;
+    if( NULL != tp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute: a submatrix that ends at row %" PRId64 " was accepted\n",
+                (int64_t)lm - 50 + 2 * P - 1);
+        parsec_taskpool_free(tp);
+    }
+    parsec_tiled_matrix_destroy(&Y.super);
+    parsec_tiled_matrix_destroy(&T.super);
+}
+
+#if defined(PARSEC_TILED_MATRIX_64BIT)
 
 /* Matrices of 2^31 elements or more in one dimension. */
 static void check_large_extents(void)
@@ -261,7 +473,7 @@ int main(int argc, char *argv[])
 #else
     int large_keys = 0;
 #endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
-    int too_many_tiles = 0;
+    int too_many_tiles = 0, sym_too_many_local = 0;
 
     for( i = 1; i < argc; i++ ) {
         if( 0 == strcmp(argv[i], "--") ) {
@@ -277,9 +489,15 @@ int main(int argc, char *argv[])
             too_many_tiles = 1;
             continue;
         }
-        fprintf(stderr, "usage: %s [-L] [-g] [-- parsec options]\n"
+        if( 0 == strcmp(argv[i], "-s") ) {
+            sym_too_many_local = 1;
+            continue;
+        }
+        fprintf(stderr, "usage: %s [-L] [-g] [-s] [-- parsec options]\n"
                 "  -L  check keys of 2^31 and more even without PARSEC_TILED_MATRIX_64BIT\n"
-                "  -g  create a matrix of 2^40 tile rows, which must abort\n",
+                "  -g  create a matrix of 2^40 tile rows, which must abort\n"
+                "  -s  create a symmetric matrix of more local tiles than an int holds,\n"
+                "      which must abort without PARSEC_TILED_MATRIX_64BIT\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -302,6 +520,21 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    if( sym_too_many_local ) {
+#if !defined(PARSEC_TILED_MATRIX_64BIT)
+        /* The lower triangle of 70000 x 70000 tiles, all on rank 0:
+         * 2450035000 local tiles, more than nb_local_tiles holds */
+        parsec_matrix_sym_block_cyclic_t dc;
+        parsec_matrix_sym_block_cyclic_init(&dc, TYPE, 0, 1, 1, 70000, 70000,
+                                            0, 0, 70000, 70000, 1, 1, PARSEC_MATRIX_LOWER);
+        fprintf(stderr, "tile_keys: a symmetric matrix of %d local tiles was accepted\n",
+                dc.super.nb_local_tiles);
+#else
+        fprintf(stderr, "tile_keys: -s needs a build without PARSEC_TILED_MATRIX_64BIT\n");
+#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
+        return EXIT_FAILURE;
+    }
+
     /* Keys that fit in 31 bits, in every build */
     check_kcyclic_all_tiles();
     check_block_cyclic("block-cyclic", 10, 9, 1000, 900, 0, 0, 1000, 900, 4, 2, 1, 1);
@@ -312,6 +545,16 @@ int main(int argc, char *argv[])
     check_sym("sym upper", 10, 10, 1000, 1000, 2, 2, PARSEC_MATRIX_UPPER);
     check_sbc("sbc lower", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_LOWER);
     check_sbc("sbc upper", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_UPPER);
+    check_tabular();
+
+    /* Sizes that used to be computed in 32 bits, in every build */
+    check_vector("vector", 10, 1000, 0, 1000, 1, 1, PARSEC_VECTOR_DISTRIB_COL);
+    check_vector("sub-vector on 4 ranks", 10, 1000, 30, 900, 1, 4, PARSEC_VECTOR_DISTRIB_COL);
+    check_int_max_rows();
+    check_hash();
+    check_io();
+    check_triangle_extent();
+    check_redistribute_bounds();
 
     if( large_keys ) {
         /* A tall matrix of 2^30 x 8 one-element tiles: tile column 2 starts

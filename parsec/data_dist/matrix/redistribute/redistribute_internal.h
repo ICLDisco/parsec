@@ -23,31 +23,33 @@
 #define DTYPE           double
 #define MY_TYPE parsec_datatype_double_t
 
-/** @brief Macro, defined copy submatrix of S (Source) to submatrix of D (Destination) */
+/** @brief Macro, defined copy submatrix of S (Source) to submatrix of D (Destination).
+ *  The offsets are computed in size_t: with LAPACK storage the leading
+ *  dimension is the local row count, so (j * lda) can pass 2^31. */
 #define MOVE_SUBMATRIX(m, n, S, S_i, S_j, S_lda, D, D_i, D_j, D_lda)      \
     do {                                                                  \
         for(int j = 0; j < n; j++) {                                      \
-            memcpy((void *)&D[(D_j+j)*(D_lda)+D_i], (void *)&S[(S_j+j)*(S_lda)+S_i], (m)*sizeof(DTYPE));     \
+            memcpy((void *)&D[(size_t)((D_j)+j)*(size_t)(D_lda)+(size_t)(D_i)], (void *)&S[(size_t)((S_j)+j)*(size_t)(S_lda)+(size_t)(S_i)], (size_t)(m)*sizeof(DTYPE));     \
         }                                                                 \
     } while(0)
 
 #define MOVE_SUBMATRIX_SEND(m, n, S, S_i, S_j, S_lda, D, D_i, D_j, D_lda) \
     do {                                                                  \
         if( m == S_lda && m == D_lda ) {                                  \
-            memcpy((void *)&D[(D_j)*(D_lda)+D_i], (void *)&S[(S_j)*(S_lda)+S_i], (m)*(n)*sizeof(DTYPE));     \
+            memcpy((void *)&D[(size_t)(D_j)*(size_t)(D_lda)+(size_t)(D_i)], (void *)&S[(size_t)(S_j)*(size_t)(S_lda)+(size_t)(S_i)], (size_t)(m)*(size_t)(n)*sizeof(DTYPE));     \
         } else {                                                          \
             for(int j = 0; j < n; j++)                                    \
-                memcpy((void *)&D[(D_j+j)*(D_lda)+D_i], (void *)&S[(S_j+j)*(S_lda)+S_i], (m)*sizeof(DTYPE)); \
+                memcpy((void *)&D[(size_t)((D_j)+j)*(size_t)(D_lda)+(size_t)(D_i)], (void *)&S[(size_t)((S_j)+j)*(size_t)(S_lda)+(size_t)(S_i)], (size_t)(m)*sizeof(DTYPE)); \
         }                                                                 \
     } while(0)
 
 #define MOVE_SUBMATRIX_RECEIVE(m, n, S, S_i, S_j, S_lda, D, D_i, D_j, D_lda) \
     do {                                                                     \
         if( m == S_lda && m == D_lda ) {                                     \
-            memcpy((void *)&D[(D_j)*(D_lda)+D_i], (void *)&S[(S_j)*(S_lda)+S_i], (m)*(n)*sizeof(DTYPE));     \
+            memcpy((void *)&D[(size_t)(D_j)*(size_t)(D_lda)+(size_t)(D_i)], (void *)&S[(size_t)(S_j)*(size_t)(S_lda)+(size_t)(S_i)], (size_t)(m)*(size_t)(n)*sizeof(DTYPE));     \
         } else {                                                             \
             for(int j = 0; j < n; j++)                                       \
-                memcpy((void *)&D[(D_j+j)*(D_lda)+D_i], (void *)&S[(S_j+j)*(S_lda)+S_i], (m)*sizeof(DTYPE)); \
+                memcpy((void *)&D[(size_t)((D_j)+j)*(size_t)(D_lda)+(size_t)(D_i)], (void *)&S[(size_t)((S_j)+j)*(size_t)(S_lda)+(size_t)(S_i)], (size_t)(m)*sizeof(DTYPE)); \
         }                                                                    \
     } while(0)
 
@@ -149,10 +151,10 @@ redistribute_region_is_stored(parsec_tiled_matrix_t *dc,
     m_offset = dc->i / dc->mb;
     n_offset = dc->j / dc->nb;
 
-    m_start = m_offset + disi / dc->mb;
-    m_end = m_offset + (disi + size_row - 1) / dc->mb;
-    n_start = n_offset + disj / dc->nb;
-    n_end = n_offset + (disj + size_col - 1) / dc->nb;
+    m_start = m_offset + (int)(disi / dc->mb);
+    m_end = m_offset + (int)(((int64_t)disi + size_row - 1) / dc->mb);
+    n_start = n_offset + (int)(disj / dc->nb);
+    n_end = n_offset + (int)(((int64_t)disj + size_col - 1) / dc->nb);
 
     if( PARSEC_MATRIX_LOWER == uplo ) {
         return m_start >= n_end;

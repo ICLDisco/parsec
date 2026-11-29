@@ -35,7 +35,7 @@ parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          int pos,
                          parsec_data_key_t key)
 {
-    assert( pos <= matrix->nb_local_tiles );
+    assert( (pos >= 0) && (pos < matrix->nb_local_tiles) );
     return parsec_data_create( matrix->data_map + pos,
                               &(matrix->super), key, ptr,
                               matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
@@ -123,6 +123,11 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
 
     /* Update lm and ln to include the padding */
     if ( storage != PARSEC_MATRIX_LAPACK ) {
+#if !defined(PARSEC_TILED_MATRIX_64BIT)
+        /* The padded sizes are kept in an int, like the extents */
+        parsec_tiled_matrix_check_int("the number of rows with padding", (int64_t)tdesc->lmt * tdesc->mb);
+        parsec_tiled_matrix_check_int("the number of columns with padding", (int64_t)tdesc->lnt * tdesc->nb);
+#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
         tdesc->lm = (parsec_matrix_extent_t)tdesc->lmt * tdesc->mb;
         tdesc->ln = (parsec_matrix_extent_t)tdesc->lnt * tdesc->nb;
     }
@@ -296,6 +301,8 @@ int parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename)
                 }
             }
     } else {
+        /* LAPACK storage: the columns of a tile are llm, the local
+         * leading dimension, apart */
         for (i = 0 ; i < tdesc->mt ; i++)
             for ( j = 0 ; j< tdesc->nt ; j++) {
                 if ( dc->rank_of( dc, i, j ) == myrank ) {
@@ -303,7 +310,7 @@ int parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename)
                     buf = parsec_data_get_ptr(data, 0);
                     for (k=0; k<tdesc->nb; k++) {
                         fwrite(buf, eltsize, tdesc->mb, tmpf );
-                        buf += eltsize * tdesc->lm;
+                        buf += (size_t)eltsize * (size_t)tdesc->llm;
                     }
                 }
             }
@@ -329,7 +336,7 @@ int parsec_tiled_matrix_data_read(parsec_tiled_matrix_t *tdesc, char *filename)
     uint32_t myrank = tdesc->super.myrank;
     int eltsize =  parsec_datadist_getsizeoftype( tdesc->mtype );
 
-    tmpf = fopen(filename, "w");
+    tmpf = fopen(filename, "r");
     if(NULL == tmpf) {
         parsec_warning("The file %s cannot be open", filename);
         return -1;
@@ -364,7 +371,7 @@ int parsec_tiled_matrix_data_read(parsec_tiled_matrix_t *tdesc, char *filename)
                             fclose(tmpf);
                             return PARSEC_ERR_TRUNCATE;
                         }
-                        buf += eltsize * tdesc->lm;
+                        buf += (size_t)eltsize * (size_t)tdesc->llm;
                     }
                 }
             }

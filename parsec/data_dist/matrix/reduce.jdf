@@ -6,7 +6,12 @@ extern "C" %{
  */
 
 #include <math.h>
+#include <inttypes.h>
 #include "parsec/data_dist/matrix/matrix.h"
+
+/* 2^L in 64 bits, and the row of the second input of reduce(L, P) */
+#define REDUCE_POW2(L)          ((int64_t)1 << (L))
+#define REDUCE_SECOND_ROW(L, P) ((int64_t)(P) * REDUCE_POW2(L) + REDUCE_POW2((L) - 1))
 
 %}
 
@@ -20,22 +25,24 @@ depth                [type = int
                       default = "(int)ceil(log(descA->mt) / log(2.0))"]
 ELEM_NEUTRE          [type = "void*"]
 
+/* l goes up to depth+1, which is 32 when MT is close to INT_MAX: the
+ * powers of 2 and the row of the second input are computed in 64 bits */
 reduce(l, p)
   l = 1 .. depth+1
-  p = 0 .. (MT / (1<<l))
+  p = 0 .. %{ return (int)(MT / REDUCE_POW2(l)); %}
 
   : descA(p,0)
 
   READ A  <- (1 == l) ? descA(2*p, 0) : C reduce( l - 1, 2 * p )
-  READ B  <- ((p * (1 << l) + (1 << (l-1))) >=  MT)  ? NULL
-          <- ((1 == l) & ((p * (1 << l) + (1 << (l-1)) < MT))) ? descA(2*p+1,0)
-          <- ((1 != l) & ((p * (1 << l) + (1 << (l-1)) < MT))) ? C reduce(l - 1, p * 2 + 1)
+  READ B  <- %{ return REDUCE_SECOND_ROW(l, p) >= MT; %} ? NULL
+          <- %{ return (1 == l) && (REDUCE_SECOND_ROW(l, p) < MT); %} ? descA(2*p+1,0)
+          <- %{ return (1 != l) && (REDUCE_SECOND_ROW(l, p) < MT); %} ? C reduce(l - 1, p * 2 + 1)
   WRITE C <- NEW  [type = DEFAULT]
           -> ((depth+1) == l) ? R(p, 0)
           -> (((depth+1) != l) & (0 == (p%2))) ? A reduce(l+1, p/2)
           -> (((depth+1) != l) & (0 != (p%2))) ? B reduce(l+1, p/2)
 BODY
-  printf( "reduce(level = %d, process = %d) %d %d (p [%d .. %d])\n",
-          l, p, p * (1 << l), p * (1 << l) + (1 << (l-1)), 0, (MT / (1<<l)) );
+  printf( "reduce(level = %d, process = %d) %" PRId64 " %" PRId64 " (p [%d .. %" PRId64 "])\n",
+          l, p, (int64_t)p * REDUCE_POW2(l), REDUCE_SECOND_ROW(l, p), 0, MT / REDUCE_POW2(l) );
 END
 

@@ -70,19 +70,19 @@ static parsec_data_t* data_of(parsec_data_collection_t *desc, ...)
     return (void*)(*dat->data);
 }
 
-#if defined(PARSEC_PROF_TRACE)
-static uint32_t data_key(parsec_data_collection_t *desc, ...)
+/* The generated code asks for keys in every build, not only with profiling */
+static parsec_data_key_t data_key(parsec_data_collection_t *desc, ...)
 {
     int k;
     va_list ap;
 
+    (void)desc;
     va_start(ap, desc);
     k = va_arg(ap, int);
     va_end(ap);
 
-    return (uint32_t)k;
+    return (parsec_data_key_t)k;
 }
-#endif
 
 static rank_array_dc_t*
     create_rank_array(int me, int world, int root, const int32_t* ranks, int NT)
@@ -96,11 +96,12 @@ static rank_array_dc_t*
     d->rank_of = rank_of;
     d->data_of = data_of;
     d->vpid_of = vpid_of;
-#if defined(PARSEC_PROF_TRACE)
-    asprintf(&d->key_dim, "(%d)", (total_size+block_size-1)%total_size);
+    /* keys 0 (the root) .. NT */
+    if( asprintf(&d->key_dim, "(%d)", NT + 1) < 0 ) {
+        d->key_dim = NULL;
+    }
     d->key_base = NULL;
     d->data_key = data_key;
-#endif
 
     m->root = root;
     m->ranks = ranks;
@@ -175,11 +176,11 @@ parsec_broadcast_New(parsec_data_t **data, int32_t myrank, int32_t world,
     parsec_broadcast_taskpool_t *tp = parsec_broadcast_new( dc );
 
     parsec_type_extent(stype, &lb, &extent);
-    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_broadcast_STYPE_ARENA],
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_broadcast_STYPE_ADT_IDX],
                                    extent, PARSEC_ARENA_ALIGNMENT_SSE, stype);
 
     parsec_type_extent(rtype, &lb, &extent);
-    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_broadcast_RTYPE_ARENA],
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_broadcast_RTYPE_ADT_IDX],
                                    extent, PARSEC_ARENA_ALIGNMENT_SSE, rtype);
 
     if (NULL != master_tp)

@@ -15,10 +15,10 @@
 static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t* dc, ...);
 static int32_t  vector_twoDBC_vpid_of(parsec_data_collection_t* dc, ...);
 static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t* dc, ...);
-
-#if defined(PARSEC_PROF_TRACE) || defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+static uint32_t vector_twoDBC_rank_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
+static int32_t  vector_twoDBC_vpid_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
+static parsec_data_t* vector_twoDBC_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 static parsec_data_key_t vector_twoDBC_data_key(struct parsec_data_collection_s *desc, ...);
-#endif /* defined(PARSEC_PROF_TRACE) || defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) */
 
 static int      vector_twoDBC_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
@@ -122,13 +122,15 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
     dc->super.lln = 1;
 
     /* set the methods */
-    o->rank_of = vector_twoDBC_rank_of;
-    o->vpid_of = vector_twoDBC_vpid_of;
-    o->data_of = vector_twoDBC_data_of;
+    o->rank_of     = vector_twoDBC_rank_of;
+    o->vpid_of     = vector_twoDBC_vpid_of;
+    o->data_of     = vector_twoDBC_data_of;
+    o->rank_of_key = vector_twoDBC_rank_of_key;
+    o->vpid_of_key = vector_twoDBC_vpid_of_key;
+    o->data_of_key = vector_twoDBC_data_of_key;
 
-#if defined(PARSEC_PROF_TRACE) || defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    /* The default data_key reads two coordinates, a vector passes one */
     o->data_key      = vector_twoDBC_data_key;
-#endif
     o->key_to_string = vector_twoDBC_key_to_string;
     o->key_dim       = NULL;
     o->key           = NULL;
@@ -157,24 +159,15 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
  *
  * Set of functions do not support k-cycling
  *
+ * The *_global helpers take the segment index in the whole vector, i.e.
+ * with the offset of the sub-vector already added. That index is also the
+ * key of the segment.
  */
-static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
+static uint32_t vector_twoDBC_rank_of_global(const parsec_vector_two_dim_cyclic_t *dc,
+                                             unsigned int m)
 {
-    unsigned int m;
     unsigned int rr = 0;
     unsigned int cr = 0;
-    unsigned int res;
-    va_list ap;
-    parsec_vector_two_dim_cyclic_t * dc;
-    dc = (parsec_vector_two_dim_cyclic_t *)desc;
-
-    /* Get coordinates */
-    va_start(ap, desc);
-    m = va_arg(ap, unsigned int);
-    va_end(ap);
-
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
 
     /* P(rr, cr) has the tile, compute the rank*/
     if ( dc->distrib != PARSEC_VECTOR_DISTRIB_COL )
@@ -183,20 +176,15 @@ static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
     if ( dc->distrib != PARSEC_VECTOR_DISTRIB_ROW )
         cr = m % dc->grid.cols;
 
-    res = rr * dc->grid.cols + cr;
-
-    return res;
+    return rr * dc->grid.cols + cr;
 }
 
-static int32_t vector_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
+static int32_t vector_twoDBC_vpid_of_global(const parsec_vector_two_dim_cyclic_t *dc, int m)
 {
-    int m, p, q, pq;
+    int p, q, pq;
     int local_m = 0;
     int local_n = 0;
-    parsec_vector_two_dim_cyclic_t * dc;
-    va_list ap;
     int32_t vpid;
-    dc = (parsec_vector_two_dim_cyclic_t *)desc;
 
     /* If 1 VP, always return 0 */
     pq = parsec_vpmap_get_nb_vp();
@@ -207,16 +195,8 @@ static int32_t vector_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
     q = dc->grid.vp_q;
     assert(p*q == pq);
 
-    /* Get coordinates */
-    va_start(ap, desc);
-    m = (int)va_arg(ap, unsigned int);
-    va_end(ap);
-
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-
 #if defined(DISTRIBUTED)
-    assert(desc->myrank == desc->rank_of(desc, m));
+    assert(dc->super.super.myrank == vector_twoDBC_rank_of_global(dc, m));
 #endif
 
     /* Compute the local tile row */
@@ -232,25 +212,13 @@ static int32_t vector_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
     return vpid;
 }
 
-static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
+static parsec_data_t* vector_twoDBC_data_of_global(parsec_vector_two_dim_cyclic_t *dc, int m)
 {
-    int m;
     size_t pos = 0;
     int local_m;
-    va_list ap;
-    parsec_vector_two_dim_cyclic_t * dc;
-    dc = (parsec_vector_two_dim_cyclic_t *)desc;
-
-    /* Get coordinates */
-    va_start(ap, desc);
-    m = (int)va_arg(ap, unsigned int);
-    va_end(ap);
-
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
 
 #if defined(DISTRIBUTED)
-    assert(desc->myrank == desc->rank_of(desc, m));
+    assert(dc->super.super.myrank == vector_twoDBC_rank_of_global(dc, m));
 #endif
 
     /* Compute the local tile row */
@@ -260,7 +228,7 @@ static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
 
     /* If mat allocated, set pos to the right position for each tile */
     if( NULL != dc->mat ) {
-        pos = (parsec_matrix_extent_t)local_m * dc->super.mb;
+        pos = (size_t)local_m * (size_t)dc->super.mb;
         pos *= parsec_datadist_getsizeoftype(dc->super.mtype);
     }
 
@@ -269,29 +237,85 @@ static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
                                     local_m, m);
 }
 
-/*
- * Common functions
- */
-#if defined(PARSEC_PROF_TRACE) || defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+/* Read the segment index of a call and add the offset of the sub-vector */
+static inline int vector_twoDBC_global_index(const parsec_vector_two_dim_cyclic_t *dc, va_list ap)
+{
+    int m = (int)va_arg(ap, unsigned int);
+    return m + (int)(dc->super.i / dc->super.mb);
+}
+
+static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    va_list ap;
+    int m;
+
+    va_start(ap, desc);
+    m = vector_twoDBC_global_index(dc, ap);
+    va_end(ap);
+    return vector_twoDBC_rank_of_global(dc, m);
+}
+
+static int32_t vector_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    va_list ap;
+    int m;
+
+    /* If 1 VP, always return 0, without reading the coordinates */
+    if( 1 == parsec_vpmap_get_nb_vp() )
+        return 0;
+    va_start(ap, desc);
+    m = vector_twoDBC_global_index(dc, ap);
+    va_end(ap);
+    return vector_twoDBC_vpid_of_global(dc, m);
+}
+
+static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    va_list ap;
+    int m;
+
+    va_start(ap, desc);
+    m = vector_twoDBC_global_index(dc, ap);
+    va_end(ap);
+    return vector_twoDBC_data_of_global(dc, m);
+}
+
 /* return a unique key (unique only for the specified parsec_dc) associated to a data */
 static parsec_data_key_t vector_twoDBC_data_key(struct parsec_data_collection_s *desc, ...)
 {
-    unsigned int m;
-    parsec_vector_two_dim_cyclic_t * dc;
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
     va_list ap;
-    dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    int m;
 
-    /* Get coordinates */
     va_start(ap, desc);
-    m = va_arg(ap, unsigned int);
+    m = vector_twoDBC_global_index(dc, ap);
     va_end(ap);
-
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-
-    return m;
+    return (parsec_data_key_t)m;
 }
-#endif /* defined(PARSEC_PROF_TRACE) || defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) */
+
+static uint32_t vector_twoDBC_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    assert(key < (parsec_data_key_t)dc->super.lmt);
+    return vector_twoDBC_rank_of_global(dc, (unsigned int)key);
+}
+
+static int32_t vector_twoDBC_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    assert(key < (parsec_data_key_t)dc->super.lmt);
+    return vector_twoDBC_vpid_of_global(dc, (int)key);
+}
+
+static parsec_data_t* vector_twoDBC_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    assert(key < (parsec_data_key_t)dc->super.lmt);
+    return vector_twoDBC_data_of_global(dc, (int)key);
+}
 
 /* return a string meaningful for profiling about data */
 static int

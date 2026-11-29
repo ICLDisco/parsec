@@ -9,6 +9,8 @@
 #include "parsec/arena.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/utils/debug.h"
+#include <limits.h>
+#include <stdint.h>
 
 #if defined(PARSEC_HAVE_MPI)
 /* just for the type names */
@@ -36,7 +38,7 @@ int parsec_matrix_define_contiguous( parsec_datatype_t oldtype,
     }
     if( resized >= 0 ) {
         parsec_datatype_t tmp = *newtype;
-        rc = parsec_type_create_resized(tmp, 0, resized*oldsize, newtype);
+        rc = parsec_type_create_resized(tmp, 0, (ptrdiff_t)resized*oldsize, newtype);
         if( PARSEC_SUCCESS != rc ) {
             return rc;
         }
@@ -87,7 +89,7 @@ int parsec_matrix_define_rectangle( parsec_datatype_t oldtype,
     }
     if( resized >= 0 ) {
         parsec_datatype_t tmp = *newtype;
-        rc = parsec_type_create_resized(tmp, 0, resized*oldsize, newtype);
+        rc = parsec_type_create_resized(tmp, 0, (ptrdiff_t)resized*oldsize, newtype);
         if( PARSEC_SUCCESS != rc ) {
             return rc;
         }
@@ -119,13 +121,19 @@ int parsec_matrix_define_triangle( parsec_datatype_t oldtype,
                                    parsec_datatype_t* newtype )
 {
     int *blocklens, *indices, oldsize, rc;
+    int64_t *displs;
     unsigned int i;
     parsec_datatype_t tmp;
     unsigned int nmax;
+    /* The element displacements reach about n * ld, which passes INT_MAX for
+     * a tile of LAPACK storage with a long local column: such a tile is then
+     * described with byte displacements. */
+    int wide = ((uint64_t)n * ld + n) > (uint64_t)INT_MAX;
 
     diag = (diag == 0) ? 1 : 0;
     blocklens = (int*)malloc( n * sizeof(int) );
     indices   = (int*)malloc( n * sizeof(int) );
+    displs    = (int64_t*)malloc( n * sizeof(int64_t) );
 
     if ( uplo == PARSEC_MATRIX_UPPER ) {
         nmax = n-diag;
@@ -133,30 +141,47 @@ int parsec_matrix_define_triangle( parsec_datatype_t oldtype,
         for( i = diag; i < n; i++ ) {
             unsigned int mm = i + 1 - diag;
             blocklens[i] = mm < m ? mm : m ;
-            indices[i]   = i * ld;
+            displs[i]    = (int64_t)i * ld;
         }
     } else if ( uplo == PARSEC_MATRIX_LOWER ) {
         nmax = n >= (m-diag) ? m-diag : n;
 
         for( i = 0; i < nmax; i++ ) {
             blocklens[i] = m - i - diag;
-            indices[i]   = i * ld + i + diag;
+            displs[i]    = (int64_t)i * ld + i + diag;
         }
         diag = 0;
     } else {
         free(blocklens);
         free(indices);
+        free(displs);
         return PARSEC_ERR_BAD_PARAM;
     }
 
-    rc = parsec_type_create_indexed(nmax, blocklens+diag, indices+diag, oldtype, &tmp );
+    parsec_type_size(oldtype, &oldsize);
+    if( !wide ) {
+        for( i = diag; i < diag + nmax; i++ ) {
+            indices[i] = (int)displs[i];
+        }
+        rc = parsec_type_create_indexed(nmax, blocklens+diag, indices+diag, oldtype, &tmp );
+    } else {
+        ptrdiff_t *bytes = (ptrdiff_t*)malloc( nmax * sizeof(ptrdiff_t) );
+        parsec_datatype_t *types = (parsec_datatype_t*)malloc( nmax * sizeof(parsec_datatype_t) );
+        for( i = 0; i < nmax; i++ ) {
+            bytes[i] = (ptrdiff_t)displs[diag + i] * oldsize;
+            types[i] = oldtype;
+        }
+        rc = parsec_type_create_struct(nmax, blocklens+diag, bytes, types, &tmp );
+        free(bytes);
+        free(types);
+    }
+    free(displs);
     if( PARSEC_SUCCESS != rc ) {
         free(blocklens);
         free(indices);
         return rc;
     }
-    parsec_type_size(oldtype, &oldsize);
-    parsec_type_create_resized( tmp, 0, ld*n*oldsize, newtype );
+    parsec_type_create_resized( tmp, 0, (ptrdiff_t)ld*n*oldsize, newtype );
 #if defined(PARSEC_HAVE_MPI_20)
     {
         char newtype_name[MPI_MAX_OBJECT_NAME], oldtype_name[MPI_MAX_OBJECT_NAME];
@@ -216,7 +241,7 @@ int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t 
     int oldsize = 0;
     (void)uplo; (void)diag; (void)m; (void)resized; (void)lb;
     parsec_type_size( oldtype, &oldsize );
-    *extent = oldsize * n * ld;
+    *extent = (ptrdiff_t)oldsize * n * ld;
 #endif
 
     return PARSEC_SUCCESS;

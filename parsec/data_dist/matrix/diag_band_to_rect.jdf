@@ -51,7 +51,7 @@ BODY
     if(k == NT)
     {
         /* Check if the output matrix has size for padding */
-        if(descB->super.n == (NT+1)*BNB)
+        if(descB->super.n == (int64_t)(NT+1)*BNB)
         {
             /*
             for(j = 0; j < NB+2; j++) for(i = 0; i < MB+1; i++)
@@ -61,7 +61,7 @@ BODY
         }
         else
         {
-            assert(descB->super.n == NT*BNB);
+            assert(descB->super.n == (int64_t)NT*BNB);
         }
     }
     else

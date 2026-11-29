@@ -87,11 +87,16 @@ void parsec_hash_datadist_dump(parsec_hash_datadist_t *d)
     }
 }
 
-static parsec_hash_datadist_entry_t *hash_lookup(parsec_hash_datadist_t *d, uint32_t key)
+static parsec_hash_datadist_entry_t *hash_lookup(parsec_hash_datadist_t *d, parsec_data_key_t key)
 {
     parsec_hash_datadist_entry_t *u;
 
-    u = d->hash[ hash_hash(d->hash_size, key ) ];
+    /* A key that the entries cannot hold was never set: without this check,
+     * key 2^32 + k would find the entry of key k. */
+    if( key != (parsec_data_key_t)(uint32_t)key ) {
+        return NULL;
+    }
+    u = d->hash[ hash_hash(d->hash_size, (uint32_t)key ) ];
     while(u != NULL) {
         if( u->key == key) {
             return u;
