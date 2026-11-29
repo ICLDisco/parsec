@@ -186,7 +186,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
     if(dc->nb_elem_c == 0) dc->nb_elem_r = 0;
     /* Total number of tiles stored locally */
     parsec_tiled_matrix_check_local_tiles((int64_t)dc->nb_elem_r * dc->nb_elem_c);
-    tdesc->nb_local_tiles = dc->nb_elem_r * dc->nb_elem_c;
+    tdesc->nb_local_tiles = (parsec_matrix_tile_count_t)dc->nb_elem_r * dc->nb_elem_c;
     tdesc->data_map = (parsec_data_t**)calloc(tdesc->nb_local_tiles, sizeof(parsec_data_t*));
 
     /* Update llm and lln */
@@ -224,7 +224,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
            ", i = %" PARSEC_MATRIX_EXTENT_PRI ", j = %" PARSEC_MATRIX_EXTENT_PRI
            ", m = %" PARSEC_MATRIX_EXTENT_PRI ", n = %" PARSEC_MATRIX_EXTENT_PRI ", \n"
            "      mt = %d, nt = %d, lmt = %d, lnt = %d, llm = %" PARSEC_MATRIX_EXTENT_PRI ", lln = %" PARSEC_MATRIX_EXTENT_PRI
-           ", slm = %" PARSEC_MATRIX_EXTENT_PRI ", sln = %" PARSEC_MATRIX_EXTENT_PRI ", nb_local_tile = %d \n"
+           ", slm = %" PARSEC_MATRIX_EXTENT_PRI ", sln = %" PARSEC_MATRIX_EXTENT_PRI ", nb_local_tile = %" PARSEC_MATRIX_TILE_COUNT_PRI " \n"
            "      kp = %d, kq = %d, ip = %d, jq = %d, P = %d, Q = %d, rowrank %d, colrank %d",
            dc, tdesc->mtype, tdesc->super.nodes,
            tdesc->super.myrank,
@@ -356,8 +356,10 @@ static int32_t twoDBC_vpid_of_key(parsec_data_collection_t *desc, parsec_data_ke
     return twoDBC_vpid_of(desc, m, n);
 }
 
-static inline int twoDBC_coordinates_to_position(parsec_matrix_block_cyclic_t *dc, int m, int n){
-    int position, local_m, local_n;
+static inline parsec_matrix_tile_count_t
+twoDBC_coordinates_to_position(parsec_matrix_block_cyclic_t *dc, int m, int n){
+    parsec_matrix_tile_count_t position;
+    int local_m, local_n;
 
     /* Compute the local tile row */
     local_m = m / dc->grid.rows;
@@ -368,14 +370,15 @@ static inline int twoDBC_coordinates_to_position(parsec_matrix_block_cyclic_t *d
     assert( (n % dc->grid.cols) == dc->grid.crank );
 
     assert(dc->nb_elem_r <= dc->super.lmt);
-    position = dc->nb_elem_r * local_n + local_m;
+    position = (parsec_matrix_tile_count_t)dc->nb_elem_r * local_n + local_m;
 
     return position;
 }
 
 static parsec_data_t* twoDBC_data_of(parsec_data_collection_t *desc, ...)
 {
-    int m, n, position;
+    int m, n;
+    parsec_matrix_tile_count_t position;
     size_t pos = 0;
     va_list ap;
     parsec_matrix_block_cyclic_t * dc;
@@ -641,7 +644,8 @@ static int32_t twoDBC_kcyclic_vpid_of_key(parsec_data_collection_t *desc, parsec
 static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...)
 {
     size_t pos = 0;
-    int m, n, m_cycle, n_cycle, local_m, local_n, position;
+    int m, n, m_cycle, n_cycle, local_m, local_n;
+    parsec_matrix_tile_count_t position;
     va_list ap;
     parsec_matrix_block_cyclic_t * dc;
     dc = (parsec_matrix_block_cyclic_t *)desc;
@@ -674,7 +678,7 @@ static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...
     assert( n_cycle / dc->grid.kcols == dc->grid.crank);
     local_n += n_cycle % dc->grid.kcols;
 
-    position = dc->nb_elem_r * local_n + local_m;;
+    position = (parsec_matrix_tile_count_t)dc->nb_elem_r * local_n + local_m;
 
     /* If mat allocated, set pos to the right position for each tile */
     if( NULL != dc->mat ) {

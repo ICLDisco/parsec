@@ -207,7 +207,7 @@ int main(int argc, char* argv[])
                                    2*BLOCK, 1, mat_size, 1,
                                    0, 0, mat_size, 1,
                                    size, 1, 1, 1, 0, 0);
-        printf("Rank %d/%d has %d tiles locally\n", rank, size, descA.super.nb_local_tiles);
+        printf("Rank %d/%d has %" PARSEC_MATRIX_TILE_COUNT_PRI " tiles locally\n", rank, size, descA.super.nb_local_tiles);
         descA.mat = parsec_data_allocate( descA.super.nb_local_tiles *
                                           descA.super.bsiz *
                                           parsec_datadist_getsizeoftype(TYPE) );

@@ -66,20 +66,21 @@
  */
 static inline int
 getsize(const int index, const int index_start, const int index_end,
-        const int mb, const int size, const int dis)
+        const int mb, const parsec_matrix_extent_t size, const int dis)
 {
+    /* size is the whole submatrix, the result a part of one tile */
     if( index_start == index_end )
-        return size;
+        return (int)size;
     if( index == index_start )
         return mb - dis;
     if( index == index_end )
-        return size + dis - (index_end-index_start) * mb;
+        return (int)(size + dis - (parsec_matrix_extent_t)(index_end-index_start) * mb);
 
     return mb;
 }
 
 static inline int
-redistribute_distribution_num_cols(parsec_tiled_matrix_t *dc, int size_col)
+redistribute_distribution_num_cols(parsec_tiled_matrix_t *dc, parsec_matrix_extent_t size_col)
 {
     if( dc->dtype & parsec_matrix_tabular_type ) {
         int tile_cols = (int)ceil((double)size_col / (double)dc->nb);
@@ -105,7 +106,7 @@ redistribute_distribution_num_cols(parsec_tiled_matrix_t *dc, int size_col)
 static inline int
 redistribute_pair_num_cols(parsec_tiled_matrix_t *dcY,
                            parsec_tiled_matrix_t *dcT,
-                           int size_col)
+                           parsec_matrix_extent_t size_col)
 {
     int num_col_Y = redistribute_distribution_num_cols(dcY, size_col);
     int num_col_T = redistribute_distribution_num_cols(dcT, size_col);
@@ -130,8 +131,8 @@ redistribute_pair_num_cols(parsec_tiled_matrix_t *dcY,
 
 static inline int
 redistribute_region_is_stored(parsec_tiled_matrix_t *dc,
-                              int size_row, int size_col,
-                              int disi, int disj)
+                              parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                              parsec_matrix_extent_t disi, parsec_matrix_extent_t disj)
 {
     parsec_matrix_uplo_t uplo;
     int m_offset, n_offset;

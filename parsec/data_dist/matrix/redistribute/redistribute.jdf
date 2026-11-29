@@ -271,12 +271,12 @@ CORE_redistribute_update(DTYPE *T, DTYPE *NW, DTYPE *NE, DTYPE *SW, DTYPE *SE, D
  */
 descY    [ type = "parsec_tiled_matrix_t*" ]
 descT    [ type = "parsec_tiled_matrix_t*" ]
-size_row [ type = "int" ]
-size_col [ type = "int" ]
-disi_Y   [ type = "int" ]
-disj_Y   [ type = "int" ]
-disi_T   [ type = "int" ]
-disj_T   [ type = "int" ]
+size_row [ type = "parsec_matrix_extent_t" ]
+size_col [ type = "parsec_matrix_extent_t" ]
+disi_Y   [ type = "parsec_matrix_extent_t" ]
+disj_Y   [ type = "parsec_matrix_extent_t" ]
+disi_T   [ type = "parsec_matrix_extent_t" ]
+disj_T   [ type = "parsec_matrix_extent_t" ]
 R        [ type = "int" ]
 
 mb_Y_INNER [ type = "int" hidden=on default="descY->mb-2*R" ]

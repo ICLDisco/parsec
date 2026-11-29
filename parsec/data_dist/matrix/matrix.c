@@ -32,7 +32,7 @@ static int      tiled_matrix_key_to_string(struct parsec_data_collection_s * des
 parsec_data_t*
 parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          void* ptr,
-                         int pos,
+                         parsec_matrix_tile_count_t pos,
                          parsec_data_key_t key)
 {
     assert( (pos >= 0) && (pos < matrix->nb_local_tiles) );
@@ -48,7 +48,7 @@ parsec_tiled_matrix_destroy_data( parsec_tiled_matrix_t* matrix )
     if ( matrix->data_map != NULL ) {
         parsec_data_t **data = matrix->data_map;
 
-        for(int i = 0; i < matrix->nb_local_tiles; i++, data++) {
+        for(parsec_matrix_tile_count_t i = 0; i < matrix->nb_local_tiles; i++, data++) {
             if( NULL == *data ) continue;
             parsec_data_destroy( *data );
         }

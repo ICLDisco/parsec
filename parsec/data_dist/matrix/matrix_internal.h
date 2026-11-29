@@ -45,11 +45,16 @@ static inline void parsec_tiled_matrix_check_int(const char *what, int64_t value
 
 /**
  * Abort when COUNT, the number of tiles a collection stores on this rank,
- * does not fit in nb_local_tiles.
+ * does not fit in nb_local_tiles: an int, or an int64_t with
+ * PARSEC_TILED_MATRIX_64BIT, which holds any count.
  */
 static inline void parsec_tiled_matrix_check_local_tiles(int64_t count)
 {
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    (void)count;
+#else
     parsec_tiled_matrix_check_int("the number of local tiles", count);
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 }
 
 /* Also use in *band* structure */

@@ -23,9 +23,9 @@
 parsec_taskpool_t*
 parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
                         parsec_tiled_matrix_t *dcT,
-                        int size_row, int size_col,
-                        int disi_Y, int disj_Y,
-                        int disi_T, int disj_T)
+                        parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                        parsec_matrix_extent_t disi_Y, parsec_matrix_extent_t disj_Y,
+                        parsec_matrix_extent_t disi_T, parsec_matrix_extent_t disj_T)
 {
     parsec_taskpool_t* redistribute_taskpool;
     int num_cols;
@@ -87,8 +87,8 @@ parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
         redistribute_taskpool = (parsec_taskpool_t*)taskpool;
 
         /* Calculate NT, need to update !!! */
-        int n_T_START = disj_T / dcT->nb;
-        int n_T_END = (size_col+disj_T-1) / dcT->nb;
+        int n_T_START = (int)(disj_T / dcT->nb);
+        int n_T_END = (int)((size_col+disj_T-1) / dcT->nb);
         taskpool->_g_NT = (n_T_END-n_T_START)/taskpool->_g_num_col;
 
         parsec_matrix_adt_define_rect(&taskpool->arenas_datatypes[PARSEC_redistribute_reshuffle_DEFAULT_ADT_IDX],
@@ -106,8 +106,8 @@ parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
         redistribute_taskpool = (parsec_taskpool_t*)taskpool;
 
         /* Calculate NT, need to update !!! */
-        int n_T_START = disj_T / (dcT->nb-2*R);
-        int n_T_END = (size_col+disj_T-1) / (dcT->nb-2*R);
+        int n_T_START = (int)(disj_T / (dcT->nb-2*R));
+        int n_T_END = (int)((size_col+disj_T-1) / (dcT->nb-2*R));
         taskpool->_g_NT = (n_T_END-n_T_START)/taskpool->_g_num_col;
 
         parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_redistribute_DEFAULT_ADT_IDX],
@@ -171,9 +171,9 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_redistribute_reshuffle_taskpool_t, parsec_taskp
 int parsec_redistribute(parsec_context_t *parsec,
                         parsec_tiled_matrix_t *dcY,
                         parsec_tiled_matrix_t *dcT,
-                        int size_row, int size_col,
-                        int disi_Y, int disj_Y,
-                        int disi_T, int disj_T)
+                        parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                        parsec_matrix_extent_t disi_Y, parsec_matrix_extent_t disj_Y,
+                        parsec_matrix_extent_t disi_T, parsec_matrix_extent_t disj_T)
 {
     parsec_taskpool_t *parsec_redistribute_ptg = NULL;
 

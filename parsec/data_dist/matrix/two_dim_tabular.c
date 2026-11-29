@@ -138,9 +138,9 @@ void parsec_matrix_tabular_init(parsec_matrix_tabular_t * dc,
                           parsec_matrix_type_t mtype,
                           unsigned int nodes, unsigned int myrank,
                           unsigned int mb, unsigned int nb,
-                          unsigned int lm, unsigned int ln,
-                          unsigned int i, unsigned int j,
-                          unsigned int m, unsigned int n,
+                          parsec_matrix_tabular_extent_t lm, parsec_matrix_tabular_extent_t ln,
+                          parsec_matrix_tabular_extent_t i,  parsec_matrix_tabular_extent_t j,
+                          parsec_matrix_tabular_extent_t m,  parsec_matrix_tabular_extent_t n,
                           parsec_two_dim_td_table_t *table )
 {
     // Filling matrix description with user parameter
@@ -242,7 +242,9 @@ void parsec_matrix_tabular_set_random_table(parsec_matrix_tabular_t *dc,
 
     /* The table has one entry per tile of the whole matrix, counted in nbelem */
     nbtiles = (int64_t)dc->super.lmt * dc->super.lnt;
+#if !defined(PARSEC_TILED_MATRIX_64BIT)
     parsec_tiled_matrix_check_int("the number of tiles of a tabular matrix", nbtiles);
+#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
 
     table = (parsec_two_dim_td_table_t*)malloc( sizeof(parsec_two_dim_td_table_t)
                                                 + (size_t)(nbtiles-1)*sizeof(parsec_two_dim_td_table_elem_t) );

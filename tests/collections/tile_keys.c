@@ -285,14 +285,20 @@ static void check_tabular(void)
     parsec_matrix_tabular_destroy(&dc);
 }
 
-/* The hash distribution must not find the entry of key k for key 2^32 + k */
+/* The hash distribution must not find the entry of key k for key 2^32 + k.
+ * With 64-bit keys, key 2^32 + k is an entry of its own. */
 static void check_hash(void)
 {
     const parsec_data_key_t small = 5, big = (UINT64_C(1) << 32) + 5;
     parsec_hash_datadist_t *h = parsec_hash_datadist_create(2, 0);
     parsec_data_collection_t *d = &h->super;
     double buf = 0.0;
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+    uint32_t want_big = 1;
+    parsec_hash_datadist_set_data(h, NULL, big, 0, 1, sizeof(double));
+#else
     uint32_t want_big = d->nodes;  /* the rank an unknown key gets */
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
     parsec_hash_datadist_set_data(h, &buf, small, 0, 0, sizeof(double));
     nb_checks++;
@@ -407,6 +413,41 @@ static void check_redistribute_bounds(void)
 }
 
 #if defined(PARSEC_TILED_MATRIX_64BIT)
+
+/* redistribute takes sizes and offsets of 2^31 and more: one submatrix of
+ * 2^31 + 5 rows starting at a tile boundary (the reshuffle version), and
+ * one starting past 2^32 inside a tile (the general version). The
+ * taskpools are created and freed, not run. */
+static void check_redistribute_wide(void)
+{
+    const int64_t lm = INT64_C(1) << 33, size = (INT64_C(1) << 31) + 5;
+    const int mb = 1 << 12, P = 1 << 10;
+    parsec_matrix_block_cyclic_t Y, T;
+    parsec_taskpool_t *tp;
+
+    parsec_matrix_block_cyclic_init(&Y, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    mb, 1, lm, 1, 0, 0, lm, 1, P, 1, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&T, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    mb, 1, lm, 1, 0, 0, lm, 1, P, 1, 1, 1, 0, 0);
+    tp = parsec_redistribute_New(&Y.super, &T.super, size, 1, 0, 0, mb, 0);
+    nb_checks++;
+    if( NULL == tp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute: a submatrix of 2^31 + 5 rows was refused\n");
+    } else {
+        parsec_taskpool_free(tp);
+    }
+    tp = parsec_redistribute_New(&Y.super, &T.super, size, 1, (INT64_C(1) << 32) + 7, 0, 3, 0);
+    nb_checks++;
+    if( NULL == tp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute: a submatrix starting at row 2^32 + 7 was refused\n");
+    } else {
+        parsec_taskpool_free(tp);
+    }
+    parsec_tiled_matrix_destroy(&Y.super);
+    parsec_tiled_matrix_destroy(&T.super);
+}
 
 /* Matrices of 2^31 elements or more in one dimension. */
 static void check_large_extents(void)
@@ -571,6 +612,7 @@ int main(int argc, char *argv[])
     }
 #if defined(PARSEC_TILED_MATRIX_64BIT)
     check_large_extents();
+    check_redistribute_wide();
 #endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
 
     printf("tile_keys: %d tiles checked, %d errors\n", nb_checks, nb_errors);

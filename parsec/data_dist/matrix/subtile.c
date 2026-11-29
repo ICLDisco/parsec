@@ -33,7 +33,7 @@ subtile_desc_t *subtile_desc_create( const parsec_tiled_matrix_t *tdesc,
                             i, j, m, n );
 
     parsec_tiled_matrix_check_local_tiles((int64_t)sdesc->super.lmt * sdesc->super.lnt);
-    sdesc->super.nb_local_tiles = sdesc->super.lmt * sdesc->super.lnt;
+    sdesc->super.nb_local_tiles = (parsec_matrix_tile_count_t)sdesc->super.lmt * sdesc->super.lnt;
     sdesc->super.data_map = (parsec_data_t**)calloc(sdesc->super.nb_local_tiles, sizeof(parsec_data_t*));
 
     sdesc->mat = NULL;  /* No data associated with the matrix yet */
@@ -97,7 +97,8 @@ static int32_t subtile_vpid_of_key(parsec_data_collection_t *desc, parsec_data_k
 
 static parsec_data_t* subtile_data_of(parsec_data_collection_t *desc, ...)
 {
-    int m, n, position;
+    int m, n;
+    parsec_matrix_tile_count_t position;
     size_t pos = 0;
     va_list ap;
     subtile_desc_t * sdesc;
@@ -113,7 +114,7 @@ static parsec_data_t* subtile_data_of(parsec_data_collection_t *desc, ...)
     m += sdesc->super.i / sdesc->super.mb;
     n += sdesc->super.j / sdesc->super.nb;
 
-    position = sdesc->super.lmt * n + m;
+    position = (parsec_matrix_tile_count_t)sdesc->super.lmt * n + m;
 
     /* If mat allocated, set pos to the right position for each tile */
     if( NULL != sdesc->mat ) {

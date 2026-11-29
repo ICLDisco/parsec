@@ -11,9 +11,9 @@
 
 #define DEFAULT_HASH_SIZE 65536
 
-static inline uint32_t hash_hash(uint32_t hash_size, uint32_t key)
+static inline uint32_t hash_hash(uint32_t hash_size, parsec_hash_datadist_key_t key)
 {
-    return key % hash_size;
+    return (uint32_t)(key % hash_size);
 }
 
 static parsec_data_key_t hash_data_key(   parsec_data_collection_t *desc, ...);
@@ -80,7 +80,7 @@ void parsec_hash_datadist_dump(parsec_hash_datadist_t *d)
         if( NULL == d->hash[i] ) continue;
         for(n = d->hash[i]; n!= NULL; n = n->next) {
             if( n->data != NULL ) {
-                parsec_output(0, "key %u rank %d vpid %d size %u\n",
+                parsec_output(0, "key %" PARSEC_HASH_DATADIST_KEY_PRI " rank %d vpid %d size %" PARSEC_HASH_DATADIST_SIZE_PRI "\n",
                              n->key, n->rank, n->vpid, n->size);
             }
         }
@@ -93,10 +93,10 @@ static parsec_hash_datadist_entry_t *hash_lookup(parsec_hash_datadist_t *d, pars
 
     /* A key that the entries cannot hold was never set: without this check,
      * key 2^32 + k would find the entry of key k. */
-    if( key != (parsec_data_key_t)(uint32_t)key ) {
+    if( key != (parsec_data_key_t)(parsec_hash_datadist_key_t)key ) {
         return NULL;
     }
-    u = d->hash[ hash_hash(d->hash_size, (uint32_t)key ) ];
+    u = d->hash[ hash_hash(d->hash_size, (parsec_hash_datadist_key_t)key ) ];
     while(u != NULL) {
         if( u->key == key) {
             return u;
@@ -106,7 +106,7 @@ static parsec_hash_datadist_entry_t *hash_lookup(parsec_hash_datadist_t *d, pars
     return NULL;
 }
 
-static parsec_hash_datadist_entry_t *hash_lookup_or_create(parsec_hash_datadist_t *d, uint32_t key)
+static parsec_hash_datadist_entry_t *hash_lookup_or_create(parsec_hash_datadist_t *d, parsec_hash_datadist_key_t key)
 {
     parsec_hash_datadist_entry_t *u = hash_lookup(d, key);
     uint32_t h;
@@ -126,7 +126,8 @@ static parsec_hash_datadist_entry_t *hash_lookup_or_create(parsec_hash_datadist_
     return u;
 }
 
-void parsec_hash_datadist_set_data(parsec_hash_datadist_t *d, void *actual_data, uint32_t key, int vpid, int rank, uint32_t size)
+void parsec_hash_datadist_set_data(parsec_hash_datadist_t *d, void *actual_data, parsec_hash_datadist_key_t key,
+                                   int vpid, int rank, parsec_hash_datadist_size_t size)
 {
     parsec_hash_datadist_entry_t *u;
 

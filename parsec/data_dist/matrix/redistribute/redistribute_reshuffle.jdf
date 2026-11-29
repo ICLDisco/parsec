@@ -22,12 +22,12 @@ extern "C" %{
  */
 descY      [ type = "parsec_tiled_matrix_t*" ]
 descT      [ type = "parsec_tiled_matrix_t*" ]
-size_row   [ type = "int" ]
-size_col   [ type = "int" ]
-disi_Y     [ type = "int" ]
-disj_Y     [ type = "int" ]
-disi_T     [ type = "int" ]
-disj_T     [ type = "int" ]
+size_row   [ type = "parsec_matrix_extent_t" ]
+size_col   [ type = "parsec_matrix_extent_t" ]
+disi_Y     [ type = "parsec_matrix_extent_t" ]
+disj_Y     [ type = "parsec_matrix_extent_t" ]
+disi_T     [ type = "parsec_matrix_extent_t" ]
+disj_T     [ type = "parsec_matrix_extent_t" ]
 
 m_Y_START  [ type = "int" hidden=on default="disi_Y/descY->mb" ]
 n_Y_START  [ type = "int" hidden=on default="disj_Y/descY->nb" ]
@@ -112,8 +112,8 @@ CTL ctl -> (batch < NT)? ctl Send(m_Y, n_Y+num_col, batch+1)
 
 BODY
 {
-    const int mb = (m_T == m_T_END)? parsec_imin(descT->mb, size_row-(m_T_END-m_T_START)*descT->mb): descT->mb;
-    const int nb = (n_T == n_T_END)? parsec_imin(descT->nb, size_col-(n_T_END-n_T_START)*descT->nb): descT->nb;
+    const int mb = (m_T == m_T_END)? parsec_imin(descT->mb, (int)(size_row-(parsec_matrix_extent_t)(m_T_END-m_T_START)*descT->mb)): descT->mb;
+    const int nb = (n_T == n_T_END)? parsec_imin(descT->nb, (int)(size_col-(parsec_matrix_extent_t)(n_T_END-n_T_START)*descT->nb)): descT->nb;
 
     if( (descT->storage != PARSEC_MATRIX_LAPACK) && (descY->storage != PARSEC_MATRIX_LAPACK)
         && ( m_T != m_T_END )){

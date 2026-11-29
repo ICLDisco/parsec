@@ -166,7 +166,7 @@ static parsec_data_t* sym_twoDBC_data_of(parsec_data_collection_t *desc, ...)
     assert( position < (size_t)dc->super.nb_local_tiles );
     return parsec_tiled_matrix_create_data( &dc->super,
                                      (char*)dc->mat + pos * dc->super.bsiz * parsec_datadist_getsizeoftype(dc->super.mtype),
-                                     (int)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
+                                     (parsec_matrix_tile_count_t)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
 }
 
 static parsec_data_t* sym_twoDBC_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)

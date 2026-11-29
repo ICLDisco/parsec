@@ -289,7 +289,7 @@ static parsec_data_t* parsec_matrix_sbc_data_of(parsec_data_collection_t *desc, 
     assert(position < (int64_t)dc->super.nb_local_tiles);
     return parsec_tiled_matrix_create_data(&dc->super,
                                            (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
-                                           (int)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n));
+                                           (parsec_matrix_tile_count_t)position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n));
 }
 
 static parsec_data_t* parsec_matrix_sbc_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
@@ -420,7 +420,7 @@ int parsec_matrix_sbc_init( parsec_matrix_sbc_t * dc,
            "      mb = %d, nb = %d, lm = %" PARSEC_MATRIX_EXTENT_PRI ", ln = %" PARSEC_MATRIX_EXTENT_PRI
            ", i = %" PARSEC_MATRIX_EXTENT_PRI ", j = %" PARSEC_MATRIX_EXTENT_PRI
            ", m = %" PARSEC_MATRIX_EXTENT_PRI ", n = %" PARSEC_MATRIX_EXTENT_PRI ", \n"
-           "      mt = %d, nt = %d, lmt = %d, lnt = %d, nb_local_tile = %d, \n"
+           "      mt = %d, nt = %d, lmt = %d, lnt = %d, nb_local_tile = %" PARSEC_MATRIX_TILE_COUNT_PRI ", \n"
            "      r = %d, variant = %s, diagonal patterns = %d",
            dc, dc->super.mtype, dc->super.super.nodes,
            dc->super.super.myrank,
