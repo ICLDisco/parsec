@@ -73,7 +73,7 @@ BODY [type=CUDA]
         if( g != my_device )
         {
 #if defined(PARSEC_DEBUG_NOISIER)
-            fprintf(stderr, "GPU (%d, %d) : supposed_gpu_id %d ; real_gpu_id %d ; nb_cuda_devices %d\n",
+            fprintf(stderr, "GPU (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") : supposed_gpu_id %d ; real_gpu_id %d ; nb_cuda_devices %d\n",
                     m, n, g, my_device, nb_cuda_devices);
 #endif
         }
@@ -88,7 +88,7 @@ END
 BODY
 {
 #if defined(PARSEC_DEBUG_NOISIER)
-    fprintf(stderr, "CPU (%d, %d) nb_cuda_devices %d\n", m, n, nb_cuda_devices);
+    fprintf(stderr, "CPU (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") nb_cuda_devices %d\n", m, n, nb_cuda_devices);
 #endif
 }
 END
@@ -114,7 +114,7 @@ BODY
         if( nb_cuda_devices > 0 && 16843009 != ((int *)B)[i] ) {
             info[es->th_id] ++;
 #if defined(PARSEC_DEBUG_NOISIER)
-            fprintf(stderr, "(%d, %d) : %d : value error\n", m, n, i);
+            fprintf(stderr, "(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") : %d : value error\n", m, n, i);
 #endif
         }
     }

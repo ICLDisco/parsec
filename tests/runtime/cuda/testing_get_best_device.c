@@ -33,7 +33,7 @@ static int matrix_init_ops(parsec_execution_stream_t *es,
             A[j*descA->mb+i] = 1.0;
 
     /* Address warning when compile */
-    if( 0 ) printf("%p %d %d %d %p\n", es, uplo, m, n, args);
+    if( 0 ) printf("%p %d %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " %p\n", es, uplo, m, n, args);
 
     return 0;
 }

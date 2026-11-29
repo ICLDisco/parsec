@@ -145,7 +145,7 @@ END
 
 BODY
 {
-    fprintf(stderr, "Kernel GEMM(%d, %d, %d) in stress test is running on a CPU, which is not the intended behavior\n",
+    fprintf(stderr, "Kernel GEMM(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") in stress test is running on a CPU, which is not the intended behavior\n",
             m, g, r);
 }
 END
