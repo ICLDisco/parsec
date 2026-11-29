@@ -542,14 +542,14 @@ parsec_map_operator_New(const parsec_tiled_matrix_t* src,
                         parsec_operator_t op,
                         void* op_data)
 {
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     /* One task per local tile, and the runtime counts tasks in an int32 */
     if( src->nb_local_tiles > INT32_MAX ) {
         parsec_warning("parsec_map_operator_New: %" PARSEC_MATRIX_TILE_COUNT_PRI
                        " local tiles, more tasks than a taskpool counts", src->nb_local_tiles);
         return NULL;
     }
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     parsec_map_operator_taskpool_t *tp = PARSEC_OBJ_NEW(parsec_map_operator_taskpool_t);
 
     tp->src     = src;

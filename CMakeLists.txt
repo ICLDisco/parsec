@@ -184,9 +184,9 @@ set   (PARSEC_DIST_SHORT_LIMIT 1 CACHE STRING
   "Use the short protocol (no flow control) for messages smaller than the limit in KB. Performs better if smaller than the MTU.")
 
 ### Data collection parameters
-option(PARSEC_TILED_MATRIX_64BIT
+option(PARSEC_64BIT_INDICES
   "Build the tile keys of tiled matrices in 64 bits, so that a matrix can hold 2^31 tiles or more, and keep their element extents (lm, ln, i, j, m, n, llm, lln, slm, sln) in int64_t, so that a dimension can hold 2^31 elements or more. Tile sizes and tile counts stay int. Traces then record 64-bit data ids. Changes the layout of the tiled matrix structures and of the trace records: build everything that uses PaRSEC against the same setting" OFF)
-mark_as_advanced(PARSEC_TILED_MATRIX_64BIT)
+mark_as_advanced(PARSEC_64BIT_INDICES)
 
 ### Batched task parameters
 option(PARSEC_HAVE_DEV_CAPABILITY_BATCH

@@ -73,7 +73,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
 {
     parsec_data_collection_t *o = (parsec_data_collection_t*)tdesc;
 
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     /* The extents are 64-bit, the tile counts and the leading dimension of
      * LAPACK storage are not. */
     parsec_tiled_matrix_check_int("the number of tile rows", (lm + mb - 1) / mb);
@@ -83,7 +83,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     if( PARSEC_MATRIX_LAPACK == storage ) {
         parsec_tiled_matrix_check_int("the leading dimension (lm) of LAPACK storage", lm);
     }
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     /* Super setup */
     parsec_data_collection_init( o, nodes, myrank );
@@ -123,11 +123,11 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
 
     /* Update lm and ln to include the padding */
     if ( storage != PARSEC_MATRIX_LAPACK ) {
-#if !defined(PARSEC_TILED_MATRIX_64BIT)
+#if !defined(PARSEC_64BIT_INDICES)
         /* The padded sizes are kept in an int, like the extents */
         parsec_tiled_matrix_check_int("the number of rows with padding", (int64_t)tdesc->lmt * tdesc->mb);
         parsec_tiled_matrix_check_int("the number of columns with padding", (int64_t)tdesc->lnt * tdesc->nb);
-#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
         tdesc->lm = (parsec_matrix_extent_t)tdesc->lmt * tdesc->mb;
         tdesc->ln = (parsec_matrix_extent_t)tdesc->lnt * tdesc->nb;
     }

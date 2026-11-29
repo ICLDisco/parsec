@@ -10,7 +10,7 @@ extern "C" %{
 /**
  * The row (column) offset, from the first row (column) of the submatrix of
  * the target, of the first element of target tile row M_T (column N_T),
- * computed as an extent: with PARSEC_TILED_MATRIX_64BIT it can pass
+ * computed as an extent: with PARSEC_64BIT_INDICES it can pass
  * INT_MAX, while the tile indices and in-tile offsets derived from it,
  * which go in task locals, cannot.
  */

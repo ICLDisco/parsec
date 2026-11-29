@@ -15,18 +15,18 @@ BEGIN_C_DECLS
 /**
  * The key of the tile at global tile coordinates (M, N) of the tiled matrix
  * DC, the (i, j) offset of a submatrix already applied: its position
- * N * lmt + M in the whole matrix. With PARSEC_TILED_MATRIX_64BIT the key is
+ * N * lmt + M in the whole matrix. With PARSEC_64BIT_INDICES the key is
  * computed in 64 bits. Without it, the expression is the one the collections
  * have always used, evaluated in the caller's own types (unsigned int in
  * data_key, int in the data_of functions), so a matrix of 2^31 tiles or more
  * gets wrong keys.
  */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 #define PARSEC_TILED_MATRIX_TILE_KEY(DC, M, N)                         \
     ((parsec_data_key_t)(N) * (parsec_data_key_t)(DC)->lmt + (parsec_data_key_t)(M))
 #else
 #define PARSEC_TILED_MATRIX_TILE_KEY(DC, M, N) (((N) * (DC)->lmt) + (M))
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 #include <limits.h>
 #include "parsec/utils/debug.h"
@@ -34,12 +34,12 @@ BEGIN_C_DECLS
 /**
  * X / B for a submatrix offset X (an extent) and a tile size B: the tile
  * that holds element X. The collections divide the offsets (i, j) in every
- * rank_of, vpid_of, data_of and data_key call. With PARSEC_TILED_MATRIX_64BIT
+ * rank_of, vpid_of, data_of and data_key call. With PARSEC_64BIT_INDICES
  * the offsets are 64-bit, and a 64-bit division costs several times a 32-bit
  * one on many x86 cores, so a 32-bit division is used when X fits in 32
  * bits, as it nearly always does. Without the option this is X / B.
  */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 static inline int parsec_tiled_matrix_tile_of(int64_t x, int b)
 {
     if( PARSEC_LIKELY((uint64_t)x <= UINT32_MAX) ) {
@@ -50,7 +50,7 @@ static inline int parsec_tiled_matrix_tile_of(int64_t x, int b)
 #define PARSEC_TILED_MATRIX_TILE_OF(X, B) parsec_tiled_matrix_tile_of((X), (B))
 #else
 #define PARSEC_TILED_MATRIX_TILE_OF(X, B) ((X) / (B))
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /**
  * Tile counts and the leading dimension of LAPACK storage are kept in an
@@ -67,15 +67,15 @@ static inline void parsec_tiled_matrix_check_int(const char *what, int64_t value
 /**
  * Abort when COUNT, the number of tiles a collection stores on this rank,
  * does not fit in nb_local_tiles: an int, or an int64_t with
- * PARSEC_TILED_MATRIX_64BIT, which holds any count.
+ * PARSEC_64BIT_INDICES, which holds any count.
  */
 static inline void parsec_tiled_matrix_check_local_tiles(int64_t count)
 {
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     (void)count;
 #else
     parsec_tiled_matrix_check_int("the number of local tiles", count);
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 }
 
 /* Also use in *band* structure */

@@ -13,7 +13,7 @@
  * collections own no memory (mat stays NULL) and the test plays rank 0 of a
  * process grid of any size, so one process can look at very large matrices.
  *
- * Keys of 2^31 and more need PARSEC_TILED_MATRIX_64BIT: those cases run in
+ * Keys of 2^31 and more need PARSEC_64BIT_INDICES: those cases run in
  * such builds, and with -L in the others, where they show the 32-bit keys.
  * Such builds also check matrices of 2^31 elements or more in one dimension,
  * and -g asks for a matrix of more than 2^31 tile rows, which must abort.
@@ -23,7 +23,7 @@
  * hash distributions, a write/read round trip of LAPACK storage, the extent
  * of a triangle datatype with a long leading dimension, and redistribute's
  * bound checks. -s asks for a symmetric matrix of more local tiles than an
- * int holds, which must abort in builds without PARSEC_TILED_MATRIX_64BIT.
+ * int holds, which must abort in builds without PARSEC_64BIT_INDICES.
  */
 
 #include "parsec/runtime.h"
@@ -293,12 +293,12 @@ static void check_hash(void)
     parsec_hash_datadist_t *h = parsec_hash_datadist_create(2, 0);
     parsec_data_collection_t *d = &h->super;
     double buf = 0.0;
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     uint32_t want_big = 1;
     parsec_hash_datadist_set_data(h, NULL, big, 0, 1, sizeof(double));
 #else
     uint32_t want_big = d->nodes;  /* the rank an unknown key gets */
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     parsec_hash_datadist_set_data(h, &buf, small, 0, 0, sizeof(double));
     nb_checks++;
@@ -412,7 +412,7 @@ static void check_redistribute_bounds(void)
     parsec_tiled_matrix_destroy(&T.super);
 }
 
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 
 /* redistribute takes sizes and offsets of 2^31 and more: one submatrix of
  * 2^31 + 5 rows starting at a tile boundary (the reshuffle version), and
@@ -501,7 +501,7 @@ static void check_large_extents(void)
     }
     parsec_tiled_matrix_destroy(&v.super);
 }
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 int main(int argc, char *argv[])
 {
@@ -509,11 +509,11 @@ int main(int argc, char *argv[])
     int rc, rank = 0, world = 1, i;
     int pargc = 0;
     char **pargv = NULL;
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     int large_keys = 1;
 #else
     int large_keys = 0;
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     int too_many_tiles = 0, sym_too_many_local = 0;
 
     for( i = 1; i < argc; i++ ) {
@@ -535,10 +535,10 @@ int main(int argc, char *argv[])
             continue;
         }
         fprintf(stderr, "usage: %s [-L] [-g] [-s] [-- parsec options]\n"
-                "  -L  check keys of 2^31 and more even without PARSEC_TILED_MATRIX_64BIT\n"
+                "  -L  check keys of 2^31 and more even without PARSEC_64BIT_INDICES\n"
                 "  -g  create a matrix of 2^40 tile rows, which must abort\n"
                 "  -s  create a symmetric matrix of more local tiles than an int holds,\n"
-                "      which must abort without PARSEC_TILED_MATRIX_64BIT\n",
+                "      which must abort without PARSEC_64BIT_INDICES\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -548,7 +548,7 @@ int main(int argc, char *argv[])
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
 
     if( too_many_tiles ) {
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
         /* Tile counts stay int: the initialization must refuse 2^40 tile rows */
         parsec_matrix_block_cyclic_t dc;
         parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
@@ -556,13 +556,13 @@ int main(int argc, char *argv[])
                                         1, 1, 1, 1, 0, 0);
         fprintf(stderr, "tile_keys: a matrix of 2^40 tile rows was accepted\n");
 #else
-        fprintf(stderr, "tile_keys: -g needs PARSEC_TILED_MATRIX_64BIT\n");
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+        fprintf(stderr, "tile_keys: -g needs PARSEC_64BIT_INDICES\n");
+#endif  /* defined(PARSEC_64BIT_INDICES) */
         return EXIT_FAILURE;
     }
 
     if( sym_too_many_local ) {
-#if !defined(PARSEC_TILED_MATRIX_64BIT)
+#if !defined(PARSEC_64BIT_INDICES)
         /* The lower triangle of 70000 x 70000 tiles, all on rank 0:
          * 2450035000 local tiles, more than nb_local_tiles holds */
         parsec_matrix_sym_block_cyclic_t dc;
@@ -571,8 +571,8 @@ int main(int argc, char *argv[])
         fprintf(stderr, "tile_keys: a symmetric matrix of %d local tiles was accepted\n",
                 dc.super.nb_local_tiles);
 #else
-        fprintf(stderr, "tile_keys: -s needs a build without PARSEC_TILED_MATRIX_64BIT\n");
-#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
+        fprintf(stderr, "tile_keys: -s needs a build without PARSEC_64BIT_INDICES\n");
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
         return EXIT_FAILURE;
     }
 
@@ -610,10 +610,10 @@ int main(int argc, char *argv[])
         check_sym("sym lower, 2^33 tiles", 1, 1, lm, 8, P, 1, PARSEC_MATRIX_LOWER);
         check_sbc("sbc upper, 2^33 tiles", 1, 1, lm, 8, 1, 2, PARSEC_MATRIX_UPPER);
     }
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     check_large_extents();
     check_redistribute_wide();
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     printf("tile_keys: %d tiles checked, %d errors\n", nb_checks, nb_errors);
 

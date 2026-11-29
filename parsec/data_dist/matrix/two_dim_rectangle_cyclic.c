@@ -72,10 +72,10 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
                                parsec_matrix_extent_t mloc, parsec_matrix_extent_t nloc){/* number of local rows and cols of the matrix */
 
     assert(storage == PARSEC_MATRIX_LAPACK);
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     /* mloc is the leading dimension of the local storage, an int below */
     parsec_tiled_matrix_check_int("the local leading dimension (mloc) of LAPACK storage", mloc);
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     parsec_matrix_block_cyclic_init(dc,
                               mtype,

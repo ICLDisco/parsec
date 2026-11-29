@@ -35,7 +35,7 @@ typedef enum parsec_matrix_type_e {
 /**
  * The type of the global element extents of a tiled matrix: the sizes lm,
  * ln, m, n, llm, lln, slm, sln and the offsets i, j. It is int unless PaRSEC
- * is built with PARSEC_TILED_MATRIX_64BIT, which makes it int64_t so that a
+ * is built with PARSEC_64BIT_INDICES, which makes it int64_t so that a
  * matrix can have 2^31 elements or more in one dimension. Tile sizes and
  * tile counts per dimension stay int. PARSEC_MATRIX_EXTENT_PRI prints an
  * extent: printf("%" PARSEC_MATRIX_EXTENT_PRI, dc->lm).
@@ -44,7 +44,7 @@ typedef enum parsec_matrix_type_e {
  * stores (nb_local_tiles) and of a tile's position among them. It follows
  * the same option, with the print macro PARSEC_MATRIX_TILE_COUNT_PRI.
  */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 typedef int64_t parsec_matrix_extent_t;
 #define PARSEC_MATRIX_EXTENT_PRI PRId64
 typedef int64_t parsec_matrix_tile_count_t;
@@ -54,7 +54,7 @@ typedef int parsec_matrix_extent_t;
 #define PARSEC_MATRIX_EXTENT_PRI "d"
 typedef int parsec_matrix_tile_count_t;
 #define PARSEC_MATRIX_TILE_COUNT_PRI "d"
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 typedef enum parsec_matrix_storage_e {
     PARSEC_MATRIX_LAPACK        = 0, /**< LAPACK Layout or Column Major  */

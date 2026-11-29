@@ -4,17 +4,17 @@
 
 parsec_addtest_cmd(collections/reduce ${SHM_TEST_CMD_LIST} collections/reduce)
 parsec_addtest_cmd(collections/matrix/tile_keys ${SHM_TEST_CMD_LIST} collections/tile_keys)
-if( PARSEC_TILED_MATRIX_64BIT )
+if( PARSEC_64BIT_INDICES )
   # Tile counts stay int: a matrix of 2^40 tile rows must be refused
   parsec_addtest_cmd(collections/matrix/tile_keys:too_many_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -g)
   set_tests_properties(collections/matrix/tile_keys:too_many_tiles PROPERTIES
                        PASS_REGULAR_EXPRESSION "the number of tile rows is 1099511627776, which does not fit in an int")
-else( PARSEC_TILED_MATRIX_64BIT )
+else( PARSEC_64BIT_INDICES )
   # The local tile count is an int: a symmetric matrix of more local tiles must be refused
   parsec_addtest_cmd(collections/matrix/tile_keys:too_many_local_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -s)
   set_tests_properties(collections/matrix/tile_keys:too_many_local_tiles PROPERTIES
                        PASS_REGULAR_EXPRESSION "the number of local tiles is 2450035000, which does not fit in an int")
-endif( PARSEC_TILED_MATRIX_64BIT )
+endif( PARSEC_64BIT_INDICES )
 
 if( MPI_C_FOUND )
     parsec_addtest_cmd(collections/redistribute:mp ${MPI_TEST_CMD_LIST} 8 collections/redistribute/testing_redistribute -M 2400 -N 2400 -a 2400 -A 2400 -t 300 -T 300 -b 200 -B 200 -m 2000 -n 2000 -I 30 -J 40 -i 100 -j 121 -v -z -x -P 2 -Q 4 -p 4 -q 2)

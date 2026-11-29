@@ -242,9 +242,9 @@ void parsec_matrix_tabular_set_random_table(parsec_matrix_tabular_t *dc,
 
     /* The table has one entry per tile of the whole matrix, counted in nbelem */
     nbtiles = (int64_t)dc->super.lmt * dc->super.lnt;
-#if !defined(PARSEC_TILED_MATRIX_64BIT)
+#if !defined(PARSEC_64BIT_INDICES)
     parsec_tiled_matrix_check_int("the number of tiles of a tabular matrix", nbtiles);
-#endif  /* !defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
     table = (parsec_two_dim_td_table_t*)malloc( sizeof(parsec_two_dim_td_table_t)
                                                 + (size_t)(nbtiles-1)*sizeof(parsec_two_dim_td_table_elem_t) );

@@ -20,10 +20,10 @@ BEGIN_C_DECLS
 
 /**
  * The key and the size of an element: 32-bit, or with
- * PARSEC_TILED_MATRIX_64BIT, a full parsec_data_key_t and a size_t.
+ * PARSEC_64BIT_INDICES, a full parsec_data_key_t and a size_t.
  * PARSEC_HASH_DATADIST_KEY_PRI and PARSEC_HASH_DATADIST_SIZE_PRI print them.
  */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 typedef parsec_data_key_t parsec_hash_datadist_key_t;
 typedef size_t            parsec_hash_datadist_size_t;
 #define PARSEC_HASH_DATADIST_KEY_PRI  PRIu64
@@ -33,7 +33,7 @@ typedef uint32_t          parsec_hash_datadist_key_t;
 typedef uint32_t          parsec_hash_datadist_size_t;
 #define PARSEC_HASH_DATADIST_KEY_PRI  "u"
 #define PARSEC_HASH_DATADIST_SIZE_PRI "u"
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 typedef struct parsec_hash_datadist_entry_s {
     parsec_hash_datadist_key_t  key;  /**< Unique key */

@@ -15,16 +15,16 @@ BEGIN_C_DECLS
  * distributed data structure and basic functionalities
  *******************************************************************/
 
-/* With PARSEC_TILED_MATRIX_64BIT, the table can hold more than INT_MAX tiles,
+/* With PARSEC_64BIT_INDICES, the table can hold more than INT_MAX tiles,
  * and a rank more than INT_MAX of them. */
 typedef struct parsec_two_dim_td_table_elem_s {
     uint32_t             rank;
     int32_t              vpid;
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
     parsec_matrix_tile_count_t pos;
 #else
     int32_t              pos;
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     void                *data;
 } parsec_two_dim_td_table_elem_t;
 
@@ -34,11 +34,11 @@ typedef struct parsec_two_dim_td_table_s {
 } parsec_two_dim_td_table_t;
 
 /* The extent arguments of parsec_matrix_tabular_init */
-#if defined(PARSEC_TILED_MATRIX_64BIT)
+#if defined(PARSEC_64BIT_INDICES)
 typedef parsec_matrix_extent_t parsec_matrix_tabular_extent_t;
 #else
 typedef unsigned int parsec_matrix_tabular_extent_t;
-#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /* structure equivalent to PLASMA_desc, but for distributed matrix data
  */
