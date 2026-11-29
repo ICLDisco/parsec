@@ -185,7 +185,7 @@ set   (PARSEC_DIST_SHORT_LIMIT 1 CACHE STRING
 
 ### Data collection parameters
 option(PARSEC_64BIT_INDICES
-  "Build the tile keys of tiled matrices in 64 bits, so that a matrix can hold 2^31 tiles or more, and keep their element extents (lm, ln, i, j, m, n, llm, lln, slm, sln) in int64_t, so that a dimension can hold 2^31 elements or more. Tile sizes and tile counts stay int. Traces then record 64-bit data ids. Changes the layout of the tiled matrix structures and of the trace records: build everything that uses PaRSEC against the same setting" OFF)
+  "64-bit task parameters, tile indices, tile counts, keys and task counts (parsec_index_t, parsec_task_count_t), for applications with more than INT_MAX tiles in one dimension; also 64-bit element extents of tiled matrices. Collections then also take typed calls (parsec_data_collection_set_idx), PTG nb_local_tasks_fn must return parsec_task_count_t, and JDF bodies should print parameters with PARSEC_INDEX_PRI. Changes the ABI, the activation messages and the trace records: build everything that uses PaRSEC against the same setting" OFF)
 mark_as_advanced(PARSEC_64BIT_INDICES)
 
 ### Batched task parameters
