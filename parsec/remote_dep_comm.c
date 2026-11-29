@@ -1030,7 +1030,7 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
         for(k = 0; origin->msg.output_mask>>k; k++) {
             if(!(origin->msg.output_mask & (1U<<k))) continue;
 
-            uint64_t key = (uint64_t)origin->msg.locals[0].value<<32 | (1U<<k);
+            uint64_t key = PARSEC_DTD_FLOW_KEY(origin->msg.locals[0].value, k);
 
             parsec_key_handle_t kh;
             parsec_hash_table_lock_bucket_handle(dtd_tp->task_hash_table, (parsec_key_t)key, &kh);

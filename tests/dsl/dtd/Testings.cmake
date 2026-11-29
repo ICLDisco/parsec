@@ -67,6 +67,22 @@ if(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
   parsec_addtest_cmd(dsl/dtd/batch_cpu:disabled ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_batch_cpu --mca device_enable_batching 0)
 endif(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
 
+# DTD task ids past 2^32 (PARSEC_64BIT_INDICES): every taskpool numbers its
+# tasks from 2^33, so the task keys and the ids that remote activations carry
+# are past 2^32
+if( PARSEC_64BIT_INDICES )
+  set(PARSEC_DTD_BIG_IDS "PARSEC_MCA_dtd_first_task_id=8589934592")
+  parsec_addtest_cmd(dsl/dtd/war:big_ids ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war)
+  set_tests_properties(dsl/dtd/war:big_ids PROPERTIES ENVIRONMENT "${PARSEC_DTD_BIG_IDS}")
+  if( MPI_C_FOUND )
+    parsec_addtest_cmd(dsl/dtd/pingpong:mp:big_ids ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_pingpong)
+    parsec_addtest_cmd(dsl/dtd/war:mp:big_ids ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_war)
+    parsec_addtest_cmd(dsl/dtd/broadcast:mp:big_ids ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_broadcast)
+    set_tests_properties(dsl/dtd/pingpong:mp:big_ids dsl/dtd/war:mp:big_ids dsl/dtd/broadcast:mp:big_ids
+                         PROPERTIES ENVIRONMENT "${PARSEC_DTD_BIG_IDS}")
+  endif( MPI_C_FOUND )
+endif( PARSEC_64BIT_INDICES )
+
 #
 # Distributed Memory Testings
 #

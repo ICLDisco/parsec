@@ -201,13 +201,33 @@ struct hook_info {
 };
 
 /**
+ * The key of flow FLOW of the DTD task ID in the task hash table: the id in
+ * the high bits and the flow below. Without PARSEC_64BIT_INDICES the id is
+ * a 32-bit int and the flow a bit of the low half. With it, the id is
+ * 64-bit and the flow index takes the 5 low bits, which keeps the key unique
+ * for ids below 2^59.
+ */
+#if defined(PARSEC_64BIT_INDICES)
+#if MAX_PARAM_COUNT > 32
+#error "PARSEC_64BIT_INDICES keeps the flow index of a DTD task in 5 bits: MAX_PARAM_COUNT must be 32 or less"
+#endif
+#define PARSEC_DTD_FLOW_KEY(ID, FLOW) ((((uint64_t)(ID)) << 5) | (uint64_t)(FLOW))
+#else
+#define PARSEC_DTD_FLOW_KEY(ID, FLOW) ((((uint64_t)(ID)) << 32) | (1U << (FLOW)))
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
+/**
  * Internal DTD taskpool
  */
 struct parsec_dtd_taskpool_s {
     parsec_taskpool_t            super;
     parsec_thread_mempool_t     *mempool_owner;
     int                          enqueue_flag;
+#if defined(PARSEC_64BIT_INDICES)
+    int64_t                      task_id;
+#else
     int32_t                      task_id;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     int                          task_window_size;
     int32_t                      task_threshold_size;
     int                          total_tasks_to_be_exec;
