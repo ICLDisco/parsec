@@ -239,8 +239,8 @@ static uint32_t parsec_matrix_sbc_rank_of(parsec_data_collection_t * desc, ...)
     assert(m < dc->super.mt);
     assert(n < dc->super.nt);
 
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     assert(m < dc->super.lmt);
     assert(n < dc->super.lnt);
@@ -253,8 +253,8 @@ static uint32_t parsec_matrix_sbc_rank_of_key(parsec_data_collection_t *desc, pa
     int m, n;
     parsec_tiled_matrix_t *dc = (parsec_tiled_matrix_t *)desc;
 
-    m = (key % dc->lmt) - dc->i / dc->mb;
-    n = (key / dc->lmt) - dc->j / dc->nb;
+    m = (key % dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    n = (key / dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
     return parsec_matrix_sbc_rank_of(desc, m, n);
 }
 
@@ -274,8 +274,8 @@ static parsec_data_t* parsec_matrix_sbc_data_of(parsec_data_collection_t *desc, 
     assert(m < dc->super.mt);
     assert(n < dc->super.nt);
 
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     assert(((dc->uplo == PARSEC_MATRIX_LOWER) && (m >= n)) ||
            ((dc->uplo == PARSEC_MATRIX_UPPER) && (n >= m)));
@@ -297,8 +297,8 @@ static parsec_data_t* parsec_matrix_sbc_data_of_key(parsec_data_collection_t *de
     int m, n;
     parsec_tiled_matrix_t *dc = (parsec_tiled_matrix_t *)desc;
 
-    m = (key % dc->lmt) - dc->i / dc->mb;
-    n = (key / dc->lmt) - dc->j / dc->nb;
+    m = (key % dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    n = (key / dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
     return parsec_matrix_sbc_data_of(desc, m, n);
 }
 
@@ -322,8 +322,8 @@ static int32_t parsec_matrix_sbc_vpid_of(parsec_data_collection_t *desc, ...)
     assert(m < dc->super.mt);
     assert(n < dc->super.nt);
 
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     position = parsec_matrix_sbc_coordinates_to_position(dc, m, n);
     return (int32_t)(position % nbvp);
@@ -334,8 +334,8 @@ static int32_t parsec_matrix_sbc_vpid_of_key(parsec_data_collection_t *desc, par
     int m, n;
     parsec_tiled_matrix_t *dc = (parsec_tiled_matrix_t *)desc;
 
-    m = (key % dc->lmt) - dc->i / dc->mb;
-    n = (key / dc->lmt) - dc->j / dc->nb;
+    m = (key % dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    n = (key / dc->lmt) - PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
     return parsec_matrix_sbc_vpid_of(desc, m, n);
 }
 

@@ -52,8 +52,8 @@ static uint32_t twoDTD_rank_of(parsec_data_collection_t * desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     res = twoDTD_index(&dc->super, m, n);
     assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
@@ -82,8 +82,8 @@ static int32_t twoDTD_vpid_of(parsec_data_collection_t * desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     res = twoDTD_index(&dc->super, m, n);
     assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
@@ -113,8 +113,8 @@ static parsec_data_t* twoDTD_data_of(parsec_data_collection_t* dc, ...)
     va_end(ap);
 
     /* asking for tile (m,n) in submatrix, compute which tile it corresponds in full matrix */
-    m += tdc->super.i / tdc->super.mb;
-    n += tdc->super.j / tdc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.i, tdc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.j, tdc->super.nb);
 
     res = twoDTD_index(&tdc->super, m, n);
     assert( res >= 0 && res < (int64_t)tdc->tiles_table->nbelem );

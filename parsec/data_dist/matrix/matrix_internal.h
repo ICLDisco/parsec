@@ -32,6 +32,27 @@ BEGIN_C_DECLS
 #include "parsec/utils/debug.h"
 
 /**
+ * X / B for a submatrix offset X (an extent) and a tile size B: the tile
+ * that holds element X. The collections divide the offsets (i, j) in every
+ * rank_of, vpid_of, data_of and data_key call. With PARSEC_TILED_MATRIX_64BIT
+ * the offsets are 64-bit, and a 64-bit division costs several times a 32-bit
+ * one on many x86 cores, so a 32-bit division is used when X fits in 32
+ * bits, as it nearly always does. Without the option this is X / B.
+ */
+#if defined(PARSEC_TILED_MATRIX_64BIT)
+static inline int parsec_tiled_matrix_tile_of(int64_t x, int b)
+{
+    if( PARSEC_LIKELY((uint64_t)x <= UINT32_MAX) ) {
+        return (int)((uint32_t)x / (uint32_t)b);
+    }
+    return (int)(x / b);
+}
+#define PARSEC_TILED_MATRIX_TILE_OF(X, B) parsec_tiled_matrix_tile_of((X), (B))
+#else
+#define PARSEC_TILED_MATRIX_TILE_OF(X, B) ((X) / (B))
+#endif  /* defined(PARSEC_TILED_MATRIX_64BIT) */
+
+/**
  * Tile counts and the leading dimension of LAPACK storage are kept in an
  * int, even with 64-bit extents: abort with a clear message when VALUE, the
  * WHAT of a matrix, does not fit.

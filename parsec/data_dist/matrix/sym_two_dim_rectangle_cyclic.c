@@ -80,8 +80,8 @@ static uint32_t sym_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
     assert( n < dc->super.nt );
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     assert( m < dc->super.lmt );
     assert( n < dc->super.lnt );
@@ -114,8 +114,8 @@ static void sym_twoDBC_key_to_coordinates(parsec_data_collection_t *desc, parsec
 
     _m = key % dc->lmt;
     _n = key / dc->lmt;
-    *m = _m - dc->i / dc->mb;
-    *n = _n - dc->j / dc->nb;
+    *m = _m - PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    *n = _n - PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
 }
 
 static uint32_t sym_twoDBC_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
@@ -150,8 +150,8 @@ static parsec_data_t* sym_twoDBC_data_of(parsec_data_collection_t *desc, ...)
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     assert( dc->super.storage == PARSEC_MATRIX_TILE );
     assert( (dc->uplo == PARSEC_MATRIX_LOWER && m>=n) ||
@@ -209,8 +209,8 @@ static int32_t sym_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     assert( (dc->uplo == PARSEC_MATRIX_LOWER && m>=n) ||
             (dc->uplo == PARSEC_MATRIX_UPPER && n>=m) );

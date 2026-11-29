@@ -254,8 +254,8 @@ void parsec_matrix_block_cyclic_key2coords(parsec_data_collection_t *desc,
 
     _m = key % dc->lmt;
     _n = key / dc->lmt;
-    *m = _m - dc->i / dc->mb;
-    *n = _n - dc->j / dc->nb;
+    *m = _m - PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    *n = _n - PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
 }
 
 /*
@@ -282,8 +282,8 @@ static uint32_t twoDBC_rank_of(parsec_data_collection_t * desc, ...)
     assert( n < dc->super.nt );
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     /* P(rr, cr) has the tile, compute the mpi rank*/
     rr = (m % dc->grid.rows + dc->grid.ip) % dc->grid.rows;
@@ -333,8 +333,8 @@ static int32_t twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     /* Compute the local tile row */
     local_m = m / dc->grid.rows;
@@ -399,8 +399,8 @@ static parsec_data_t* twoDBC_data_of(parsec_data_collection_t *desc, ...)
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     position = twoDBC_coordinates_to_position(dc, m, n);
 
@@ -558,8 +558,8 @@ static uint32_t twoDBC_kcyclic_rank_of(parsec_data_collection_t * desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     /* for tile (m,n), first find coordinate of process in
        process grid which possess the tile in block cyclic dist */
@@ -614,8 +614,8 @@ static int32_t twoDBC_kcyclic_vpid_of(parsec_data_collection_t *desc, ...)
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     /* Compute the local tile row */
     local_m = ( m / (dc->grid.krows * dc->grid.rows) ) * dc->grid.krows;
@@ -662,8 +662,8 @@ static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...
 #endif
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
     /* Compute the local tile row. m keeps the global row: the key below
      * names the tile by its global coordinates, as data_key does. */

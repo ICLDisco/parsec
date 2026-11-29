@@ -64,8 +64,8 @@ static inline void subtile_key_to_coordinates(parsec_data_collection_t *desc, pa
 
     _m = key % tdesc->lmt;
     _n = key / tdesc->lmt;
-    *m = _m - tdesc->i / tdesc->mb;
-    *n = _n - tdesc->j / tdesc->nb;
+    *m = _m - PARSEC_TILED_MATRIX_TILE_OF(tdesc->i, tdesc->mb);
+    *n = _n - PARSEC_TILED_MATRIX_TILE_OF(tdesc->j, tdesc->nb);
 }
 
 /*
@@ -111,8 +111,8 @@ static parsec_data_t* subtile_data_of(parsec_data_collection_t *desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += sdesc->super.i / sdesc->super.mb;
-    n += sdesc->super.j / sdesc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(sdesc->super.i, sdesc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(sdesc->super.j, sdesc->super.nb);
 
     position = (parsec_matrix_tile_count_t)sdesc->super.lmt * n + m;
 

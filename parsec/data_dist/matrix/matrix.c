@@ -248,8 +248,8 @@ static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->i / dc->mb;
-    n += dc->j / dc->nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
 
     return PARSEC_TILED_MATRIX_TILE_KEY(dc, m, n);
 }

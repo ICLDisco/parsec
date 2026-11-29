@@ -10,6 +10,7 @@
 #include "parsec/utils/debug.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/vector_two_dim_cyclic.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 #include "parsec/vpmap.h"
 
 static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t* dc, ...);
@@ -241,7 +242,7 @@ static parsec_data_t* vector_twoDBC_data_of_global(parsec_vector_two_dim_cyclic_
 static inline int vector_twoDBC_global_index(const parsec_vector_two_dim_cyclic_t *dc, va_list ap)
 {
     int m = (int)va_arg(ap, unsigned int);
-    return m + (int)(dc->super.i / dc->super.mb);
+    return m + PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
 }
 
 static uint32_t vector_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
