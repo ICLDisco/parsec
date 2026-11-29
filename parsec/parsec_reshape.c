@@ -28,21 +28,24 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
 }
 #endif  /* !defined(PARSEC_HAVE_MPI) */
 
+/* A reshape promise's description, its local type description and the two
+ * datatypes it matches share one allocation: parsec_new_reshape_promise()
+ * makes it, parsec_cleanup_reshape_promise() frees it. */
+typedef struct parsec_reshape_promise_storage_s {
+    /* desc must be the first member of the struct: cb_fulfill_data_in points
+     * to it, and parsec_cleanup_reshape_promise() frees the whole allocation
+     * through that pointer. */
+    parsec_reshape_promise_description_t desc;
+    parsec_dep_type_description_t        local;
+    parsec_datatype_t                    match[2];
+} parsec_reshape_promise_storage_t;
+
 /**
  *
  * Callback routine to clean up a reshape promise.
  *
  * @param[in] future  datacopy future.
  */
-/* A reshape promise's description, its local type description and the two
- * datatypes it matches share one allocation: parsec_new_reshape_promise()
- * makes it, parsec_cleanup_reshape_promise() frees it. */
-typedef struct parsec_reshape_promise_storage_s {
-    parsec_reshape_promise_description_t desc;   /* first: freed through cb_fulfill_data_in */
-    parsec_dep_type_description_t        local;
-    parsec_datatype_t                    match[2];
-} parsec_reshape_promise_storage_t;
-
 void parsec_cleanup_reshape_promise(parsec_base_future_t *future)
 {
     parsec_datacopy_future_t* d_fut = (parsec_datacopy_future_t*)future;
