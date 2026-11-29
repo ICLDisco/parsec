@@ -1,0 +1,112 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/*
+ * The parameter ranges of a task class multiply into its keys: with
+ * PARSEC_64BIT_INDICES, a class whose ranges multiply past 2^64 must be
+ * refused when the taskpool starts. KEYS(i, j, k) steps by STEP = 2^s in
+ * each parameter: 8 tasks, ranges of STEP + 1. With -s 21 the ranges
+ * multiply to less than 2^64 and the 8 tasks run; with -s 22 they do not
+ * fit, and the run must abort.
+ */
+
+#include "parsec/data_distribution.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "tests/tests_runtime.h"
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+%}
+
+descA  [ type = "parsec_data_collection_t*" ]
+STEP   [ type = "int64_t" ]
+count  [ type = "int*" ]
+
+KEYS(i, j, k)
+  i = 0 .. STEP .. STEP
+  j = 0 .. STEP .. STEP
+  k = 0 .. STEP .. STEP
+
+: descA(0)
+
+READ X <- descA(0)
+
+BODY
+{
+    (void)X;
+    parsec_atomic_fetch_inc_int32(count);
+}
+END
+
+extern "C" %{
+
+/* A collection of one tile on rank 0 */
+static double value = 0.0;
+static parsec_data_t *tile = NULL;
+
+static uint32_t one_rank_of(parsec_data_collection_t *d, ...) { (void)d; return 0; }
+static int32_t one_vpid_of(parsec_data_collection_t *d, ...) { (void)d; return 0; }
+static parsec_data_key_t one_data_key(parsec_data_collection_t *d, ...) { (void)d; return 0; }
+static parsec_data_t *one_data_of(parsec_data_collection_t *d, ...)
+{
+    return parsec_data_create(&tile, d, 0, &value, sizeof(double), PARSEC_DATA_FLAG_PARSEC_MANAGED);
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_make_key_range_taskpool_t *tp;
+    parsec_data_collection_t dc;
+    parsec_datatype_t dt;
+    int rc, i, s = 21, nb = 0;
+    int pargc = 0;
+    char **pargv = NULL;
+
+    for( i = 1; i < argc; i++ ) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( (0 == strcmp(argv[i], "-s")) && (i + 1 < argc) ) {
+            s = atoi(argv[++i]);
+            continue;
+        }
+    }
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &pargc, &pargv, &parsec, NULL, NULL);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_data_collection_init(&dc, 1, 0);
+    dc.rank_of = one_rank_of;
+    dc.vpid_of = one_vpid_of;
+    dc.data_key = one_data_key;
+    dc.data_of = one_data_of;
+
+    tp = parsec_make_key_range_new(&dc, INT64_C(1) << s, &nb);
+    parsec_translate_matrix_type(PARSEC_MATRIX_DOUBLE, &dt);
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_make_key_range_DEFAULT_ADT_IDX],
+                                   sizeof(double), PARSEC_ARENA_ALIGNMENT_SSE, dt);
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    printf("make_key_range: steps of 2^%d, %d tasks ran\n", s, nb);
+    PARSEC_OBJ_DESTRUCT(&tp->arenas_datatypes[PARSEC_make_key_range_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free(&tp->super);
+    if( NULL != tile ) parsec_data_destroy(tile);
+    parsec_data_collection_destroy(&dc);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (8 == nb) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+%}
