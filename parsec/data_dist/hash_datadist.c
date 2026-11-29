@@ -23,6 +23,12 @@ static int32_t       hash_vpid_of(    parsec_data_collection_t* dc, ... );
 static int32_t       hash_vpid_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 static parsec_data_t* hash_data_of(    parsec_data_collection_t* dc, ... );
 static parsec_data_t* hash_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
+#if defined(PARSEC_64BIT_INDICES)
+static parsec_data_key_t hash_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx);
+static uint32_t      hash_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static int32_t       hash_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_t* hash_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 parsec_hash_datadist_t *parsec_hash_datadist_create(int np, int myrank)
 {
@@ -38,6 +44,10 @@ parsec_hash_datadist_t *parsec_hash_datadist_create(int np, int myrank)
     o->super.data_of_key   = hash_data_of_key;
     o->super.vpid_of       = hash_vpid_of;
     o->super.vpid_of_key   = hash_vpid_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(&o->super, hash_data_key_idx, hash_rank_of_idx,
+                                   hash_data_of_idx, hash_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     o->hash_size = DEFAULT_HASH_SIZE;
     o->hash = (parsec_hash_datadist_entry_t **)calloc(DEFAULT_HASH_SIZE,
@@ -138,6 +148,7 @@ void parsec_hash_datadist_set_data(parsec_hash_datadist_t *d, void *actual_data,
     u->size = size;
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static parsec_data_key_t      hash_data_key(    parsec_data_collection_t *desc, ...)
 {
     uint32_t k;
@@ -148,7 +159,9 @@ static parsec_data_key_t      hash_data_key(    parsec_data_collection_t *desc, 
     va_end(ap);
     return k;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
+#if !defined(PARSEC_64BIT_INDICES)
 static uint32_t      hash_rank_of(    parsec_data_collection_t* dc, ... )
 {
     uint32_t k;
@@ -159,6 +172,7 @@ static uint32_t      hash_rank_of(    parsec_data_collection_t* dc, ... )
     va_end(ap);
     return hash_rank_of_key(dc, k);
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static uint32_t      hash_rank_of_key(parsec_data_collection_t* dc, parsec_data_key_t key)
 {
@@ -173,6 +187,7 @@ static uint32_t      hash_rank_of_key(parsec_data_collection_t* dc, parsec_data_
     return (NULL == e ? dc->nodes : (uint32_t)e->rank);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static int32_t       hash_vpid_of(    parsec_data_collection_t* dc, ... )
 {
     uint32_t k;
@@ -183,6 +198,7 @@ static int32_t       hash_vpid_of(    parsec_data_collection_t* dc, ... )
     va_end(ap);
     return hash_vpid_of_key(dc, k);
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static int32_t       hash_vpid_of_key(parsec_data_collection_t* dc, parsec_data_key_t key)
 {
@@ -191,6 +207,7 @@ static int32_t       hash_vpid_of_key(parsec_data_collection_t* dc, parsec_data_
     return e->vpid;
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static parsec_data_t* hash_data_of(    parsec_data_collection_t* dc, ... )
 {
     uint32_t k;
@@ -201,6 +218,7 @@ static parsec_data_t* hash_data_of(    parsec_data_collection_t* dc, ... )
     va_end(ap);
     return hash_data_of_key(dc, k);
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static parsec_data_t* hash_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key)
 {
@@ -210,3 +228,51 @@ static parsec_data_t* hash_data_of_key(parsec_data_collection_t* dc, parsec_data
                                e->actual_data, e->size,
                               PARSEC_DATA_FLAG_PARSEC_MANAGED);
 }
+
+#if defined(PARSEC_64BIT_INDICES)
+/*
+ * With PARSEC_64BIT_INDICES: the typed calls, which take the key of a data as
+ * its first index, as the variadic calls do, and the variadic calls on top of
+ * them, which read that index as an int.
+ */
+static parsec_data_key_t hash_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    (void)desc;
+    assert(nb >= 1); (void)nb;
+    return (parsec_data_key_t)idx[0];
+}
+
+static uint32_t hash_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx)
+{
+    assert(nb >= 1); (void)nb;
+    return hash_rank_of_key(dc, (parsec_data_key_t)idx[0]);
+}
+
+static int32_t hash_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx)
+{
+    assert(nb >= 1); (void)nb;
+    return hash_vpid_of_key(dc, (parsec_data_key_t)idx[0]);
+}
+
+static parsec_data_t* hash_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx)
+{
+    assert(nb >= 1); (void)nb;
+    return hash_data_of_key(dc, (parsec_data_key_t)idx[0]);
+}
+
+#define HASH_VARIADIC_FROM_IDX(NAME, RET, IDXFN)        \
+    static RET NAME(parsec_data_collection_t *dc, ...)  \
+    {                                                   \
+        parsec_index_t k;                               \
+        va_list ap;                                     \
+        va_start(ap, dc);                               \
+        k = va_arg(ap, int);                            \
+        va_end(ap);                                     \
+        return IDXFN(dc, 1, &k);                        \
+    }
+
+HASH_VARIADIC_FROM_IDX(hash_data_key, parsec_data_key_t, hash_data_key_idx)
+HASH_VARIADIC_FROM_IDX(hash_rank_of, uint32_t, hash_rank_of_idx)
+HASH_VARIADIC_FROM_IDX(hash_vpid_of, int32_t, hash_vpid_of_idx)
+HASH_VARIADIC_FROM_IDX(hash_data_of, parsec_data_t*, hash_data_of_idx)
+#endif  /* defined(PARSEC_64BIT_INDICES) */

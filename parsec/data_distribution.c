@@ -114,6 +114,80 @@ parsec_data_collection_init(parsec_data_collection_t *d,
     d->default_dtt = PARSEC_DATATYPE_NULL;
 }
 
+#if defined(PARSEC_64BIT_INDICES)
+void
+parsec_data_collection_set_idx(parsec_data_collection_t *d,
+                               parsec_dc_data_key_idx_fn_t data_key,
+                               parsec_dc_rank_of_idx_fn_t rank_of,
+                               parsec_dc_data_of_idx_fn_t data_of,
+                               parsec_dc_vpid_of_idx_fn_t vpid_of)
+{
+    if( NULL != data_key ) { d->idx.data_key = data_key; d->idx.data_key_v = d->data_key; }
+    if( NULL != rank_of )  { d->idx.rank_of  = rank_of;  d->idx.rank_of_v  = d->rank_of;  }
+    if( NULL != data_of )  { d->idx.data_of  = data_of;  d->idx.data_of_v  = d->data_of;  }
+    if( NULL != vpid_of )  { d->idx.vpid_of  = vpid_of;  d->idx.vpid_of_v  = d->vpid_of;  }
+}
+
+/* Narrows the indices of a data to the int of a variadic call */
+static void parsec_dc_narrow(const parsec_data_collection_t *d, const char *call,
+                             int nb, const parsec_index_t *idx, int *v)
+{
+    if( (nb < 1) || (nb > PARSEC_DC_MAX_INDICES) ) {
+        parsec_fatal("%s of the data collection %p: %d indices, PaRSEC passes 1 to %d",
+                     call, (void*)d, nb, PARSEC_DC_MAX_INDICES);
+    }
+    for( int i = 0; i < nb; i++ ) {
+        if( (idx[i] < INT_MIN) || (idx[i] > INT_MAX) ) {
+            parsec_fatal("%s of the data collection %p: index %d is %" PARSEC_INDEX_PRI ", which the variadic "
+                         "call cannot take; the collection needs typed calls (parsec_data_collection_set_idx)",
+                         call, (void*)d, i, idx[i]);
+        }
+        v[i] = (int)idx[i];
+    }
+}
+
+/* FN(d, v[0], ..., v[nb-1]) */
+#define PARSEC_DC_CALL_VARIADIC(FN, D, NB, V)                                \
+    switch(NB) {                                                             \
+    case 1: return (FN)((D), (V)[0]);                                        \
+    case 2: return (FN)((D), (V)[0], (V)[1]);                                \
+    case 3: return (FN)((D), (V)[0], (V)[1], (V)[2]);                        \
+    case 4: return (FN)((D), (V)[0], (V)[1], (V)[2], (V)[3]);                \
+    case 5: return (FN)((D), (V)[0], (V)[1], (V)[2], (V)[3], (V)[4]);        \
+    case 6: return (FN)((D), (V)[0], (V)[1], (V)[2], (V)[3], (V)[4], (V)[5]); \
+    case 7: return (FN)((D), (V)[0], (V)[1], (V)[2], (V)[3], (V)[4], (V)[5], (V)[6]); \
+    default: return (FN)((D), (V)[0], (V)[1], (V)[2], (V)[3], (V)[4], (V)[5], (V)[6], (V)[7]); \
+    }
+
+parsec_data_key_t parsec_dc_data_key_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    int v[PARSEC_DC_MAX_INDICES];
+    parsec_dc_narrow(d, "data_key", nb, idx, v);
+    PARSEC_DC_CALL_VARIADIC(d->data_key, d, nb, v);
+}
+
+uint32_t parsec_dc_rank_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    int v[PARSEC_DC_MAX_INDICES];
+    parsec_dc_narrow(d, "rank_of", nb, idx, v);
+    PARSEC_DC_CALL_VARIADIC(d->rank_of, d, nb, v);
+}
+
+parsec_data_t* parsec_dc_data_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    int v[PARSEC_DC_MAX_INDICES];
+    parsec_dc_narrow(d, "data_of", nb, idx, v);
+    PARSEC_DC_CALL_VARIADIC(d->data_of, d, nb, v);
+}
+
+int32_t parsec_dc_vpid_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    int v[PARSEC_DC_MAX_INDICES];
+    parsec_dc_narrow(d, "vpid_of", nb, idx, v);
+    PARSEC_DC_CALL_VARIADIC(d->vpid_of, d, nb, v);
+}
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
 void
 parsec_data_collection_destroy(parsec_data_collection_t *d)
 {

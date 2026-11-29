@@ -26,6 +26,9 @@
 #include <string.h>
 
 static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *desc, ...);
+#if defined(PARSEC_64BIT_INDICES)
+static parsec_data_key_t tiled_matrix_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 static int      tiled_matrix_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
@@ -74,12 +77,8 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     parsec_data_collection_t *o = (parsec_data_collection_t*)tdesc;
 
 #if defined(PARSEC_64BIT_INDICES)
-    /* The extents are 64-bit, the tile counts and the leading dimension of
-     * LAPACK storage are not. */
-    parsec_tiled_matrix_check_int("the number of tile rows", (lm + mb - 1) / mb);
-    parsec_tiled_matrix_check_int("the number of tile columns", (ln + nb - 1) / nb);
-    parsec_tiled_matrix_check_int("the number of tile rows of the submatrix", (i+m-1)/mb - i/mb + 1);
-    parsec_tiled_matrix_check_int("the number of tile columns of the submatrix", (j+n-1)/nb - j/nb + 1);
+    /* The extents and tile counts are 64-bit, the leading dimension of
+     * LAPACK storage is not. */
     if( PARSEC_MATRIX_LAPACK == storage ) {
         parsec_tiled_matrix_check_int("the leading dimension (lm) of LAPACK storage", lm);
     }
@@ -90,6 +89,9 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
 
     /* Change the common data_key */
     o->data_key = tiled_matrix_data_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(o, tiled_matrix_data_key_idx, NULL, NULL, NULL);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     /**
      * Setup the tiled matrix properties
@@ -118,8 +120,8 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     /* Large matrix derived parameters */
     /* tdesc->lm1 = (lm/mb); */
     /* tdesc->ln1 = (ln/nb); */
-    tdesc->lmt = (int)((lm%mb==0) ? (lm/mb) : (lm/mb+1));
-    tdesc->lnt = (int)((ln%nb==0) ? (ln/nb) : (ln/nb+1));
+    tdesc->lmt = (parsec_index_t)((lm%mb==0) ? (lm/mb) : (lm/mb+1));
+    tdesc->lnt = (parsec_index_t)((ln%nb==0) ? (ln/nb) : (ln/nb+1));
 
     /* Update lm and ln to include the padding */
     if ( storage != PARSEC_MATRIX_LAPACK ) {
@@ -143,12 +145,12 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     tdesc->n = n;
 
     /* Submatrix derived parameters */
-    tdesc->mt = (int)((i+m-1)/mb - i/mb + 1);
-    tdesc->nt = (int)((j+n-1)/nb - j/nb + 1);
+    tdesc->mt = (parsec_index_t)((i+m-1)/mb - i/mb + 1);
+    tdesc->nt = (parsec_index_t)((j+n-1)/nb - j/nb + 1);
 
     /* finish to update the main object properties */
     o->key_to_string = tiled_matrix_key_to_string;
-    if( asprintf(&(o->key_dim), "(%d, %d)", tdesc->lmt, tdesc->lnt) <= 0 ) {
+    if( asprintf(&(o->key_dim), "(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")", tdesc->lmt, tdesc->lnt) <= 0 ) {
         o->key_dim = NULL;
     }
 
@@ -228,11 +230,26 @@ parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc,
     newdesc->m = m;
     newdesc->n = n;
     // Submatrix derived parameters
-    newdesc->mt = (int)((i+m-1)/mb - i/mb + 1);
-    newdesc->nt = (int)((j+n-1)/nb - j/nb + 1);
+    newdesc->mt = (parsec_index_t)((i+m-1)/mb - i/mb + 1);
+    newdesc->nt = (parsec_index_t)((j+n-1)/nb - j/nb + 1);
     return newdesc;
 }
 
+#if defined(PARSEC_64BIT_INDICES)
+/* return a unique key (unique only for the specified parsec_dc) associated to a data */
+static parsec_data_key_t tiled_matrix_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_tiled_matrix_t *dc = (parsec_tiled_matrix_t*)desc;
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    parsec_index_t m = idx[0] + PARSEC_TILED_MATRIX_TILE_OF(dc->i, dc->mb);
+    parsec_index_t n = idx[1] + PARSEC_TILED_MATRIX_TILE_OF(dc->j, dc->nb);
+
+    assert(2 == nb); (void)nb;
+    return PARSEC_TILED_MATRIX_TILE_KEY(dc, m, n);
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(tiled_matrix_data_key, parsec_data_key_t, tiled_matrix_data_key_idx, 2)
+#else
 /* return a unique key (unique only for the specified parsec_dc) associated to a data */
 static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *desc, ...)
 {
@@ -253,7 +270,23 @@ static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *
 
     return PARSEC_TILED_MATRIX_TILE_KEY(dc, m, n);
 }
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
+#if defined(PARSEC_64BIT_INDICES)
+static int  tiled_matrix_key_to_string(struct parsec_data_collection_s *desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size)
+/* return a string meaningful for profiling about data */
+{
+    parsec_tiled_matrix_t *dc = (parsec_tiled_matrix_t*)desc;
+    parsec_index_t m = (parsec_index_t)(datakey % (parsec_data_key_t)dc->lmt);
+    parsec_index_t n = (parsec_index_t)(datakey / (parsec_data_key_t)dc->lmt);
+    int res = snprintf(buffer, buffer_size, "(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")", m, n);
+    if (res < 0)
+    {
+        parsec_warning("Wrong key_to_string for tile (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") key: %" PRIu64, m, n, datakey);
+    }
+    return res;
+}
+#else
 static int  tiled_matrix_key_to_string(struct parsec_data_collection_s *desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size)
 /* return a string meaningful for profiling about data */
 {
@@ -270,6 +303,7 @@ static int  tiled_matrix_key_to_string(struct parsec_data_collection_s *desc, pa
     }
     return res;
 }
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /*
  * Writes the data into the file filename
@@ -281,7 +315,8 @@ int parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename)
     parsec_data_t* data;
     FILE *tmpf;
     char *buf;
-    int i, j, k;
+    parsec_index_t i, j;
+    int k;
     uint32_t myrank = tdesc->super.myrank;
     int eltsize =  parsec_datadist_getsizeoftype( tdesc->mtype );
 
@@ -294,8 +329,8 @@ int parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename)
     if ( tdesc->storage == PARSEC_MATRIX_TILE ) {
         for (i = 0 ; i < tdesc->mt ; i++)
             for ( j = 0 ; j< tdesc->nt ; j++) {
-                if ( dc->rank_of( dc, i, j ) == myrank ) {
-                    data = dc->data_of( dc, i, j );
+                if ( PARSEC_DC_RANK_OF( dc, i, j ) == myrank ) {
+                    data = PARSEC_DC_DATA_OF( dc, i, j );
                     buf = parsec_data_get_ptr(data, 0);
                     fwrite(buf, eltsize, tdesc->bsiz, tmpf );
                 }
@@ -305,8 +340,8 @@ int parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename)
          * leading dimension, apart */
         for (i = 0 ; i < tdesc->mt ; i++)
             for ( j = 0 ; j< tdesc->nt ; j++) {
-                if ( dc->rank_of( dc, i, j ) == myrank ) {
-                    data = dc->data_of( dc, i, j );
+                if ( PARSEC_DC_RANK_OF( dc, i, j ) == myrank ) {
+                    data = PARSEC_DC_DATA_OF( dc, i, j );
                     buf = parsec_data_get_ptr(data, 0);
                     for (k=0; k<tdesc->nb; k++) {
                         fwrite(buf, eltsize, tdesc->mb, tmpf );
@@ -331,7 +366,8 @@ int parsec_tiled_matrix_data_read(parsec_tiled_matrix_t *tdesc, char *filename)
     parsec_data_t* data;
     FILE *tmpf;
     char *buf;
-    int i, j, k;
+    parsec_index_t i, j;
+    int k;
     size_t ret;
     uint32_t myrank = tdesc->super.myrank;
     int eltsize =  parsec_datadist_getsizeoftype( tdesc->mtype );
@@ -345,12 +381,12 @@ int parsec_tiled_matrix_data_read(parsec_tiled_matrix_t *tdesc, char *filename)
     if ( tdesc->storage == PARSEC_MATRIX_TILE ) {
         for (i = 0 ; i < tdesc->mt ; i++)
             for ( j = 0 ; j< tdesc->nt ; j++) {
-                if ( dc->rank_of( dc, i, j ) == myrank ) {
-                    data = dc->data_of( dc, i, j );
+                if ( PARSEC_DC_RANK_OF( dc, i, j ) == myrank ) {
+                    data = PARSEC_DC_DATA_OF( dc, i, j );
                     buf = parsec_data_get_ptr(data, 0);
                     ret = fread(buf, eltsize, tdesc->bsiz, tmpf );
                     if ( ret !=  tdesc->bsiz ) {
-                        parsec_warning("The read on tile(%d, %d) read %zu elements instead of %zu",
+                        parsec_warning("The read on tile(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") read %zu elements instead of %zu",
                                 i, j, ret, tdesc->bsiz);
                         fclose(tmpf);
                         return PARSEC_ERR_TRUNCATE;
@@ -360,13 +396,13 @@ int parsec_tiled_matrix_data_read(parsec_tiled_matrix_t *tdesc, char *filename)
     } else {
         for (i = 0 ; i < tdesc->mt ; i++)
             for ( j = 0 ; j< tdesc->nt ; j++) {
-                if ( dc->rank_of( dc, i, j ) == myrank ) {
-                    data = dc->data_of( dc, i, j );
+                if ( PARSEC_DC_RANK_OF( dc, i, j ) == myrank ) {
+                    data = PARSEC_DC_DATA_OF( dc, i, j );
                     buf = parsec_data_get_ptr(data, 0);
                     for (k=0; k < tdesc->nb; k++) {
                         ret = fread(buf, eltsize, tdesc->mb, tmpf );
                         if ( ret !=  (size_t)tdesc->mb ) {
-                            parsec_warning("The read on tile(%d, %d) read %zu elements instead of %d",
+                            parsec_warning("The read on tile(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") read %zu elements instead of %d",
                                     i, j, ret, tdesc->mb);
                             fclose(tmpf);
                             return PARSEC_ERR_TRUNCATE;

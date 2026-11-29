@@ -19,8 +19,8 @@ typedef struct parsec_matrix_block_cyclic {
     parsec_tiled_matrix_t super;
     parsec_grid_2Dcyclic_t   grid;
     void *mat;      /**< pointer to the beginning of the matrix */
-    int nb_elem_r;  /**< number of row of tiles  handled by this process - derived parameter */
-    int nb_elem_c;  /**< number of column of tiles handled by this process - derived parameter */
+    parsec_index_t nb_elem_r;  /**< number of row of tiles  handled by this process - derived parameter */
+    parsec_index_t nb_elem_c;  /**< number of column of tiles handled by this process - derived parameter */
 } parsec_matrix_block_cyclic_t;
 
 /************************************************

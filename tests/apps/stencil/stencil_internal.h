@@ -111,4 +111,4 @@ void CORE_stencil_1D(DTYPE *restrict OUT, const DTYPE *restrict IN,
 int stencil_1D_init_ops(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args);
+                        parsec_index_t m, parsec_index_t n, void *args);

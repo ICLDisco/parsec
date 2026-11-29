@@ -36,6 +36,20 @@ static int32_t twoDBC_kcyclic_vpid_of_key(parsec_data_collection_t* dc, parsec_d
 static parsec_data_t* twoDBC_kcyclic_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 #endif
 
+#if defined(PARSEC_64BIT_INDICES)
+static uint32_t twoDBC_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static int32_t twoDBC_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_t* twoDBC_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static uint32_t twoDBC_kview_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static int32_t twoDBC_kview_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_t* twoDBC_kview_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+#if !PARSEC_KCYCLIC_WITH_VIEW
+static uint32_t twoDBC_kcyclic_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static int32_t twoDBC_kcyclic_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_t* twoDBC_kcyclic_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+#endif /* PARSEC_KCYCLIC_WITH_VIEW */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
 static int twoDBC_memory_register(parsec_data_collection_t* desc, parsec_device_module_t* device)
 {
     parsec_matrix_block_cyclic_t * twodbc = (parsec_matrix_block_cyclic_t *)desc;
@@ -157,7 +171,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
             temp += ((int64_t)(dc->grid.rows) * (dc->grid.krows));
             continue;
         }
-        dc->nb_elem_r += (int)((tdesc->lmt) - temp);
+        dc->nb_elem_r += (parsec_index_t)((tdesc->lmt) - temp);
         break;
     }
 
@@ -175,7 +189,7 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
             temp += (int64_t)(dc->grid.cols) * (dc->grid.kcols);
             continue;
         }
-        dc->nb_elem_c += (int)((tdesc->lnt) - temp);
+        dc->nb_elem_c += (parsec_index_t)((tdesc->lnt) - temp);
         break;
     }
 
@@ -203,6 +217,9 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
         o->rank_of_key  = twoDBC_rank_of_key;
         o->vpid_of_key  = twoDBC_vpid_of_key;
         o->data_of_key  = twoDBC_data_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+        parsec_data_collection_set_idx(o, NULL, twoDBC_rank_of_idx, twoDBC_data_of_idx, twoDBC_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     } else {
 #if !PARSEC_KCYCLIC_WITH_VIEW
         o->rank_of      = twoDBC_kcyclic_rank_of;
@@ -211,6 +228,9 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
         o->rank_of_key  = twoDBC_kcyclic_rank_of_key;
         o->vpid_of_key  = twoDBC_kcyclic_vpid_of_key;
         o->data_of_key  = twoDBC_kcyclic_data_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+        parsec_data_collection_set_idx(o, NULL, twoDBC_kcyclic_rank_of_idx, twoDBC_kcyclic_data_of_idx, twoDBC_kcyclic_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 #else
         parsec_matrix_block_cyclic_kview(dc, dc, kp, kq);
 #endif /* PARSEC_KCYCLIC_WITH_VIEW */
@@ -245,9 +265,9 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
 
 void parsec_matrix_block_cyclic_key2coords(parsec_data_collection_t *desc,
                                                    parsec_data_key_t key,
-                                                   int *m, int *n)
+                                                   parsec_index_t *m, parsec_index_t *n)
 {
-    int _m, _n;
+    parsec_index_t _m, _n;
     parsec_tiled_matrix_t * dc;
 
     dc = (parsec_tiled_matrix_t *)desc;
@@ -263,6 +283,7 @@ void parsec_matrix_block_cyclic_key2coords(parsec_data_collection_t *desc,
  * Set of functions with no k-cyclicity support
  *
  */
+#if !defined(PARSEC_64BIT_INDICES)
 static uint32_t twoDBC_rank_of(parsec_data_collection_t * desc, ...)
 {
     int cr, m, n;
@@ -292,14 +313,15 @@ static uint32_t twoDBC_rank_of(parsec_data_collection_t * desc, ...)
 
     return res;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static uint32_t twoDBC_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_rank_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_rank_of_idx,
+                          twoDBC_rank_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static int32_t twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
 {
     int m, n, p, q, pq;
@@ -348,14 +370,15 @@ static int32_t twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
     assert( vpid < parsec_vpmap_get_nb_vp() );
     return vpid;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static int32_t twoDBC_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_vpid_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_vpid_of_idx,
+                          twoDBC_vpid_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static inline parsec_matrix_tile_count_t
 twoDBC_coordinates_to_position(parsec_matrix_block_cyclic_t *dc, int m, int n){
     parsec_matrix_tile_count_t position;
@@ -421,12 +444,12 @@ static parsec_data_t* twoDBC_data_of(parsec_data_collection_t *desc, ...)
                                      (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
                                      position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static parsec_data_t* twoDBC_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_data_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_data_of_idx,
+                          twoDBC_data_of, desc, key);
 }
 
 /****
@@ -447,8 +470,13 @@ void parsec_matrix_block_cyclic_kview( parsec_matrix_block_cyclic_t* target,
     target->super.super.rank_of_key = twoDBC_kview_rank_of_key;
     target->super.super.data_of_key = twoDBC_kview_data_of_key;
     target->super.super.vpid_of_key = twoDBC_kview_vpid_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(&target->super.super, NULL, twoDBC_kview_rank_of_idx,
+                                   twoDBC_kview_data_of_idx, twoDBC_kview_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static inline unsigned int kview_compute_m(parsec_matrix_block_cyclic_t* desc, unsigned int m)
 {
     unsigned int p, ps, mt;
@@ -487,13 +515,15 @@ static uint32_t twoDBC_kview_rank_of(parsec_data_collection_t* dc, ...)
     return twoDBC_rank_of(dc, sm, sn);
 }
 
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
+
 static uint32_t twoDBC_kview_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kview_rank_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kview_rank_of_idx,
+                          twoDBC_kview_rank_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static int32_t twoDBC_kview_vpid_of(parsec_data_collection_t* dc, ...)
 {
     unsigned int m, n;
@@ -507,14 +537,15 @@ static int32_t twoDBC_kview_vpid_of(parsec_data_collection_t* dc, ...)
     n = kview_compute_n(desc, n);
     return twoDBC_vpid_of(dc, m, n);
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static int32_t twoDBC_kview_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kview_vpid_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kview_vpid_of_idx,
+                          twoDBC_kview_vpid_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static parsec_data_t* twoDBC_kview_data_of(parsec_data_collection_t* dc, ...)
 {
     unsigned int m, n;
@@ -528,12 +559,12 @@ static parsec_data_t* twoDBC_kview_data_of(parsec_data_collection_t* dc, ...)
     n = kview_compute_n(desc, n);
     return twoDBC_data_of(dc, m, n);
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static parsec_data_t* twoDBC_kview_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kview_data_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kview_data_of_idx,
+                          twoDBC_kview_data_of, desc, key);
 }
 
 #if !PARSEC_KCYCLIC_WITH_VIEW
@@ -542,6 +573,7 @@ static parsec_data_t* twoDBC_kview_data_of_key(parsec_data_collection_t *desc, p
  * Set of functions with k-cyclicity support
  *
  */
+#if !defined(PARSEC_64BIT_INDICES)
 static uint32_t twoDBC_kcyclic_rank_of(parsec_data_collection_t * desc, ...)
 {
     unsigned int stc, cr, m, n;
@@ -576,14 +608,15 @@ static uint32_t twoDBC_kcyclic_rank_of(parsec_data_collection_t * desc, ...)
     /*            m, n, res, rr, cr, dc->grid.rows, dc->grid.cols); */
     return res;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static uint32_t twoDBC_kcyclic_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kcyclic_rank_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kcyclic_rank_of_idx,
+                          twoDBC_kcyclic_rank_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static int32_t twoDBC_kcyclic_vpid_of(parsec_data_collection_t *desc, ...)
 {
     int m, n, p, q, pq;
@@ -633,14 +666,15 @@ static int32_t twoDBC_kcyclic_vpid_of(parsec_data_collection_t *desc, ...)
     assert( vpid < parsec_vpmap_get_nb_vp() );
     return vpid;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static int32_t twoDBC_kcyclic_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kcyclic_vpid_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kcyclic_vpid_of_idx,
+                          twoDBC_kcyclic_vpid_of, desc, key);
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...)
 {
     size_t pos = 0;
@@ -695,12 +729,283 @@ static parsec_data_t* twoDBC_kcyclic_data_of(parsec_data_collection_t *desc, ...
                                      (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
                                      position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static parsec_data_t* twoDBC_kcyclic_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return twoDBC_kcyclic_data_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, twoDBC_kcyclic_data_of_idx,
+                          twoDBC_kcyclic_data_of, desc, key);
 }
 
 #endif /* PARSEC_KCYCLIC_WITH_VIEW */
+
+#if defined(PARSEC_64BIT_INDICES)
+/*
+ * With PARSEC_64BIT_INDICES: the typed calls, on parsec_index_t tile
+ * indices, and the variadic calls on top of them.
+ */
+static uint32_t twoDBC_rank_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1];
+    int rr, cr;
+
+    assert(2 == nb); (void)nb;
+    /* Assert using local info */
+    assert( m < dc->super.mt );
+    assert( n < dc->super.nt );
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    /* P(rr, cr) has the tile, compute the mpi rank*/
+    rr = (PARSEC_INDEX_MOD(m, dc->grid.rows) + dc->grid.ip) % dc->grid.rows;
+    cr = (PARSEC_INDEX_MOD(n, dc->grid.cols) + dc->grid.jq) % dc->grid.cols;
+    return rr * dc->grid.cols + cr;
+}
+
+static int32_t twoDBC_vpid_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1], local_m, local_n;
+    int p, q, pq;
+    int32_t vpid;
+
+    assert(2 == nb); (void)nb;
+    /* If 1 VP, always return 0 */
+    pq = parsec_vpmap_get_nb_vp();
+    if ( pq == 1 )
+        return 0;
+
+    q = dc->grid.vp_q;
+    p = dc->grid.vp_p;
+    assert(p*q == pq);
+
+    /* Assert using local info */
+    assert( m < dc->super.mt );
+    assert( n < dc->super.nt );
+#if defined(DISTRIBUTED)
+    assert(desc->myrank == twoDBC_rank_of_idx(desc, 2, idx));
+#endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    /* Compute the local tile row and column */
+    local_m = PARSEC_INDEX_DIV(m, dc->grid.rows);
+    assert( PARSEC_INDEX_MOD(m, dc->grid.rows) == dc->grid.rrank );
+    local_n = PARSEC_INDEX_DIV(n, dc->grid.cols);
+    assert( PARSEC_INDEX_MOD(n, dc->grid.cols) == dc->grid.crank );
+
+    vpid = PARSEC_INDEX_MOD(local_n, q) * p + PARSEC_INDEX_MOD(local_m, p);
+    assert( vpid < parsec_vpmap_get_nb_vp() );
+    return vpid;
+}
+
+static parsec_data_t* twoDBC_data_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1], local_m, local_n;
+    parsec_matrix_tile_count_t position;
+    size_t pos = 0;
+
+    assert(2 == nb); (void)nb;
+    /* Assert using local info */
+    assert( m < dc->super.mt );
+    assert( n < dc->super.nt );
+#if defined(DISTRIBUTED)
+    assert(desc->myrank == twoDBC_rank_of_idx(desc, 2, idx));
+#endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    /* Compute the local tile row and column */
+    local_m = PARSEC_INDEX_DIV(m, dc->grid.rows);
+    assert( PARSEC_INDEX_MOD(m, dc->grid.rows) == dc->grid.rrank );
+    local_n = PARSEC_INDEX_DIV(n, dc->grid.cols);
+    assert( PARSEC_INDEX_MOD(n, dc->grid.cols) == dc->grid.crank );
+    assert(dc->nb_elem_r <= dc->super.lmt);
+    position = (parsec_matrix_tile_count_t)dc->nb_elem_r * local_n + local_m;
+
+    /* If mat allocated, set pos to the right position for each tile */
+    if( NULL != dc->mat ) {
+        if( dc->super.storage == PARSEC_MATRIX_TILE ) {
+            pos = position;
+            pos *= (size_t)dc->super.bsiz;
+        } else {
+            pos = (((size_t)local_n) * ((size_t)dc->super.nb)) * ((size_t)dc->super.llm)
+                +  ((size_t)local_m) * ((size_t)dc->super.mb);
+        }
+    }
+
+    return parsec_tiled_matrix_create_data( &dc->super,
+                                     (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
+                                     position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_rank_of, uint32_t, twoDBC_rank_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_vpid_of, int32_t, twoDBC_vpid_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_data_of, parsec_data_t*, twoDBC_data_of_idx, 2)
+
+/* The tile of the block-cyclic distribution that the pseudo k-cyclic view
+ * shows at (m, n) */
+static inline parsec_index_t kview_compute_m(parsec_matrix_block_cyclic_t* desc, parsec_index_t m)
+{
+    int p = desc->grid.rows, ps = desc->grid.krows;
+    do {
+        m = m - PARSEC_INDEX_MOD(m, p*ps) + PARSEC_INDEX_MOD(m, ps)*p + PARSEC_INDEX_MOD(PARSEC_INDEX_DIV(m, ps), p);
+    } while(m >= desc->super.mt);
+    return m;
+}
+
+static inline parsec_index_t kview_compute_n(parsec_matrix_block_cyclic_t* desc, parsec_index_t n)
+{
+    int q = desc->grid.cols, qs = desc->grid.kcols;
+    do {
+        n = n - PARSEC_INDEX_MOD(n, q*qs) + PARSEC_INDEX_MOD(n, qs)*q + PARSEC_INDEX_MOD(PARSEC_INDEX_DIV(n, qs), q);
+    } while(n >= desc->super.nt);
+    return n;
+}
+
+static uint32_t twoDBC_kview_rank_of_idx(parsec_data_collection_t *dc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t* desc = (parsec_matrix_block_cyclic_t*)dc;
+    parsec_index_t s[2] = { kview_compute_m(desc, idx[0]), kview_compute_n(desc, idx[1]) };
+    assert(2 == nb); (void)nb;
+    return twoDBC_rank_of_idx(dc, 2, s);
+}
+
+static int32_t twoDBC_kview_vpid_of_idx(parsec_data_collection_t *dc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t* desc = (parsec_matrix_block_cyclic_t*)dc;
+    parsec_index_t s[2] = { kview_compute_m(desc, idx[0]), kview_compute_n(desc, idx[1]) };
+    assert(2 == nb); (void)nb;
+    return twoDBC_vpid_of_idx(dc, 2, s);
+}
+
+static parsec_data_t* twoDBC_kview_data_of_idx(parsec_data_collection_t *dc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t* desc = (parsec_matrix_block_cyclic_t*)dc;
+    parsec_index_t s[2] = { kview_compute_m(desc, idx[0]), kview_compute_n(desc, idx[1]) };
+    assert(2 == nb); (void)nb;
+    return twoDBC_data_of_idx(dc, 2, s);
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kview_rank_of, uint32_t, twoDBC_kview_rank_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kview_vpid_of, int32_t, twoDBC_kview_vpid_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kview_data_of, parsec_data_t*, twoDBC_kview_data_of_idx, 2)
+
+#if !PARSEC_KCYCLIC_WITH_VIEW
+static uint32_t twoDBC_kcyclic_rank_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1], str, stc;
+    int rr, cr;
+
+    assert(2 == nb); (void)nb;
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    /* (m,n) is in k-cyclic tile (str, stc) */
+    str = PARSEC_INDEX_DIV(m, dc->grid.krows);
+    stc = PARSEC_INDEX_DIV(n, dc->grid.kcols);
+
+    /* P(rr, cr) has the tile, compute the mpi rank*/
+    rr = (PARSEC_INDEX_MOD(str, dc->grid.rows) + dc->grid.ip) % dc->grid.rows;
+    cr = (PARSEC_INDEX_MOD(stc, dc->grid.cols) + dc->grid.jq) % dc->grid.cols;
+    return rr * dc->grid.cols + cr;
+}
+
+/* The local tile row (column) of the global tile row (column) m of a
+ * k-cyclic distribution: k = krows, procs = rows, me = rrank */
+static inline parsec_index_t kcyclic_local(parsec_index_t m, int k, int procs, int me)
+{
+    int cycle = PARSEC_INDEX_MOD(m, k * procs);
+    assert( cycle / k == me ); (void)me;
+    return PARSEC_INDEX_DIV(m, k * procs) * k + cycle % k;
+}
+
+static int32_t twoDBC_kcyclic_vpid_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1], local_m, local_n;
+    int p, q, pq;
+    int32_t vpid;
+
+    assert(2 == nb); (void)nb;
+    /* If no vp, always return 0 */
+    pq = parsec_vpmap_get_nb_vp();
+    if ( pq == 1 )
+        return 0;
+
+    q = dc->grid.vp_q;
+    p = dc->grid.vp_p;
+    assert(p*q == pq);
+
+    /* Assert using local info */
+#if defined(DISTRIBUTED)
+    assert(desc->myrank == twoDBC_kcyclic_rank_of_idx(desc, 2, idx));
+#endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    local_m = kcyclic_local(m, dc->grid.krows, dc->grid.rows, dc->grid.rrank);
+    local_n = kcyclic_local(n, dc->grid.kcols, dc->grid.cols, dc->grid.crank);
+
+    vpid = PARSEC_INDEX_MOD(local_n, q) * p + PARSEC_INDEX_MOD(local_m, p);
+    assert( vpid < parsec_vpmap_get_nb_vp() );
+    return vpid;
+}
+
+static parsec_data_t* twoDBC_kcyclic_data_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_block_cyclic_t *dc = (parsec_matrix_block_cyclic_t *)desc;
+    parsec_index_t m = idx[0], n = idx[1], local_m, local_n;
+    parsec_matrix_tile_count_t position;
+    size_t pos = 0;
+
+    assert(2 == nb); (void)nb;
+    /* Assert using local info */
+#if defined(DISTRIBUTED)
+    assert(desc->myrank == twoDBC_kcyclic_rank_of_idx(desc, 2, idx));
+#endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    /* m and n keep the global tile: the key below names the tile by its
+     * global coordinates, as data_key does. */
+    local_m = kcyclic_local(m, dc->grid.krows, dc->grid.rows, dc->grid.rrank);
+    local_n = kcyclic_local(n, dc->grid.kcols, dc->grid.cols, dc->grid.crank);
+
+    position = (parsec_matrix_tile_count_t)dc->nb_elem_r * local_n + local_m;
+
+    /* If mat allocated, set pos to the right position for each tile */
+    if( NULL != dc->mat ) {
+        if( dc->super.storage == PARSEC_MATRIX_TILE ) {
+            pos = position;
+            pos *= (size_t)dc->super.bsiz;
+        } else {
+            pos = (((size_t)local_n) * ((size_t)dc->super.nb)) * ((size_t)dc->super.llm)
+                +  ((size_t)local_m) * ((size_t)dc->super.mb);
+        }
+    }
+
+    return parsec_tiled_matrix_create_data( &dc->super,
+                                     (char*)dc->mat + pos * parsec_datadist_getsizeoftype(dc->super.mtype),
+                                     position, PARSEC_TILED_MATRIX_TILE_KEY(&dc->super, m, n) );
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kcyclic_rank_of, uint32_t, twoDBC_kcyclic_rank_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kcyclic_vpid_of, int32_t, twoDBC_kcyclic_vpid_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDBC_kcyclic_data_of, parsec_data_t*, twoDBC_kcyclic_data_of_idx, 2)
+#endif /* PARSEC_KCYCLIC_WITH_VIEW */
+#endif  /* defined(PARSEC_64BIT_INDICES) */

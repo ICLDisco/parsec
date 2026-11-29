@@ -28,7 +28,11 @@ typedef struct parsec_map_operator_taskpool {
     parsec_taskpool_t               super;
     const parsec_tiled_matrix_t* src;
           parsec_tiled_matrix_t* dest;
+#if defined(PARSEC_64BIT_INDICES)
+    volatile int64_t                next_n;
+#else
     volatile int32_t                next_n;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     parsec_operator_t               op;
     void*                           op_data;
 } parsec_map_operator_taskpool_t;
@@ -38,12 +42,12 @@ static const parsec_task_class_t parsec_map_operator;
 
 static parsec_key_t map_operator_make_key(const parsec_taskpool_t *tp, const parsec_assignment_t *as);
 
-#define src(k,n)  (((parsec_data_collection_t*)__tp->src)->data_of((parsec_data_collection_t*)__tp->src, (k), (n)))
-#define dest(k,n)  (((parsec_data_collection_t*)__tp->dest)->data_of((parsec_data_collection_t*)__tp->dest, (k), (n)))
+#define src(k,n)  (PARSEC_DC_DATA_OF((parsec_data_collection_t*)__tp->src, (k), (n)))
+#define dest(k,n)  (PARSEC_DC_DATA_OF((parsec_data_collection_t*)__tp->dest, (k), (n)))
 
 /* The task space is the tiles of the submatrix: rows 0 .. mt-1 and
  * columns 0 .. nt-1, as iterate_successors walks them. */
-static inline int minexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
+static inline parsec_index_t minexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
 {
     (void)tp;
     (void)assignments;
@@ -51,11 +55,11 @@ static inline int minexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_a
 }
 static const parsec_expr_t minexpr_of_row = {
     .op = PARSEC_EXPR_OP_INLINE,
-    .u_expr.v_func = { .type = PARSEC_RETURN_TYPE_INT32,
-                       .func = { .inline_func_int32 = minexpr_of_row_fct }
+    .u_expr.v_func = { .type = PARSEC_INDEX_RETURN_TYPE,
+                       .func = { .PARSEC_INDEX_INLINE_FUNC = minexpr_of_row_fct }
     }
 };
-static inline int maxexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
+static inline parsec_index_t maxexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)tp;
 
@@ -64,8 +68,8 @@ static inline int maxexpr_of_row_fct(const parsec_taskpool_t *tp, const parsec_a
 }
 static const parsec_expr_t maxexpr_of_row = {
     .op = PARSEC_EXPR_OP_INLINE,
-    .u_expr.v_func = { .type = PARSEC_RETURN_TYPE_INT32,
-                       .func = { .inline_func_int32 = maxexpr_of_row_fct }
+    .u_expr.v_func = { .type = PARSEC_INDEX_RETURN_TYPE,
+                       .func = { .PARSEC_INDEX_INLINE_FUNC = maxexpr_of_row_fct }
     }
 };
 static const parsec_symbol_t symb_row = {
@@ -74,7 +78,7 @@ static const parsec_symbol_t symb_row = {
     .flags = PARSEC_SYMBOL_IS_STANDALONE
 };
 
-static inline int minexpr_of_column_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
+static inline parsec_index_t minexpr_of_column_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
 {
     (void)tp;
     (void)assignments;
@@ -83,12 +87,12 @@ static inline int minexpr_of_column_fct(const parsec_taskpool_t *tp, const parse
 
 static const parsec_expr_t minexpr_of_column = {
     .op = PARSEC_EXPR_OP_INLINE,
-    .u_expr.v_func = { .type = PARSEC_RETURN_TYPE_INT32,
-                       .func = { .inline_func_int32 = minexpr_of_column_fct }
+    .u_expr.v_func = { .type = PARSEC_INDEX_RETURN_TYPE,
+                       .func = { .PARSEC_INDEX_INLINE_FUNC = minexpr_of_column_fct }
     }
 };
 
-static inline int maxexpr_of_column_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
+static inline parsec_index_t maxexpr_of_column_fct(const parsec_taskpool_t *tp, const parsec_assignment_t *assignments)
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)tp;
 
@@ -97,8 +101,8 @@ static inline int maxexpr_of_column_fct(const parsec_taskpool_t *tp, const parse
 }
 static const parsec_expr_t maxexpr_of_column = {
     .op = PARSEC_EXPR_OP_INLINE,
-    .u_expr.v_func = { .type = PARSEC_RETURN_TYPE_INT32,
-                       .func = { .inline_func_int32 = maxexpr_of_column_fct }
+    .u_expr.v_func = { .type = PARSEC_INDEX_RETURN_TYPE,
+                       .func = { .PARSEC_INDEX_INLINE_FUNC = maxexpr_of_column_fct }
     }
 };
 static const parsec_symbol_t symb_column = {
@@ -111,10 +115,10 @@ static inline int affinity_of_map_operator(const parsec_task_t *this_task,
                                            parsec_data_ref_t *ref)
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int k = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t k = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
     ref->dc = (parsec_data_collection_t*)__tp->src;
-    ref->key = ref->dc->data_key(ref->dc, k, n);
+    ref->key = PARSEC_DC_DATA_KEY(ref->dc, k, n);
     return 1;
 }
 
@@ -124,12 +128,12 @@ static inline int initial_data_of_map_operator(const parsec_task_t *this_task,
     int __flow_nb = 0;
     parsec_data_collection_t *__d;
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int k = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t k = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
 
     __d = (parsec_data_collection_t*)__tp->src;
     refs[__flow_nb].dc = __d;
-    refs[__flow_nb].key = __d->data_key(__d, k, n);
+    refs[__flow_nb].key = PARSEC_DC_DATA_KEY(__d, k, n);
     __flow_nb++;
 
     return __flow_nb;
@@ -141,12 +145,12 @@ static inline int final_data_of_map_operator(const parsec_task_t *this_task,
     int __flow_nb = 0;
     parsec_data_collection_t *__d;
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int k = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t k = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
 
     __d = (parsec_data_collection_t*)__tp->dest;
     data_refs[__flow_nb].dc = __d;
-    data_refs[__flow_nb].key = __d->data_key(__d, k, n);
+    data_refs[__flow_nb].key = PARSEC_DC_DATA_KEY(__d, k, n);
     __flow_nb++;
 
     return __flow_nb;
@@ -206,8 +210,8 @@ static void iterate_successors(parsec_execution_stream_t *es,
                                void *ontask_arg)
 {
     parsec_map_operator_taskpool_t *__tp = (parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int m = this_task->locals[0].value+1;
-    int n = this_task->locals[1].value;
+    parsec_index_t m = this_task->locals[0].value+1;
+    parsec_index_t n = this_task->locals[1].value;
     parsec_task_t nt;
 
     nt.priority = 0;
@@ -215,14 +219,14 @@ static void iterate_successors(parsec_execution_stream_t *es,
     nt.data[0].source_repo_entry = NULL;  /* src  */
     nt.data[1].source_repo_entry = NULL;  /* dst */
     /* If this is the last n, try to move to the next k */
-    for( ; n < (int)__tp->src->nt; m = 0) {
-        for( ; m < (int)__tp->src->mt; m++ ) {
+    for( ; n < (parsec_index_t)__tp->src->nt; m = 0) {
+        for( ; m < (parsec_index_t)__tp->src->mt; m++ ) {
             if( __tp->src->super.myrank !=
-                ((parsec_data_collection_t*)__tp->src)->rank_of((parsec_data_collection_t*)__tp->src,
-                                                                m, n) )
+                PARSEC_DC_RANK_OF((parsec_data_collection_t*)__tp->src,
+                                  m, n) )
                 continue;
-            int vpid =  ((parsec_data_collection_t*)__tp->src)->vpid_of((parsec_data_collection_t*)__tp->src,
-                                                                        m, n);
+            int vpid =  PARSEC_DC_VPID_OF((parsec_data_collection_t*)__tp->src,
+                                          m, n);
             /* Here we go, one ready local task */
             nt.locals[0].value = m;
             nt.locals[1].value = n;
@@ -240,7 +244,11 @@ static void iterate_successors(parsec_execution_stream_t *es,
             return;
         }
         /* Go to the next column ... atomically */
+#if defined(PARSEC_64BIT_INDICES)
+        n = parsec_atomic_fetch_inc_int64( &__tp->next_n ) + 1;
+#else
         n = parsec_atomic_fetch_inc_int32( &__tp->next_n ) + 1;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     }
     (void)action_mask;
 }
@@ -289,8 +297,8 @@ static int data_lookup(parsec_execution_stream_t *es,
                        parsec_task_t *this_task)
 {
     const parsec_map_operator_taskpool_t *__tp = (parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int m = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t m = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
 
     (void)es;
 
@@ -313,8 +321,8 @@ static int hook_of(parsec_execution_stream_t *es,
                    parsec_task_t *this_task)
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)this_task->taskpool;
-    int m = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t m = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
     int rc = PARSEC_HOOK_RETURN_DONE;
     const void* src_data = NULL;
     void* dest_data = NULL;
@@ -337,8 +345,8 @@ static int complete_hook(parsec_execution_stream_t *es,
                          parsec_task_t *this_task)
 {
     const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t *)this_task->taskpool;
-    int k = this_task->locals[0].value;
-    int n = this_task->locals[1].value;
+    parsec_index_t k = this_task->locals[0].value;
+    parsec_index_t n = this_task->locals[1].value;
     (void)k; (void)n; (void)__tp;
 
 #if defined(PARSEC_PROF_GRAPHER)
@@ -364,6 +372,21 @@ static __parsec_chore_t __parsec_map_operator_chores[] = {
       .hook     = NULL },
 };
 
+#if defined(PARSEC_64BIT_INDICES)
+/* The key of task (m, n): its position n * mt + m among the tiles of src */
+static parsec_key_t map_operator_make_key(const parsec_taskpool_t *tp, const parsec_assignment_t *as)
+{
+    const parsec_map_operator_taskpool_t *__tp = (const parsec_map_operator_taskpool_t*)tp;
+    return (parsec_key_t)((uint64_t)as[1].value * (uint64_t)__tp->src->mt + (uint64_t)as[0].value);
+}
+
+static char *map_operator_key_print(char *buffer, size_t buffer_size, parsec_key_t _key, void *user_data)
+{
+    (void)user_data;
+    snprintf(buffer, buffer_size, "map_operator(key %" PRIu64 ")", (uint64_t)(uintptr_t)_key);
+    return buffer;
+}
+#else
 static parsec_key_t map_operator_make_key(const parsec_taskpool_t *tp, const parsec_assignment_t *as)
 {
     (void)tp;
@@ -377,6 +400,7 @@ static char *map_operator_key_print(char *buffer, size_t buffer_size, parsec_key
     snprintf(buffer, buffer_size, "map_operator(%d, %d)", (int)(key >> 32), (int)(key & 0xFFFFFFFF));
     return buffer;
 }
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 static parsec_key_fn_t __parsec_map_operator_key_functions = {
     .key_equal = parsec_hash_table_generic_64bits_key_equal,
@@ -428,7 +452,8 @@ static void parsec_map_operator_startup_fn(parsec_context_t *context,
     parsec_map_operator_taskpool_t *__tp = (parsec_map_operator_taskpool_t*)tp;
     parsec_task_t fake_context;
     parsec_task_t *ready_list;
-    int m = 0, n = 0, count = 0, vpid = 0;
+    parsec_index_t m = 0, n = 0;
+    int count = 0, vpid = 0;
     parsec_execution_stream_t* es;
 
     *startup_list = NULL;
@@ -461,15 +486,15 @@ static void parsec_map_operator_startup_fn(parsec_context_t *context,
     for( vpid = 0; vpid < context->nb_vp; vpid++ ) {
         /* If this is the last m, try to move to the next n */
         count = 0;
-        for( ; n < (int)__tp->src->nt; ) {
-            for( m = 0; m < (int)__tp->src->mt; m++ ) {
+        for( ; n < (parsec_index_t)__tp->src->nt; ) {
+            for( m = 0; m < (parsec_index_t)__tp->src->mt; m++ ) {
                 if (__tp->src->super.myrank !=
-                    ((parsec_data_collection_t*)__tp->src)->rank_of((parsec_data_collection_t*)__tp->src,
-                                                                    m, n) )
+                    PARSEC_DC_RANK_OF((parsec_data_collection_t*)__tp->src,
+                                      m, n) )
                     continue;
 
-                if( vpid != ((parsec_data_collection_t*)__tp->src)->vpid_of((parsec_data_collection_t*)__tp->src,
-                                                                            m, n) )
+                if( vpid != PARSEC_DC_VPID_OF((parsec_data_collection_t*)__tp->src,
+                                              m, n) )
                     continue;
                 /* Here we go, one ready local task */
                 ready_list = NULL;
@@ -487,7 +512,11 @@ static void parsec_map_operator_startup_fn(parsec_context_t *context,
                 break;
             }
             /* Go to the next row ... atomically */
+#if defined(PARSEC_64BIT_INDICES)
+            n = parsec_atomic_fetch_inc_int64( &__tp->next_n ) + 1;
+#else
             n = parsec_atomic_fetch_inc_int32( &__tp->next_n ) + 1;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
         }
     done:  continue;
     }

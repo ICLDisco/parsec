@@ -21,33 +21,33 @@
 int reshape_set_matrix_value(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args);
+                        parsec_index_t m, parsec_index_t n, void *args);
 
 int reshape_set_matrix_value_count(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args);
+                        parsec_index_t m, parsec_index_t n, void *args);
 
 int reshape_set_matrix_value_count_lower2upper_matrix(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args);
+                        parsec_index_t m, parsec_index_t n, void *args);
 
 int reshape_set_matrix_value_lower_tile(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args);
+                        parsec_index_t m, parsec_index_t n, void *args);
 
 
 int reshape_set_matrix_value_position(parsec_execution_stream_t *es,
                                       const parsec_tiled_matrix_t *descA,
                                       void *_A, parsec_matrix_uplo_t uplo,
-                                      int m, int n, void *args);
+                                      parsec_index_t m, parsec_index_t n, void *args);
 
 int reshape_set_matrix_value_position_swap(parsec_execution_stream_t *es,
                                       const parsec_tiled_matrix_t *descA,
                                       void *_A, parsec_matrix_uplo_t uplo,
-                                      int m, int n, void *args);
+                                      parsec_index_t m, parsec_index_t n, void *args);
 
 int check_matrix_equal(parsec_context_t *parsec,
                        parsec_matrix_block_cyclic_t dcA,
@@ -56,7 +56,7 @@ int check_matrix_equal(parsec_context_t *parsec,
 int reshape_print(parsec_execution_stream_t *es,
                   const parsec_tiled_matrix_t *descA,
                   void *_A, parsec_matrix_uplo_t uplo,
-                  int m, int n, void *args);
+                  parsec_index_t m, parsec_index_t n, void *args);
 
 #define BARRIER do {                                                                    \
     int _barrier_rc = parsec_tests_barrier(parsec);                                     \

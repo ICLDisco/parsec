@@ -335,7 +335,7 @@ static char* dump_globals(void** elem, void *arg)
 /**
  * dump_data:
  *   Dump a global symbol like
- *     #define data_of_ABC(A0, A1) (__parsec_tp->super.ABC->data_of(__parsec_tp->super.ABC, A0, A1))
+ *     #define data_of_ABC(A0, A1) (PARSEC_DC_DATA_OF(__parsec_tp->super.ABC, A0, A1))
  */
 static char* dump_data(void** elem, void *arg)
 {
@@ -348,8 +348,8 @@ static char* dump_data(void** elem, void *arg)
     for( i = 1; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", %s_d%d", data->dname, i );
     }
-    string_arena_add_string(sa, ")  (((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->data_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
-                            data->dname, data->dname);
+    string_arena_add_string(sa, ")  (PARSEC_DC_DATA_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
+                            data->dname);
     for( i = 0; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", (%s_d%d)", data->dname, i );
     }
@@ -386,7 +386,7 @@ static int expr_requires_assignment(const jdf_expr_t *expr, int inc_locals)
 /**
  * dump_rank:
  *   Dump a global symbol like
- *     #define rank_of_ABC(A0, A1) (__parsec_tp->super.ABC->rank_of(__parsec_tp->super.ABC, A0, A1))
+ *     #define rank_of_ABC(A0, A1) (PARSEC_DC_RANK_OF(__parsec_tp->super.ABC, A0, A1))
  */
 static char* dump_rank(void** elem, void *arg)
 {
@@ -399,8 +399,8 @@ static char* dump_rank(void** elem, void *arg)
     for( i = 1; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", %s_d%d", data->dname, i );
     }
-    string_arena_add_string(sa, ")  (((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->rank_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
-                            data->dname, data->dname);
+    string_arena_add_string(sa, ")  (PARSEC_DC_RANK_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
+                            data->dname);
     for( i = 0; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", (%s_d%d)", data->dname, i );
     }
@@ -2097,7 +2097,7 @@ static void jdf_generate_affinity( const jdf_t *jdf, const jdf_function_entry_t 
             "%s\n"
             "  ref->dc = (parsec_data_collection_t *)"TASKPOOL_GLOBAL_PREFIX"_g_%s;\n"
             "  /* Compute data key */\n"
-            "  ref->key = ref->dc->data_key(ref->dc, %s);\n"
+            "  ref->key = PARSEC_DC_DATA_KEY(ref->dc, %s);\n"
             "  return 1;\n"
             "}\n",
             UTIL_DUMP_LIST(sa1, f->locals, next,
@@ -2136,7 +2136,7 @@ static void jdf_generate_initfinal_data_for_call(const jdf_call_t *call,
                                 "%s    refs[__flow_nb].dc = __d;\n",
                                 indent(il), call->func_or_mem,
                                 indent(il));
-        string_arena_add_string(sa, "%s    refs[__flow_nb].key = __d->data_key(__d, %s);\n"
+        string_arena_add_string(sa, "%s    refs[__flow_nb].key = PARSEC_DC_DATA_KEY(__d, %s);\n"
                                 "%s    __flow_nb++;\n",
                                 indent(il), UTIL_DUMP_LIST(sa1, call->parameters, next,
                                                            dump_expr, (void*)&info,
@@ -3184,7 +3184,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
     jdf_generate_direct_input_conditions(jdf, f, f->dataflow);
 
     coutput("%s  if( NULL != ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of ) {\n"
-            "%s    vpid = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
+            "%s    vpid = PARSEC_DC_VPID_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
             "%s    if( vpid >= context->nb_vp ) {\n"
             "%s       char tmp[128];\n"
             "%s       parsec_output(parsec_debug_output, \"VPID %%d for task %%s is too large (> %%d the number of VP in the context)\",\n"
@@ -3197,7 +3197,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             "%s  }\n"
             "%s  new_task = (%s*)parsec_thread_mempool_allocate( context->virtual_processes[vpid]->execution_streams[0]->context_mempool );\n",
             indent(nesting), f->predicate->func_or_mem,
-            indent(nesting), f->predicate->func_or_mem, f->predicate->func_or_mem,
+            indent(nesting), f->predicate->func_or_mem,
             UTIL_DUMP_LIST(sa2, f->predicate->parameters, next,
                            dump_expr, (void*)&info1,
                            "", "", ", ", ""),
@@ -6629,12 +6629,12 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
                 "#if defined(PARSEC_PROF_TRACE)\n"
                 "  this_task->prof_info.desc = (parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s;\n"
                 "  this_task->prof_info.priority = this_task->priority;\n"
-                "  this_task->prof_info.data_id   = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->data_key((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
+                "  this_task->prof_info.data_id   = PARSEC_DC_DATA_KEY((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
                 "  this_task->prof_info.task_class_id = this_task->task_class->task_class_id;\n"
                 "  this_task->prof_info.task_return_code = -1;\n"
                 "#endif  /* defined(PARSEC_PROF_TRACE) */\n",
                 f->predicate->func_or_mem,
-                f->predicate->func_or_mem, f->predicate->func_or_mem,
+                f->predicate->func_or_mem,
                 UTIL_DUMP_LIST(sa3, f->predicate->parameters, next,
                                dump_expr, (void*)&linfo,
                                "", "", ", ", "") );
@@ -7622,9 +7622,9 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
     string_arena_add_string(sa_open,
                             "%s%s  if( (NULL != es) && (rank_dst == es->virtual_process->parsec_context->my_rank) )\n"
                             "#endif /* DISTRIBUTED */\n"
-                            "%s%s    vpid_dst = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n",
+                            "%s%s    vpid_dst = PARSEC_DC_VPID_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n",
                             prefix, indent(nbopen),
-                            prefix, indent(nbopen), targetf->predicate->func_or_mem, targetf->predicate->func_or_mem,
+                            prefix, indent(nbopen), targetf->predicate->func_or_mem,
                             UTIL_DUMP_LIST(sa2, targetf->predicate->parameters, next,
                                            dump_expr, (void*)&dest_info,
                                            "", "", ", ", ""));

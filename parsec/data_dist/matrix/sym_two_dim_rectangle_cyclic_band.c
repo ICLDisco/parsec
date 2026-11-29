@@ -7,6 +7,7 @@
 #include "parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic_band.h"
 #include "parsec/data_dist/matrix/matrix_internal.h"
 
+#if !defined(PARSEC_64BIT_INDICES)
 /* New rank_of for sym two dim block cyclic band */
 static uint32_t sym_twoDBC_band_rank_of(parsec_data_collection_t * desc, ...)
 {
@@ -80,29 +81,97 @@ static parsec_data_t* sym_twoDBC_band_data_of(parsec_data_collection_t *desc, ..
 
     return dc->off_band.super.super.data_of(&dc->off_band.super.super, m, n);
 }
+#else
+/*
+ * With PARSEC_64BIT_INDICES: the typed calls, on parsec_index_t tile
+ * indices, and the variadic calls on top of them. They forward to the band
+ * and off-band collections through the dispatchers, which use the typed
+ * calls of those collections.
+ */
+
+/* Whether tile (idx[0], idx[1]) is within band_size; if so, s is the index
+ * of the tile in the band collection */
+static inline int sym_twoDBC_band_in_band(const parsec_matrix_sym_block_cyclic_band_t *dc,
+                                      const parsec_index_t *idx, parsec_index_t *s)
+{
+    parsec_index_t m = idx[0], n = idx[1];
+    parsec_index_t d = (m > n) ? (m - n) : (n - m);
+
+    if( d >= (parsec_index_t)dc->band_size )
+        return 0;
+    /* New index */
+    s[0] = d;
+    s[1] = n;
+    return 1;
+}
+
+/* New rank_of for sym two dim block cyclic band */
+static uint32_t sym_twoDBC_band_rank_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_sym_block_cyclic_band_t *dc = (parsec_matrix_sym_block_cyclic_band_t *)desc;
+    parsec_index_t s[2];
+
+    assert(2 == nb); (void)nb;
+    if( sym_twoDBC_band_in_band(dc, idx, s) ) {
+        return parsec_dc_rank_of_idx(&dc->band.super.super, 2, s);
+    }
+    return parsec_dc_rank_of_idx(&dc->off_band.super.super, 2, idx);
+}
+
+/* New vpid_of for sym two dim block cyclic band */
+static int32_t sym_twoDBC_band_vpid_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_sym_block_cyclic_band_t *dc = (parsec_matrix_sym_block_cyclic_band_t *)desc;
+    parsec_index_t s[2];
+
+    assert(2 == nb); (void)nb;
+    if( sym_twoDBC_band_in_band(dc, idx, s) ) {
+        return parsec_dc_vpid_of_idx(&dc->band.super.super, 2, s);
+    }
+    return parsec_dc_vpid_of_idx(&dc->off_band.super.super, 2, idx);
+}
+
+/* New data_of for sym two dim block cyclic band */
+static parsec_data_t* sym_twoDBC_band_data_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_sym_block_cyclic_band_t *dc = (parsec_matrix_sym_block_cyclic_band_t *)desc;
+    parsec_index_t s[2];
+
+    assert(2 == nb); (void)nb;
+#if defined(DISTRIBUTED)
+    assert(desc->myrank == sym_twoDBC_band_rank_of_idx(desc, 2, idx));
+#endif
+
+    if( sym_twoDBC_band_in_band(dc, idx, s) ) {
+        return parsec_dc_data_of_idx(&dc->band.super.super, 2, s);
+    }
+    return parsec_dc_data_of_idx(&dc->off_band.super.super, 2, idx);
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(sym_twoDBC_band_rank_of, uint32_t, sym_twoDBC_band_rank_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(sym_twoDBC_band_vpid_of, int32_t, sym_twoDBC_band_vpid_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(sym_twoDBC_band_data_of, parsec_data_t*, sym_twoDBC_band_data_of_idx, 2)
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 /* New rank_of_key for sym two dim block cyclic band */
 static uint32_t sym_twoDBC_band_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return sym_twoDBC_band_rank_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, sym_twoDBC_band_rank_of_idx,
+                          sym_twoDBC_band_rank_of, desc, key);
 }
 
 /* New vpid_of_key for two dim block cyclic band */
 static int32_t sym_twoDBC_band_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return sym_twoDBC_band_vpid_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, sym_twoDBC_band_vpid_of_idx,
+                          sym_twoDBC_band_vpid_of, desc, key);
 }
 
 /* New data_of_key for sym two dim block cyclic band */
 static parsec_data_t* sym_twoDBC_band_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
-    int m, n;
-    parsec_matrix_block_cyclic_key2coords(desc, key, &m, &n);
-    return sym_twoDBC_band_data_of(desc, m, n);
+    PARSEC_DC_CALL_OF_KEY(parsec_matrix_block_cyclic_key2coords, sym_twoDBC_band_data_of_idx,
+                          sym_twoDBC_band_data_of, desc, key);
 }
 
 /*
@@ -125,4 +194,7 @@ void parsec_matrix_sym_block_cyclic_band_init( parsec_matrix_sym_block_cyclic_ba
     dc->rank_of_key  = sym_twoDBC_band_rank_of_key;
     dc->vpid_of_key  = sym_twoDBC_band_vpid_of_key;
     dc->data_of_key  = sym_twoDBC_band_data_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(dc, NULL, sym_twoDBC_band_rank_of_idx, sym_twoDBC_band_data_of_idx, sym_twoDBC_band_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 }

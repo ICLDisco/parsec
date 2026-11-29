@@ -55,8 +55,8 @@ n_Y = %{ return batch*num_col+n_Y_START; %} .. %{ return parsec_imin((batch+1)*n
 m_T = m_Y - m_Y_START + m_T_START
 n_T = n_Y - n_Y_START + n_T_START
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descY(m_Y, n_Y)
 
@@ -99,8 +99,8 @@ n_T = %{ return batch*num_col+n_T_START; %} .. %{ return parsec_imin((batch+1)*n
 m_Y = m_T - m_T_START + m_Y_START
 n_Y = n_T - n_T_START + n_Y_START
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descT(m_T, n_T)
 

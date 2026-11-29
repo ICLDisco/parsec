@@ -60,4 +60,35 @@ typedef int32_t parsec_task_count_t;
 #define PARSEC_TASK_COUNT_HINT(N)      (N)
 #endif  /* defined(PARSEC_64BIT_INDICES) */
 
+/**
+ * PARSEC_INDEX_DIV(M, B) and PARSEC_INDEX_MOD(M, B): M / B and M % B for a
+ * tile index M and a positive int B (a grid size, a cyclicity), as the data
+ * collections compute them on every call. With PARSEC_64BIT_INDICES, M is
+ * 64-bit, and a 64-bit division costs several times a 32-bit one on many x86
+ * cores, so they divide in 32 bits when M is in [0, UINT32_MAX], as it nearly
+ * always is. PARSEC_INDEX_MOD gives an int. Without the option they are M / B
+ * and M % B.
+ */
+#if defined(PARSEC_64BIT_INDICES)
+static inline parsec_index_t parsec_index_div(parsec_index_t m, int b)
+{
+    if( PARSEC_LIKELY((uint64_t)m <= UINT32_MAX) ) {
+        return (parsec_index_t)((uint32_t)m / (uint32_t)b);
+    }
+    return m / b;
+}
+static inline int parsec_index_mod(parsec_index_t m, int b)
+{
+    if( PARSEC_LIKELY((uint64_t)m <= UINT32_MAX) ) {
+        return (int)((uint32_t)m % (uint32_t)b);
+    }
+    return (int)(m % b);
+}
+#define PARSEC_INDEX_DIV(M, B) parsec_index_div((M), (B))
+#define PARSEC_INDEX_MOD(M, B) parsec_index_mod((M), (B))
+#else
+#define PARSEC_INDEX_DIV(M, B) ((M) / (B))
+#define PARSEC_INDEX_MOD(M, B) ((M) % (B))
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
 #endif  /* PARSEC_INDEX_H_HAS_BEEN_INCLUDED */

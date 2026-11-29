@@ -16,7 +16,9 @@
  * Keys of 2^31 and more need PARSEC_64BIT_INDICES: those cases run in
  * such builds, and with -L in the others, where they show the 32-bit keys.
  * Such builds also check matrices of 2^31 elements or more in one dimension,
- * and -g asks for a matrix of more than 2^31 tile rows, which must abort.
+ * and of more than INT_MAX tiles in one dimension through the typed calls
+ * (PARSEC_DC_*), including a wrapper that replaces a variadic call: the
+ * call falls back to it, and with -x an index past INT_MAX must abort.
  *
  * Every build also checks the places where a size used to be computed in 32
  * bits: the keys of a vector, a matrix of INT_MAX tile rows, the tabular and
@@ -38,6 +40,7 @@
 #include "parsec/utils/debug.h"
 #include "tests/tests_runtime.h"
 #include <inttypes.h>
+#include <stdarg.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -501,6 +504,185 @@ static void check_large_extents(void)
     }
     parsec_tiled_matrix_destroy(&v.super);
 }
+
+/* More than INT_MAX tiles in one dimension, through the typed calls */
+static void report_idx(const char *name, parsec_index_t m, parsec_index_t n, const char *what,
+                       uint64_t got, uint64_t want)
+{
+    nb_errors++;
+    fprintf(stderr, "%s: tile (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI "): %s is %" PRIu64 ", expected %" PRIu64 "\n",
+            name, m, n, what, got, want);
+}
+
+/* Tile (m, n) of the submatrix, which rank want_rank holds */
+static void check_tile_idx(const char *name, parsec_tiled_matrix_t *dc,
+                           parsec_index_t m, parsec_index_t n, uint32_t want_rank)
+{
+    parsec_data_collection_t *d = &dc->super;
+    uint64_t gm = (uint64_t)m + (uint64_t)(dc->i / dc->mb);
+    uint64_t gn = (uint64_t)n + (uint64_t)(dc->j / dc->nb);
+    uint64_t want = gn * (uint64_t)dc->lmt + gm;
+    parsec_data_key_t key = PARSEC_DC_DATA_KEY(d, m, n);
+    uint32_t rank;
+    parsec_data_t *data;
+    char str[64], want_str[64];
+
+    nb_checks++;
+    if( key != want ) {
+        report_idx(name, m, n, "data_key", key, want);
+        return;
+    }
+    rank = PARSEC_DC_RANK_OF(d, m, n);
+    if( rank != want_rank ) {
+        report_idx(name, m, n, "rank_of", rank, want_rank);
+        return;
+    }
+    if( d->rank_of_key(d, key) != rank ) {
+        report_idx(name, m, n, "rank_of_key", d->rank_of_key(d, key), rank);
+    }
+    snprintf(want_str, sizeof(want_str), "(%" PRIu64 ", %" PRIu64 ")", gm, gn);
+    d->key_to_string(d, key, str, sizeof(str));
+    if( 0 != strcmp(str, want_str) ) {
+        nb_errors++;
+        fprintf(stderr, "%s: tile (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI "): key_to_string gives %s, expected %s\n",
+                name, m, n, str, want_str);
+    }
+    if( rank != d->myrank ) return;
+    data = PARSEC_DC_DATA_OF(d, m, n);
+    if( data->key != key ) {
+        report_idx(name, m, n, "the key data_of stored", data->key, key);
+    }
+    if( d->data_of_key(d, key) != data ) {
+        nb_errors++;
+        fprintf(stderr, "%s: tile (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI "): data_of_key(%" PRIu64 ") is another tile\n",
+                name, m, n, key);
+    }
+    if( d->vpid_of_key(d, key) != PARSEC_DC_VPID_OF(d, m, n) ) {
+        report_idx(name, m, n, "vpid_of_key", d->vpid_of_key(d, key), PARSEC_DC_VPID_OF(d, m, n));
+    }
+}
+
+#define BIG (INT64_C(1) << 33)  /* 2^33 one-element tiles in one dimension */
+#define GRID (1 << 16)          /* processes in that dimension */
+
+/* Tile rows (columns) to check, past INT_MAX and around it */
+static const parsec_index_t big_rows[] = { 0, 1, INT_MAX, (parsec_index_t)INT_MAX + 1,
+                                           INT64_C(1) << 32, (INT64_C(1) << 32) + 1, BIG - 1 };
+#define NB_BIG_ROWS (int)(sizeof(big_rows) / sizeof(big_rows[0]))
+
+/* A variadic rank_of that a wrapper puts in place of the collection's own */
+static uint32_t (*wrapped_rank_of)(parsec_data_collection_t *d, ...) = NULL;
+static int wrapper_calls = 0;
+static uint32_t wrapper_rank_of(parsec_data_collection_t *d, ...)
+{
+    va_list ap;
+    int m, n;
+    va_start(ap, d);
+    m = va_arg(ap, int);
+    n = va_arg(ap, int);
+    va_end(ap);
+    wrapper_calls++;
+    return wrapped_rank_of(d, m, n);
+}
+
+static void check_huge_tile_counts(int past_int_max)
+{
+    parsec_matrix_block_cyclic_t dc, copy;
+    parsec_vector_two_dim_cyclic_t v;
+    int r;
+
+    /* 2^33 tile rows over a grid of 2^16 process rows */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, BIG, 2, 0, 0, BIG, 2, GRID, 1, 1, 1, 0, 0);
+    check_extent("block-cyclic, 2^33 tile rows", "lmt", dc.super.lmt, BIG);
+    check_extent("block-cyclic, 2^33 tile rows", "mt", dc.super.mt, BIG);
+    check_extent("block-cyclic, 2^33 tile rows", "nb_local_tiles", dc.super.nb_local_tiles, 2 * (BIG / GRID));
+    for( r = 0; r < NB_BIG_ROWS; r++ ) {
+        check_tile_idx("block-cyclic, 2^33 tile rows", &dc.super, big_rows[r], 1, (uint32_t)(big_rows[r] % GRID));
+    }
+
+    /* A wrapper replaces rank_of: the call falls back to it with int indices */
+    copy = dc;
+    wrapped_rank_of = dc.super.super.rank_of;
+    copy.super.super.rank_of = wrapper_rank_of;
+    nb_checks++;
+    if( (PARSEC_DC_RANK_OF(&copy.super.super, 5, 1) != 5) || (1 != wrapper_calls) ) {
+        nb_errors++;
+        fprintf(stderr, "block-cyclic with a rank_of wrapper: the wrapper was called %d times, expected 1\n",
+                wrapper_calls);
+    }
+    if( past_int_max ) {
+        /* must abort: the wrapper takes int indices */
+        printf("tile_keys: rank %u\n", PARSEC_DC_RANK_OF(&copy.super.super, INT64_C(1) << 32, 0));
+        fprintf(stderr, "tile_keys: a wrapper got tile row 2^32\n");
+        exit(EXIT_FAILURE);
+    }
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* Its submatrix from tile row 2^32 */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, BIG, 2, INT64_C(1) << 32, 0, BIG - (INT64_C(1) << 32), 2,
+                                    GRID, 1, 1, 1, 0, 0);
+    check_extent("block-cyclic, rows from 2^32", "mt", dc.super.mt, BIG - (INT64_C(1) << 32));
+    for( r = 0; r < NB_BIG_ROWS; r++ ) {
+        parsec_index_t m = big_rows[r] / 2;
+        check_tile_idx("block-cyclic, rows from 2^32", &dc.super, m, 0,
+                       (uint32_t)((m + (INT64_C(1) << 32)) % GRID));
+    }
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* 2^33 tile columns over a grid of 2^16 process columns */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, 2, BIG, 0, 0, 2, BIG, 1, GRID, 1, 1, 0, 0);
+    check_extent("block-cyclic, 2^33 tile columns", "nt", dc.super.nt, BIG);
+    for( r = 0; r < NB_BIG_ROWS; r++ ) {
+        check_tile_idx("block-cyclic, 2^33 tile columns", &dc.super, 1, big_rows[r], (uint32_t)(big_rows[r] % GRID));
+    }
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* k-cyclic: two tile rows at a time over 2^15 process rows */
+    parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, BIG, 1, 0, 0, BIG, 1, GRID / 2, 1, 2, 1, 0, 0);
+    for( r = 0; r < NB_BIG_ROWS; r++ ) {
+        check_tile_idx("k-cyclic, 2^33 tile rows", &dc.super, big_rows[r], 0,
+                       (uint32_t)((big_rows[r] / 2) % (GRID / 2)));
+    }
+    parsec_tiled_matrix_destroy(&dc.super);
+
+    /* A vector of 2^33 one-element segments over 2^16 processes, dealt like
+     * the diagonal of a 2^16 x 1 grid: segment k on process k % 2^16 */
+    parsec_vector_two_dim_cyclic_init(&v, TYPE, PARSEC_VECTOR_DISTRIB_DIAG, 0,
+                                      1, BIG, 0, BIG, GRID, 1);
+    check_extent("vector, 2^33 segments", "mt", v.super.mt, BIG);
+    for( r = 0; r < NB_BIG_ROWS; r++ ) {
+        parsec_data_collection_t *d = &v.super.super;
+        parsec_index_t k = big_rows[r];
+        uint32_t rank = PARSEC_DC_RANK_OF(d, k);
+        parsec_data_key_t key = PARSEC_DC_DATA_KEY(d, k);
+        nb_checks++;
+        if( key != (uint64_t)k ) {
+            report_idx("vector, 2^33 segments", k, 0, "data_key", key, (uint64_t)k);
+            continue;
+        }
+        if( rank != (uint32_t)(k % GRID) ) {
+            report_idx("vector, 2^33 segments", k, 0, "rank_of", rank, (uint64_t)(k % GRID));
+            continue;
+        }
+        if( d->rank_of_key(d, key) != rank ) {
+            report_idx("vector, 2^33 segments", k, 0, "rank_of_key", d->rank_of_key(d, key), rank);
+            continue;
+        }
+        if( rank == d->myrank ) {
+            parsec_data_t *data = PARSEC_DC_DATA_OF(d, k);
+            if( (data->key != key) || (d->data_of_key(d, key) != data) ) {
+                report_idx("vector, 2^33 segments", k, 0, "the key data_of stored", data->key, key);
+            }
+        }
+    }
+    parsec_tiled_matrix_destroy(&v.super);
+}
+#undef BIG
+#undef GRID
 #endif  /* defined(PARSEC_64BIT_INDICES) */
 
 int main(int argc, char *argv[])
@@ -514,7 +696,7 @@ int main(int argc, char *argv[])
 #else
     int large_keys = 0;
 #endif  /* defined(PARSEC_64BIT_INDICES) */
-    int too_many_tiles = 0, sym_too_many_local = 0;
+    int past_int_max = 0, sym_too_many_local = 0;
 
     for( i = 1; i < argc; i++ ) {
         if( 0 == strcmp(argv[i], "--") ) {
@@ -526,17 +708,18 @@ int main(int argc, char *argv[])
             large_keys = 1;
             continue;
         }
-        if( 0 == strcmp(argv[i], "-g") ) {
-            too_many_tiles = 1;
+        if( 0 == strcmp(argv[i], "-x") ) {
+            past_int_max = 1;
             continue;
         }
         if( 0 == strcmp(argv[i], "-s") ) {
             sym_too_many_local = 1;
             continue;
         }
-        fprintf(stderr, "usage: %s [-L] [-g] [-s] [-- parsec options]\n"
+        fprintf(stderr, "usage: %s [-L] [-x] [-s] [-- parsec options]\n"
                 "  -L  check keys of 2^31 and more even without PARSEC_64BIT_INDICES\n"
-                "  -g  create a matrix of 2^40 tile rows, which must abort\n"
+                "  -x  give tile row 2^32 to a variadic wrapper, which must abort\n"
+                "      (needs PARSEC_64BIT_INDICES)\n"
                 "  -s  create a symmetric matrix of more local tiles than an int holds,\n"
                 "      which must abort without PARSEC_64BIT_INDICES\n",
                 argv[0]);
@@ -547,16 +730,11 @@ int main(int argc, char *argv[])
                                    &pargc, &pargv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
 
-    if( too_many_tiles ) {
+    if( past_int_max ) {
 #if defined(PARSEC_64BIT_INDICES)
-        /* Tile counts stay int: the initialization must refuse 2^40 tile rows */
-        parsec_matrix_block_cyclic_t dc;
-        parsec_matrix_block_cyclic_init(&dc, TYPE, PARSEC_MATRIX_TILE, 0,
-                                        1, 1, INT64_C(1) << 40, 1, 0, 0, INT64_C(1) << 40, 1,
-                                        1, 1, 1, 1, 0, 0);
-        fprintf(stderr, "tile_keys: a matrix of 2^40 tile rows was accepted\n");
+        check_huge_tile_counts(1);  /* aborts */
 #else
-        fprintf(stderr, "tile_keys: -g needs PARSEC_64BIT_INDICES\n");
+        fprintf(stderr, "tile_keys: -x needs PARSEC_64BIT_INDICES\n");
 #endif  /* defined(PARSEC_64BIT_INDICES) */
         return EXIT_FAILURE;
     }
@@ -613,6 +791,7 @@ int main(int argc, char *argv[])
 #if defined(PARSEC_64BIT_INDICES)
     check_large_extents();
     check_redistribute_wide();
+    check_huge_tile_counts(0);
 #endif  /* defined(PARSEC_64BIT_INDICES) */
 
     printf("tile_keys: %d tiles checked, %d errors\n", nb_checks, nb_errors);

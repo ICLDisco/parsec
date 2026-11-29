@@ -5,10 +5,10 @@
 parsec_addtest_cmd(collections/reduce ${SHM_TEST_CMD_LIST} collections/reduce)
 parsec_addtest_cmd(collections/matrix/tile_keys ${SHM_TEST_CMD_LIST} collections/tile_keys)
 if( PARSEC_64BIT_INDICES )
-  # Tile counts stay int: a matrix of 2^40 tile rows must be refused
-  parsec_addtest_cmd(collections/matrix/tile_keys:too_many_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -g)
-  set_tests_properties(collections/matrix/tile_keys:too_many_tiles PROPERTIES
-                       PASS_REGULAR_EXPRESSION "the number of tile rows is 1099511627776, which does not fit in an int")
+  # A variadic wrapper takes int indices: tile row 2^32 must be refused
+  parsec_addtest_cmd(collections/matrix/tile_keys:past_int_max ${SHM_TEST_CMD_LIST} collections/tile_keys -x)
+  set_tests_properties(collections/matrix/tile_keys:past_int_max PROPERTIES
+                       PASS_REGULAR_EXPRESSION "index 0 is 4294967296, which the variadic call cannot take")
 else( PARSEC_64BIT_INDICES )
   # The local tile count is an int: a symmetric matrix of more local tiles must be refused
   parsec_addtest_cmd(collections/matrix/tile_keys:too_many_local_tiles ${SHM_TEST_CMD_LIST} collections/tile_keys -s)

@@ -10,7 +10,7 @@
 int reshape_set_matrix_value(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args)
+                        parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int value = ((int *)args)[0];
@@ -27,7 +27,7 @@ int reshape_set_matrix_value(parsec_execution_stream_t *es,
 int reshape_set_matrix_value_count(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args)
+                        parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int count=1;
@@ -44,7 +44,7 @@ int reshape_set_matrix_value_count(parsec_execution_stream_t *es,
 int reshape_set_matrix_value_count_lower2upper_matrix(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args)
+                        parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int count=1;
@@ -81,7 +81,7 @@ int reshape_set_matrix_value_count_lower2upper_matrix(parsec_execution_stream_t 
 int reshape_set_matrix_value_lower_tile(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args)
+                        parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int value_upper = ((int *)args)[0];
@@ -104,7 +104,7 @@ int reshape_set_matrix_value_lower_tile(parsec_execution_stream_t *es,
 int reshape_set_matrix_value_position(parsec_execution_stream_t *es,
                                       const parsec_tiled_matrix_t *descA,
                                       void *_A, parsec_matrix_uplo_t uplo,
-                                      int m, int n, void *args)
+                                      parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int value = 0;
@@ -121,7 +121,7 @@ int reshape_set_matrix_value_position(parsec_execution_stream_t *es,
 int reshape_set_matrix_value_position_swap(parsec_execution_stream_t *es,
                                       const parsec_tiled_matrix_t *descA,
                                       void *_A, parsec_matrix_uplo_t uplo,
-                                      int m, int n, void *args)
+                                      parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     int value = 0;
@@ -181,11 +181,11 @@ int check_matrix_equal(parsec_context_t *parsec,
 int reshape_print(parsec_execution_stream_t *es,
                   const parsec_tiled_matrix_t *descA,
                   void *_A, parsec_matrix_uplo_t uplo,
-                  int m, int n, void *args)
+                  parsec_index_t m, parsec_index_t n, void *args)
 {
     int *A = (int *)_A;
     char *name = (char*)args;
-    printf("%2d %10s (%2d, %2d) ", getpid(), name, m, n);
+    printf("%2d %10s (%2" PARSEC_INDEX_PRI ", %2" PARSEC_INDEX_PRI ") ", getpid(), name, m, n);
     for(int i = 0; i<descA->mb; i++){
         for(int j = 0; j<descA->nb; j++){
             printf("%3d ", A[j * descA->mb + i]);

@@ -113,7 +113,7 @@ int parsec_redistribute_no_optimization(parsec_context_t *parsec,
  * never overlap.
  */
 static inline DTYPE redistribute_init_value(const parsec_tiled_matrix_t *descA,
-                                            int m, int n, int i, int j)
+                                            parsec_index_t m, parsec_index_t n, int i, int j)
 {
     DTYPE tile = (DTYPE)m + (DTYPE)n * (DTYPE)descA->lmt;
 
@@ -134,7 +134,7 @@ static inline DTYPE redistribute_init_value(const parsec_tiled_matrix_t *descA,
 static inline int redistribute_init_ops(parsec_execution_stream_t *es,
                                 const parsec_tiled_matrix_t *descA,
                                 void *_A, parsec_matrix_uplo_t uplo,
-                                int m, int n, void *args){
+                                parsec_index_t m, parsec_index_t n, void *args){
     DTYPE *A = (DTYPE *)_A;
     int initvalue = ((int *)args)[0];
 

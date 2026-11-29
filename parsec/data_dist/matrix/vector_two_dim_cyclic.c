@@ -20,6 +20,12 @@ static uint32_t vector_twoDBC_rank_of_key(parsec_data_collection_t* dc, parsec_d
 static int32_t  vector_twoDBC_vpid_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 static parsec_data_t* vector_twoDBC_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 static parsec_data_key_t vector_twoDBC_data_key(struct parsec_data_collection_s *desc, ...);
+#if defined(PARSEC_64BIT_INDICES)
+static uint32_t vector_twoDBC_rank_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static int32_t  vector_twoDBC_vpid_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_t* vector_twoDBC_data_of_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+static parsec_data_key_t vector_twoDBC_data_key_idx(parsec_data_collection_t* dc, int nb, const parsec_index_t *idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 static int      vector_twoDBC_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
@@ -135,7 +141,11 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
     o->key_to_string = vector_twoDBC_key_to_string;
     o->key_dim       = NULL;
     o->key           = NULL;
-    if( asprintf(&(o->key_dim), "(%d)", dc->super.lmt) <= 0 ) {
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(o, vector_twoDBC_data_key_idx, vector_twoDBC_rank_of_idx,
+                                   vector_twoDBC_data_of_idx, vector_twoDBC_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+    if( asprintf(&(o->key_dim), "(%" PARSEC_INDEX_PRI ")", dc->super.lmt) <= 0 ) {
         o->key_dim = NULL;
     }
     dc->super.data_map = (parsec_data_t**)calloc(dc->super.nb_local_tiles, sizeof(parsec_data_t*));
@@ -164,6 +174,7 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
  * with the offset of the sub-vector already added. That index is also the
  * key of the segment.
  */
+#if !defined(PARSEC_64BIT_INDICES)
 static uint32_t vector_twoDBC_rank_of_global(const parsec_vector_two_dim_cyclic_t *dc,
                                              unsigned int m)
 {
@@ -296,26 +307,153 @@ static parsec_data_key_t vector_twoDBC_data_key(struct parsec_data_collection_s 
     va_end(ap);
     return (parsec_data_key_t)m;
 }
+#else
+/*
+ * With PARSEC_64BIT_INDICES: the typed calls, on parsec_index_t segment
+ * indices, and the variadic calls on top of them. A vector reads the first
+ * index of a call only, as the variadic calls do, so that a vector can be
+ * passed where a matrix is expected and called with (m, 0).
+ */
+static uint32_t vector_twoDBC_rank_of_global(const parsec_vector_two_dim_cyclic_t *dc,
+                                             parsec_index_t m)
+{
+    int rr = 0;
+    int cr = 0;
+
+    /* P(rr, cr) has the tile, compute the rank*/
+    if ( dc->distrib != PARSEC_VECTOR_DISTRIB_COL )
+        rr = PARSEC_INDEX_MOD(m, dc->grid.rows);
+
+    if ( dc->distrib != PARSEC_VECTOR_DISTRIB_ROW )
+        cr = PARSEC_INDEX_MOD(m, dc->grid.cols);
+
+    return rr * dc->grid.cols + cr;
+}
+
+static int32_t vector_twoDBC_vpid_of_global(const parsec_vector_two_dim_cyclic_t *dc, parsec_index_t m)
+{
+    int p, q, pq;
+    int local_m = 0;
+    int local_n = 0;
+    int32_t vpid;
+
+    /* If 1 VP, always return 0 */
+    pq = parsec_vpmap_get_nb_vp();
+    if ( pq == 1 )
+        return 0;
+
+    p = dc->grid.vp_p;
+    q = dc->grid.vp_q;
+    assert(p*q == pq);
+
+#if defined(DISTRIBUTED)
+    assert(dc->super.super.myrank == vector_twoDBC_rank_of_global(dc, m));
+#endif
+
+    /* Compute the local tile row */
+    if ( dc->distrib != PARSEC_VECTOR_DISTRIB_COL )
+        local_m = PARSEC_INDEX_MOD(PARSEC_INDEX_DIV(m, dc->grid.rows), p);
+
+    if ( dc->distrib != PARSEC_VECTOR_DISTRIB_ROW )
+        local_n = PARSEC_INDEX_MOD(PARSEC_INDEX_DIV(m, dc->grid.cols), q);
+
+    vpid = local_m * q + local_n;
+
+    assert( vpid < parsec_vpmap_get_nb_vp() );
+    return vpid;
+}
+
+static parsec_data_t* vector_twoDBC_data_of_global(parsec_vector_two_dim_cyclic_t *dc, parsec_index_t m)
+{
+    size_t pos = 0;
+    parsec_index_t local_m;
+
+#if defined(DISTRIBUTED)
+    assert(dc->super.super.myrank == vector_twoDBC_rank_of_global(dc, m));
+#endif
+
+    /* Compute the local tile row */
+    assert( dc->super.bsiz == (size_t)dc->super.mb );
+
+    local_m = PARSEC_INDEX_DIV(m, dc->lcm);
+
+    /* If mat allocated, set pos to the right position for each tile */
+    if( NULL != dc->mat ) {
+        pos = (size_t)local_m * (size_t)dc->super.mb;
+        pos *= parsec_datadist_getsizeoftype(dc->super.mtype);
+    }
+
+    return parsec_tiled_matrix_create_data(&dc->super,
+                                    (char*)dc->mat + pos,
+                                    local_m, (parsec_data_key_t)m);
+}
+
+/* The segment index of a call, with the offset of the sub-vector added */
+static inline parsec_index_t vector_twoDBC_global_index_idx(const parsec_vector_two_dim_cyclic_t *dc,
+                                                            int nb, const parsec_index_t *idx)
+{
+    assert(nb >= 1); (void)nb;
+    return idx[0] + PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+}
+
+static uint32_t vector_twoDBC_rank_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    return vector_twoDBC_rank_of_global(dc, vector_twoDBC_global_index_idx(dc, nb, idx));
+}
+
+static int32_t vector_twoDBC_vpid_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+
+    /* If 1 VP, always return 0 */
+    if( 1 == parsec_vpmap_get_nb_vp() )
+        return 0;
+    return vector_twoDBC_vpid_of_global(dc, vector_twoDBC_global_index_idx(dc, nb, idx));
+}
+
+static parsec_data_t* vector_twoDBC_data_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    return vector_twoDBC_data_of_global(dc, vector_twoDBC_global_index_idx(dc, nb, idx));
+}
+
+/* return a unique key (unique only for the specified parsec_dc) associated to a data */
+static parsec_data_key_t vector_twoDBC_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
+    return (parsec_data_key_t)vector_twoDBC_global_index_idx(dc, nb, idx);
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(vector_twoDBC_rank_of, uint32_t, vector_twoDBC_rank_of_idx, 1)
+PARSEC_DC_VARIADIC_FROM_IDX(vector_twoDBC_vpid_of, int32_t, vector_twoDBC_vpid_of_idx, 1)
+PARSEC_DC_VARIADIC_FROM_IDX(vector_twoDBC_data_of, parsec_data_t*, vector_twoDBC_data_of_idx, 1)
+PARSEC_DC_VARIADIC_FROM_IDX(vector_twoDBC_data_key, parsec_data_key_t, vector_twoDBC_data_key_idx, 1)
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static uint32_t vector_twoDBC_rank_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
     parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
     assert(key < (parsec_data_key_t)dc->super.lmt);
+#if defined(PARSEC_64BIT_INDICES)
+    return vector_twoDBC_rank_of_global(dc, (parsec_index_t)key);
+#else
     return vector_twoDBC_rank_of_global(dc, (unsigned int)key);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 }
 
 static int32_t vector_twoDBC_vpid_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
     parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
     assert(key < (parsec_data_key_t)dc->super.lmt);
-    return vector_twoDBC_vpid_of_global(dc, (int)key);
+    return vector_twoDBC_vpid_of_global(dc, (parsec_index_t)key);
 }
 
 static parsec_data_t* vector_twoDBC_data_of_key(parsec_data_collection_t *desc, parsec_data_key_t key)
 {
     parsec_vector_two_dim_cyclic_t *dc = (parsec_vector_two_dim_cyclic_t *)desc;
     assert(key < (parsec_data_key_t)dc->super.lmt);
-    return vector_twoDBC_data_of_global(dc, (int)key);
+    return vector_twoDBC_data_of_global(dc, (parsec_index_t)key);
 }
 
 /* return a string meaningful for profiling about data */

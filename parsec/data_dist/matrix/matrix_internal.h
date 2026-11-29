@@ -33,28 +33,16 @@ BEGIN_C_DECLS
 
 /**
  * X / B for a submatrix offset X (an extent) and a tile size B: the tile
- * that holds element X. The collections divide the offsets (i, j) in every
- * rank_of, vpid_of, data_of and data_key call. With PARSEC_64BIT_INDICES
- * the offsets are 64-bit, and a 64-bit division costs several times a 32-bit
- * one on many x86 cores, so a 32-bit division is used when X fits in 32
- * bits, as it nearly always does. Without the option this is X / B.
+ * that holds element X, a parsec_index_t. The collections divide the
+ * offsets (i, j) in every rank_of, vpid_of, data_of and data_key call. With
+ * PARSEC_64BIT_INDICES the offsets are 64-bit, and the division is done in
+ * 32 bits when X fits (PARSEC_INDEX_DIV). Without the option this is X / B.
  */
-#if defined(PARSEC_64BIT_INDICES)
-static inline int parsec_tiled_matrix_tile_of(int64_t x, int b)
-{
-    if( PARSEC_LIKELY((uint64_t)x <= UINT32_MAX) ) {
-        return (int)((uint32_t)x / (uint32_t)b);
-    }
-    return (int)(x / b);
-}
-#define PARSEC_TILED_MATRIX_TILE_OF(X, B) parsec_tiled_matrix_tile_of((X), (B))
-#else
-#define PARSEC_TILED_MATRIX_TILE_OF(X, B) ((X) / (B))
-#endif  /* defined(PARSEC_64BIT_INDICES) */
+#define PARSEC_TILED_MATRIX_TILE_OF(X, B) PARSEC_INDEX_DIV((X), (B))
 
 /**
- * Tile counts and the leading dimension of LAPACK storage are kept in an
- * int, even with 64-bit extents: abort with a clear message when VALUE, the
+ * The leading dimension of LAPACK storage is kept in an int (BLAS takes an
+ * int), even with 64-bit extents: abort with a clear message when VALUE, the
  * WHAT of a matrix, does not fit.
  */
 static inline void parsec_tiled_matrix_check_int(const char *what, int64_t value)
@@ -80,13 +68,53 @@ static inline void parsec_tiled_matrix_check_local_tiles(int64_t count)
 
 /* Also use in *band* structure */
 void parsec_matrix_block_cyclic_key2coords(parsec_data_collection_t *desc,
-                                           parsec_data_key_t key, int *m, int *n);
+                                           parsec_data_key_t key, parsec_index_t *m, parsec_index_t *n);
+
+/**
+ * The body of a *_of_key call of a collection whose data have two indices:
+ * KEY2COORDS turns KEY into the indices, then the typed call IDXFN (with
+ * PARSEC_64BIT_INDICES) or the variadic call VARFN (without) is made.
+ */
+#if defined(PARSEC_64BIT_INDICES)
+#define PARSEC_DC_CALL_OF_KEY(KEY2COORDS, IDXFN, VARFN, DESC, KEY)        \
+    do {                                                                \
+        parsec_index_t idx_[2];                                         \
+        KEY2COORDS((DESC), (KEY), &idx_[0], &idx_[1]);                  \
+        return IDXFN((DESC), 2, idx_);                                  \
+    } while(0)
+#else
+#define PARSEC_DC_CALL_OF_KEY(KEY2COORDS, IDXFN, VARFN, DESC, KEY)        \
+    do {                                                                \
+        int m_, n_;                                                     \
+        KEY2COORDS((DESC), (KEY), &m_, &n_);                            \
+        return VARFN((DESC), m_, n_);                                   \
+    } while(0)
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
+#if defined(PARSEC_64BIT_INDICES)
+/**
+ * With PARSEC_64BIT_INDICES the typed calls of a collection hold its logic,
+ * and its variadic calls read their int indices and call the typed ones:
+ * PARSEC_DC_VARIADIC_FROM_IDX(name, return type, typed call, number of
+ * indices) defines such a variadic call.
+ */
+#define PARSEC_DC_VARIADIC_FROM_IDX(NAME, RET, IDXFN, NB)                    \
+    static RET NAME(parsec_data_collection_t *dc_, ...)                     \
+    {                                                                       \
+        parsec_index_t idx_[NB];                                            \
+        va_list ap_;                                                        \
+        va_start(ap_, dc_);                                                 \
+        for( int i_ = 0; i_ < (NB); i_++ ) idx_[i_] = va_arg(ap_, int);     \
+        va_end(ap_);                                                        \
+        return IDXFN(dc_, (NB), idx_);                                      \
+    }
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 
 size_t parsec_matrix_sym_block_cyclic_coord2pos(
     parsec_matrix_sym_block_cyclic_t *dc,
-    int m,
-    int n);
+    parsec_index_t m,
+    parsec_index_t n);
 
 
 END_C_DECLS

@@ -24,7 +24,7 @@ double sync_time_elapsed = 0.0;
 static int matrix_init_ops(parsec_execution_stream_t *es,
                         const parsec_tiled_matrix_t *descA,
                         void *_A, parsec_matrix_uplo_t uplo,
-                        int m, int n, void *args)
+                        parsec_index_t m, parsec_index_t n, void *args)
 {
     double *A = (double *)_A;
 

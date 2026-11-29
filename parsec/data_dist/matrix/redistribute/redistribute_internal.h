@@ -65,7 +65,7 @@
  * @return size in different case
  */
 static inline int
-getsize(const int index, const int index_start, const int index_end,
+getsize(const parsec_index_t index, const parsec_index_t index_start, const parsec_index_t index_end,
         const int mb, const parsec_matrix_extent_t size, const int dis)
 {
     /* size is the whole submatrix, the result a part of one tile */
@@ -192,8 +192,8 @@ redistribute_region_is_stored(parsec_tiled_matrix_t *dc,
  * @param [in] i_start_T: row displacement in T
  * @param [in] j_start_T: column displacement in T
  */
-void CORE_redistribute_dtd(DTYPE* T, DTYPE* Y, int mb_Y, int nb_Y, int m_Y, int n_Y,
-                           int m_Y_start, int m_Y_end, int n_Y_start, int n_Y_end,
+void CORE_redistribute_dtd(DTYPE* T, DTYPE* Y, int mb_Y, int nb_Y, parsec_index_t m_Y, parsec_index_t n_Y,
+                           parsec_index_t m_Y_start, parsec_index_t m_Y_end, parsec_index_t n_Y_start, parsec_index_t n_Y_end,
                            int i_start, int i_end, int j_start, int j_end, int mb_T_inner,
                            int size_row, int size_col, int R, int i_start_T, int j_start_T);
 
