@@ -69,6 +69,6 @@ reduce_row( level, index, column )
                      -> (level == depth)
                         ? dest(column)
 BODY
-    printf( "reduce_row level: %i index: %i\n", level, index );
+    printf( "reduce_row level: %" PARSEC_INDEX_PRI " index: %" PARSEC_INDEX_PRI "\n", level, index );
 END
 

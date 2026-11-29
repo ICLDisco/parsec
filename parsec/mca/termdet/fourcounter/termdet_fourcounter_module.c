@@ -31,9 +31,9 @@ static void parsec_termdet_fourcounter_monitor_taskpool(parsec_taskpool_t *tp,
 static void parsec_termdet_fourcounter_unmonitor_taskpool(parsec_taskpool_t *tp);
 static parsec_termdet_taskpool_state_t parsec_termdet_fourcounter_taskpool_state(parsec_taskpool_t *tp);
 static int parsec_termdet_fourcounter_taskpool_ready(parsec_taskpool_t *tp);
-static int parsec_termdet_fourcounter_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_fourcounter_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_fourcounter_taskpool_addto_runtime_actions(parsec_taskpool_t *tp, int v);
-static int parsec_termdet_fourcounter_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_fourcounter_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_fourcounter_taskpool_set_runtime_actions(parsec_taskpool_t *tp, int v);
 
 static int parsec_termdet_fourcounter_outgoing_message_pack(parsec_taskpool_t *tp,
@@ -468,7 +468,7 @@ static void parsec_termdet_fourcounter_check_state_workload_changed(parsec_termd
     }
 }
 
-static int parsec_termdet_fourcounter_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int v)
+static parsec_task_count_t parsec_termdet_fourcounter_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
     parsec_termdet_fourcounter_monitor_t *tpm;
     assert( tp->tdm.module != NULL );
@@ -477,7 +477,7 @@ static int parsec_termdet_fourcounter_taskpool_set_nb_tasks(parsec_taskpool_t *t
     tpm = (parsec_termdet_fourcounter_monitor_t *)tp->tdm.monitor;
     assert( tpm->state != PARSEC_TERMDET_FOURCOUNTER_TERMINATED );
     parsec_atomic_rwlock_wrlock(&tpm->rw_lock);
-    if( (int)tp->nb_tasks != v) {
+    if( (parsec_task_count_t)tp->nb_tasks != v) {
         tp->nb_tasks = v;
         parsec_termdet_fourcounter_check_state_workload_changed(tpm, tp);
     }
@@ -502,15 +502,16 @@ static int parsec_termdet_fourcounter_taskpool_set_runtime_actions(parsec_taskpo
     return v;
 }
 
-static int parsec_termdet_fourcounter_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int v)
+static parsec_task_count_t parsec_termdet_fourcounter_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
-    int ret;
+    parsec_task_count_t ret;
     assert( tp->tdm.module != NULL );
     assert( tp->tdm.module == &parsec_termdet_fourcounter_module.module );
     if(v == 0)
         return tp->nb_tasks;
-    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-4C:\tNB_TASKS %d -> %d", tp->nb_tasks, tp->nb_tasks + v);
-    int tmp = parsec_atomic_fetch_add_int32(&tp->nb_tasks, v);
+    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-4C:\tNB_TASKS %" PARSEC_TASK_COUNT_PRI " -> %" PARSEC_TASK_COUNT_PRI,
+                         tp->nb_tasks, tp->nb_tasks + v);
+    parsec_task_count_t tmp = parsec_atomic_fetch_add_task_count(&tp->nb_tasks, v);
     assert( ((parsec_termdet_fourcounter_monitor_t *)tp->tdm.monitor)->state != PARSEC_TERMDET_FOURCOUNTER_TERMINATED );
     ret = tmp + v;
     if (tmp == 0 || ret == 0) {

@@ -96,7 +96,7 @@ remote_dep_cmd_to_string(remote_dep_wire_activate_t* origin,
     size_t index = snprintf(str, len, "%s(", tc->name);
     if( index >= len ) return str;
     for( unsigned int ip = 0; ip < tc->nb_parameters; ip++ ) {
-        index += snprintf(str + index, len - index, "%s%d", (ip == 0) ? "" : ", ",
+        index += snprintf(str + index, len - index, "%s%" PARSEC_INDEX_PRI, (ip == 0) ? "" : ", ",
                           origin->locals[tc->params[ip]->context_index].value);
         if( index >= len ) return str;
     }

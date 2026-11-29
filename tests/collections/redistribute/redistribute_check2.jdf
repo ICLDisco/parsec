@@ -60,7 +60,7 @@ BODY
             DTYPE expected = redistribute_init_value(descY, m, n, i, j);
             if( ((DTYPE *)Y)[j*descY->mb+i] != expected ) {
                 if( print_more )
-                    fprintf(stderr, "ERROR in (%d, %d) of tile (%d, %d): %g -> %g\n",
+                    fprintf(stderr, "ERROR in (%d, %d) of tile (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI "): %g -> %g\n",
                                      i, j, m, n, ((DTYPE *)Y)[j*descY->mb+i],
                                      expected );
                 info[myid] += 1LL;

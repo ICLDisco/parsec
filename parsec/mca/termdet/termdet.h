@@ -150,6 +150,13 @@ typedef int (*parsec_termdet_taskpool_ready_fn_t)(parsec_taskpool_t *tp);
 typedef int (*parsec_termdet_taskpool_load_fn_t)(parsec_taskpool_t *tp, int v);
 
 /**
+ * The same for the number of tasks, which is a parsec_task_count_t
+ * (64-bit with PARSEC_64BIT_INDICES): it adds v to, or sets, the count and
+ * returns the new value.
+ */
+typedef parsec_task_count_t (*parsec_termdet_taskpool_count_fn_t)(parsec_taskpool_t *tp, parsec_task_count_t v);
+
+/**
  * @brief Signals that an application message is being sent, in relation to a 
  *   taskpool, for piggybacking
  *
@@ -307,9 +314,9 @@ struct parsec_termdet_base_module_1_0_0_t {
     parsec_termdet_unmonitor_taskpool_fn_t     unmonitor_taskpool;
     parsec_termdet_taskpool_state_fn_t         taskpool_state;
     parsec_termdet_taskpool_ready_fn_t         taskpool_ready;
-    parsec_termdet_taskpool_load_fn_t          taskpool_addto_nb_tasks;
+    parsec_termdet_taskpool_count_fn_t         taskpool_addto_nb_tasks;
     parsec_termdet_taskpool_load_fn_t          taskpool_addto_runtime_actions;
-    parsec_termdet_taskpool_load_fn_t          taskpool_set_nb_tasks;
+    parsec_termdet_taskpool_count_fn_t         taskpool_set_nb_tasks;
     parsec_termdet_taskpool_load_fn_t          taskpool_set_runtime_actions;
     size_t                                     outgoing_message_piggyback_size;
     parsec_termdet_outgoing_message_start_fn_t outgoing_message_start;

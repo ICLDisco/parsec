@@ -83,7 +83,7 @@ END
 
 BODY  [type=CPU]
 {
-    fprintf(stderr, "do_something[TYPE=CPU](level=%d, i=%d): prio=%d\n", level, i, prio );
+    fprintf(stderr, "do_something[TYPE=CPU](level=%d, i=%" PARSEC_INDEX_PRI "): prio=%" PARSEC_INDEX_PRI "\n", level, i, prio );
 }
 END
 

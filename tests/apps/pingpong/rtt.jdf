@@ -37,12 +37,12 @@ RW T <- (k == 0) ? A(f, k % WS) : T PING(k-1, f)
 
 BODY [type = CUDA]
 	if( rtt_verbose ) {
-		printf("ping(%d, %d)\n", k, f);
+		printf("ping(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")\n", k, f);
 	}
 END
 
 BODY
 	if( rtt_verbose ) {
-		printf("ping(%d, %d)\n", k, f);
+		printf("ping(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")\n", k, f);
 	}
 END

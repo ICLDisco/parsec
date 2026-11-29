@@ -38,7 +38,7 @@ RW T <- (k == 0) ? descA(k, k) : A potrf_diag(k, k-1)
 
 BODY
 {
-printf("potrf %d\n", k);
+printf("potrf %" PARSEC_INDEX_PRI "\n", k);
 }
 END
 
@@ -62,7 +62,7 @@ RW    C <- descA(m, k)
 
 BODY
 {
-  printf("col %d %d\n", m, k);
+  printf("col %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI "\n", m, k);
 }
 END
 
@@ -86,6 +86,6 @@ RW    A <- (i == 0)   ? descA(k, k)  : A potrf_diag(k, i-1)
 
 BODY
 {
-    printf("diag %d, iteration %d\n", k, i);
+    printf("diag %" PARSEC_INDEX_PRI ", iteration %" PARSEC_INDEX_PRI "\n", k, i);
 }
 END

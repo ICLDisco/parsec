@@ -44,7 +44,7 @@ RW B <- k==0 ? dataA(0, 0) : B PONG(k-1)       /*[type = DTT2]*/
      -> k < descA.nt-1 ? B PONG(k)             [type_remote = DTT2]
 BODY
   if( 0 == procpid ) procpid = getpid();
-  printf("%d: _-^^-__-^^-__ PING %d (A = %p, B = %p)\n", (int)procpid, k, (void*)A, (void*)B);
+  printf("%d: _-^^-__-^^-__ PING %" PARSEC_INDEX_PRI " (A = %p, B = %p)\n", (int)procpid, k, (void*)A, (void*)B);
   dump_double_array("A[DTT1] ", A, 0, 0, descA.nb, descA.mb, descA.nb);
 END
 
@@ -63,7 +63,7 @@ READ B <- B PING(k)                            [type_remote = DTT1]
 
 BODY
   if( 0 == procpid ) procpid = getpid();
-  printf("%d: _-^^-__-^^-__ PONG %d (A = %p, B = %p)\n", (int)procpid, k, (void*)A, (void*)B);
+  printf("%d: _-^^-__-^^-__ PONG %" PARSEC_INDEX_PRI " (A = %p, B = %p)\n", (int)procpid, k, (void*)A, (void*)B);
   dump_double_array("A[DTT2] ", A, 0, 0, descA.nb, descA.mb, descA.nb);
 END
 

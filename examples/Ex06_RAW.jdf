@@ -33,7 +33,7 @@ BODY
     int *Aint = (int*)A;
     *Aint = k+1;
 
-    printf("[%d] Send %d\n", rank, k );
+    printf("[%d] Send %" PARSEC_INDEX_PRI "\n", rank, k );
 }
 END
 

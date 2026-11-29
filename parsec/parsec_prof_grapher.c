@@ -117,7 +117,7 @@ char *parsec_prof_grapher_taskid(const parsec_task_t *task, char *tmp, int lengt
         if(!isalnum(tmp[i])) tmp[i] = '_';
     }
     for( i = 0; i < tc->nb_parameters; i++ ) {
-        index += snprintf( tmp + index, length - index, "_%d",
+        index += snprintf( tmp + index, length - index, "_%" PARSEC_INDEX_PRI,
                            task->locals[tc->params[i]->context_index].value );
     }
 

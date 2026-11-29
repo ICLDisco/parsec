@@ -36,7 +36,7 @@ RW  A <- (k == 0) ? NULL : A Task( k-1 )
 
 BODY
 {
-    fprintf(stderr, "I'm the task %d\n", k);
+    fprintf(stderr, "I'm the task %" PARSEC_INDEX_PRI "\n", k);
 }
 END
 

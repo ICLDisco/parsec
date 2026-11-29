@@ -42,7 +42,7 @@ reduce(l, p)
           -> (((depth+1) != l) & (0 == (p%2))) ? A reduce(l+1, p/2)
           -> (((depth+1) != l) & (0 != (p%2))) ? B reduce(l+1, p/2)
 BODY
-  printf( "reduce(level = %d, process = %d) %" PRId64 " %" PRId64 " (p [%d .. %" PRId64 "])\n",
+  printf( "reduce(level = %" PARSEC_INDEX_PRI ", process = %" PARSEC_INDEX_PRI ") %" PRId64 " %" PRId64 " (p [%d .. %" PRId64 "])\n",
           l, p, (int64_t)p * REDUCE_POW2(l), REDUCE_SECOND_ROW(l, p), 0, MT / REDUCE_POW2(l) );
 END
 

@@ -16,7 +16,7 @@ struct __parsec_walk_DOWN_task_s;
 static parsec_key_t up_make_key(const parsec_taskpool_t* __tp, const parsec_assignment_t *_as);
 static parsec_key_t down_make_key(const parsec_taskpool_t* __tp, const parsec_assignment_t *_as);
 static parsec_key_t do_down_make_key(const parsec_taskpool_t* __tp, const parsec_assignment_t *_as);
-static uint32_t undetermined_nb_tasks(struct __parsec_walk_internal_taskpool_s *__tp);
+static parsec_task_count_t undetermined_nb_tasks(struct __parsec_walk_internal_taskpool_s *__tp);
 
 static int my_walk_startup(parsec_execution_stream_t * es,
                            struct __parsec_walk_DOWN_task_s * this_task);
@@ -46,7 +46,7 @@ BODY
 {
     __parsec_tp->super.super.tdm.module->taskpool_set_nb_tasks(&__parsec_tp->super.super, 0); /** We are now DONE ! **/
     if( verbose ) {
-        fprintf(stderr, "Rank %d in BCAST_UP\n", rank);
+        fprintf(stderr, "Rank %" PARSEC_INDEX_PRI " in BCAST_UP\n", rank);
     }
 }
 END
@@ -98,7 +98,7 @@ BODY
     node_t *node = (node_t*)NODE;
     if( verbose ) {
         int rank = (((parsec_data_collection_t*)__parsec_tp->super._g_tree)->rank_of((parsec_data_collection_t*)__parsec_tp->super._g_tree, n, l));
-        fprintf(stderr, "CALLING UP(%d, %d) on rank %d\n", n, l, rank);
+        fprintf(stderr, "CALLING UP(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
     if( NULL != on_node_up ) {
         on_node_up(tree, node, n, l, on_fct_param);
@@ -143,13 +143,13 @@ BODY
 {
     if( verbose ) {
         int rank = (((parsec_data_collection_t*)__parsec_tp->super._g_tree)->rank_of((parsec_data_collection_t*)__parsec_tp->super._g_tree, n, l));
-        fprintf(stderr, "CALLING DOWN(%d, %d) on rank %d\n", n, l, rank);
+        fprintf(stderr, "CALLING DOWN(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 
     if( !tree_dist_has_node(tree, n, l) ) {
         if( verbose ) {
             int rank = (((parsec_data_collection_t*)__parsec_tp->super._g_tree)->rank_of((parsec_data_collection_t*)__parsec_tp->super._g_tree, n, l));
-            fprintf(stderr, "Node (%d, %d) does not exist on rank %d\n", n, l, rank);
+            fprintf(stderr, "Node (%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") does not exist on rank %d\n", n, l, rank);
         }
         this_task->locals.node_exists.value = 0;
     }
@@ -172,7 +172,7 @@ BODY
     node_t *node = (node_t*)NODE;
     if( verbose ) {
         int rank = (((parsec_data_collection_t*)__parsec_tp->super._g_tree)->rank_of((parsec_data_collection_t*)__parsec_tp->super._g_tree, n, l));
-        fprintf(stderr, "CALLING DO_DOWN(%d, %d) on rank %d\n", n, l, rank);
+        fprintf(stderr, "CALLING DO_DOWN(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 
     if( NULL != on_node_down ) {
@@ -209,7 +209,7 @@ static parsec_key_t do_down_make_key(const parsec_taskpool_t* __tp, const parsec
     return (parsec_key_t)my_simple_tree_hash(assignments->n.value, assignments->l.value);
 }
 
-static uint32_t undetermined_nb_tasks(struct __parsec_walk_internal_taskpool_s *__tp)
+static parsec_task_count_t undetermined_nb_tasks(struct __parsec_walk_internal_taskpool_s *__tp)
 {
     (void)__tp;
     return PARSEC_UNDETERMINED_NB_TASKS;

@@ -32,7 +32,7 @@ BODY
         if(k <= NT ) {
              d = rand() % 2 + 1;
              decision[k] = d ;
-             printf("Execute Choice(%d), choosing decision %c\n", k, d == 0 ? '#' : (d == 1 ? 'A' : 'B'));
+             printf("Execute Choice(%" PARSEC_INDEX_PRI "), choosing decision %c\n", k, d == 0 ? '#' : (d == 1 ? 'A' : 'B'));
         }
 }
 END
@@ -45,7 +45,7 @@ CTL T <- T Choice(NT)
 
 BODY
 {
-     printf("Execute Terminate(%d): Terminating the DAG\n", pos);
+     printf("Execute Terminate(%" PARSEC_INDEX_PRI "): Terminating the DAG\n", pos);
 }
 END
 
@@ -61,7 +61,7 @@ RW  D <- D Choice(k)
 BODY
 {
         decision[k] = 2;
-        printf("Execute TB(%d); decision[%d] = %d\n", k, k, decision[k]);
+        printf("Execute TB(%" PARSEC_INDEX_PRI "); decision[%" PARSEC_INDEX_PRI "] = %d\n", k, k, decision[k]);
 
         /* Decrease counter for the task A not done */
         this_task->taskpool->tdm.module->taskpool_addto_nb_tasks(this_task->taskpool, -1);
@@ -80,7 +80,7 @@ RW  D <- D Choice(k)
 BODY
 {
         decision[k] = 1;
-        printf("Execute TA(%d); decision[%d] = %d\n", k, k, decision[k]);
+        printf("Execute TA(%" PARSEC_INDEX_PRI "); decision[%" PARSEC_INDEX_PRI "] = %d\n", k, k, decision[k]);
 
         /* Decrease counter for the task B not done */
         this_task->taskpool->tdm.module->taskpool_addto_nb_tasks(this_task->taskpool, -1);

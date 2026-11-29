@@ -54,7 +54,7 @@ struct __parsec_project_PROJECT_task_s;
 static parsec_key_t end_propagate_make_key(const parsec_taskpool_t* __tp, const parsec_assignment_t *_as);
 static parsec_key_t project_make_key(const parsec_taskpool_t* __tp, const parsec_assignment_t *_as);
 
-static uint32_t undetermined_nb_tasks(struct __parsec_project_internal_taskpool_s *__tp);
+static parsec_task_count_t undetermined_nb_tasks(struct __parsec_project_internal_taskpool_s *__tp);
 
 static void               *my_alloc_deps(struct __parsec_project_internal_taskpool_s *__tp);
 static void                my_free_deps(struct __parsec_project_internal_taskpool_s *__tp, void *deps);
@@ -88,7 +88,7 @@ BODY
 {
     __parsec_tp->super.super.tdm.module->taskpool_set_nb_tasks(&__parsec_tp->super.super, 0); /** We are now DONE ! **/
     if(verbose)
-        fprintf(stderr, "Rank %d in BCAST_END_PROPAGATE\n", rank);
+        fprintf(stderr, "Rank %" PARSEC_INDEX_PRI " in BCAST_END_PROPAGATE\n", rank);
 }
 END
 
@@ -136,7 +136,7 @@ BODY
   /* The root node has to delete all remaining tasks*/
     if( verbose ) {
         int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-        fprintf(stderr, "CALLING END_PROPAGATE(%d, %d) on rank %d\n", n, l, rank);
+        fprintf(stderr, "CALLING END_PROPAGATE(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 }
 END
@@ -168,7 +168,7 @@ BODY
 
     if( verbose ) {
         int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-        fprintf(stderr, "CALLING PROJECT(%d, %d) on rank %d\n", n, l, rank);
+        fprintf(stderr, "CALLING PROJECT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 
     sl = func(key_to_x(n+1, 2*l));
@@ -187,7 +187,7 @@ BODY
 
         if( verbose ) {
             int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-            fprintf(stderr, "CALLING CREATE_NODE(%d, %d) on rank %d\n", n, l, rank);
+            fprintf(stderr, "CALLING CREATE_NODE(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
         }
 
         sl = func(key_to_x(n+1, 2*l));
@@ -224,7 +224,7 @@ static parsec_key_t project_make_key(const parsec_taskpool_t* __tp, const parsec
     return (parsec_key_t)my_simple_tree_hash(assignments->n.value, assignments->l.value);
 }
 
-static uint32_t undetermined_nb_tasks(struct __parsec_project_internal_taskpool_s *__tp)
+static parsec_task_count_t undetermined_nb_tasks(struct __parsec_project_internal_taskpool_s *__tp)
 {
     (void)__tp;
     return PARSEC_UNDETERMINED_NB_TASKS;

@@ -386,7 +386,8 @@ static parsec_key_fn_t __parsec_map_operator_key_functions = {
 
 static char* parsec_map_operator_printtask(char *buffer, size_t buffer_size, const parsec_task_t *task)
 {
-    snprintf(buffer, buffer_size, "MapOperator(%d, %d)", task->locals[0].value, task->locals[1].value);
+    snprintf(buffer, buffer_size, "MapOperator(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")",
+             task->locals[0].value, task->locals[1].value);
     return buffer;
 }
 
@@ -542,14 +543,6 @@ parsec_map_operator_New(const parsec_tiled_matrix_t* src,
                         parsec_operator_t op,
                         void* op_data)
 {
-#if defined(PARSEC_64BIT_INDICES)
-    /* One task per local tile, and the runtime counts tasks in an int32 */
-    if( src->nb_local_tiles > INT32_MAX ) {
-        parsec_warning("parsec_map_operator_New: %" PARSEC_MATRIX_TILE_COUNT_PRI
-                       " local tiles, more tasks than a taskpool counts", src->nb_local_tiles);
-        return NULL;
-    }
-#endif  /* defined(PARSEC_64BIT_INDICES) */
     parsec_map_operator_taskpool_t *tp = PARSEC_OBJ_NEW(parsec_map_operator_taskpool_t);
 
     tp->src     = src;
@@ -558,7 +551,7 @@ parsec_map_operator_New(const parsec_tiled_matrix_t* src,
     tp->op_data = op_data;
     tp->next_n  = 0;
     tp->super.taskpool_id = 1111;
-    tp->super.nb_tasks = (int32_t)src->nb_local_tiles;
+    tp->super.nb_tasks = (parsec_task_count_t)src->nb_local_tiles;  /* one task per local tile */
     tp->super.task_classes_array = (const parsec_task_class_t **)
         malloc(tp->super.nb_task_classes * sizeof(parsec_task_class_t *));
     tp->super.task_classes_array[0] = &parsec_map_operator;

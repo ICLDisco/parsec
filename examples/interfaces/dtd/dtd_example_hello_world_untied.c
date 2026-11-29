@@ -73,7 +73,7 @@ task_to_insert_task_hello_world( parsec_execution_stream_t *es,
                                PARSEC_DTD_ARG_END);
     }
     this_task->locals[0].value = i;
-    printf("Up to %d tasks out of %d tasks generated\n",
+    printf("Up to %" PARSEC_INDEX_PRI " tasks out of %d tasks generated\n",
            this_task->locals[0].value, n);
     return (i < n) ? PARSEC_HOOK_RETURN_AGAIN : PARSEC_HOOK_RETURN_DONE;
 }

@@ -2025,7 +2025,7 @@ parsec_task_snprintf( char* str, size_t size,
     index += snprintf( str + index, size - index, "%s(", tc->name );
     if( index >= size ) return str;
     for( ip = 0; ip < tc->nb_parameters; ip++ ) {
-        index += snprintf( str + index, size - index, "%s%d",
+        index += snprintf( str + index, size - index, "%s%" PARSEC_INDEX_PRI,
                            (ip == 0) ? "" : ", ",
                            task->locals[tc->params[ip]->context_index].value );
         if( index >= size ) return str;
@@ -2042,7 +2042,7 @@ parsec_task_snprintf( char* str, size_t size,
             }
         }
         index += snprintf( str + index, size - index,
-                           (is_param ? "%s%d" : "[%s%d]"),
+                           (is_param ? "%s%" PARSEC_INDEX_PRI : "[%s%" PARSEC_INDEX_PRI "]"),
                            (i == 0) ? "" : ", ",
                            task->locals[i].value );
         if( index >= size ) return str;
@@ -2077,7 +2077,7 @@ char* parsec_snprintf_assignments( char* str, size_t size,
     index += snprintf( str + index, size - index, "%s", tc->name );
     if( index >= size ) return str;
     for( ip = 0; ip < tc->nb_parameters; ip++ ) {
-        index += snprintf( str + index, size - index, "%s%d",
+        index += snprintf( str + index, size - index, "%s%" PARSEC_INDEX_PRI,
                            (ip == 0) ? "(" : ", ",
                            locals[tc->params[ip]->context_index].value );
         if( index >= size ) return str;
@@ -2089,7 +2089,7 @@ char* parsec_snprintf_assignments( char* str, size_t size,
 
 size_t parsec_destruct_dependencies(parsec_dependencies_t* d)
 {
-    int i;
+    parsec_index_t i;
     if( NULL == d ) return 0;
     size_t ret = sizeof(parsec_dependencies_t) + (d->max-d->min) * sizeof(parsec_dependencies_union_t);
     if( (d != NULL) && (d->flags & PARSEC_DEPENDENCIES_FLAG_NEXT) ) {
@@ -2923,26 +2923,28 @@ int parsec_getsimulationdate( parsec_context_t *parsec_context ){
 }
 #endif
 
-static int32_t parsec_expr_eval32(const parsec_expr_t *expr, parsec_task_t *context)
+/* The value of an expression that gives a task parameter */
+static parsec_index_t parsec_expr_eval_index(const parsec_expr_t *expr, parsec_task_t *context)
 {
     parsec_taskpool_t *tp = context->taskpool;
 
     assert( expr->op == PARSEC_EXPR_OP_INLINE );
-    return expr->inline_func32(tp, context->locals);
+    assert( expr->return_type == PARSEC_INDEX_RETURN_TYPE );
+    return expr->u_expr.v_func.func.PARSEC_INDEX_INLINE_FUNC(tp, context->locals);
 }
 
 static int parsec_debug_enumerate_next_in_execution_space(parsec_task_t *context,
                                                          int init, int li)
 {
     const parsec_task_class_t *tc = context->task_class;
-    int cur, max, incr, min;
+    parsec_index_t cur, max, incr, min;
 
     if( li == tc->nb_locals )
         return init; /* We did not find a new context */
 
-    min = parsec_expr_eval32(tc->locals[li]->min, context);
+    min = parsec_expr_eval_index(tc->locals[li]->min, context);
 
-    max = parsec_expr_eval32(tc->locals[li]->max, context);
+    max = parsec_expr_eval_index(tc->locals[li]->max, context);
     if ( min > max ) {
         return 0; /* There is no context starting with these locals */
     }
@@ -2962,7 +2964,7 @@ static int parsec_debug_enumerate_next_in_execution_space(parsec_task_t *context
         if( tc->locals[li]->expr_inc == NULL ) {
             incr = tc->locals[li]->cst_inc;
         } else {
-            incr = parsec_expr_eval32(tc->locals[li]->expr_inc, context);
+            incr = parsec_expr_eval_index(tc->locals[li]->expr_inc, context);
         }
 
         if( cur + incr > max ) {
