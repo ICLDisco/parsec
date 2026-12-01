@@ -41,6 +41,14 @@ installation instructions.
 .. _INSTALL.rst: https://github.com/icldisco/parsec/blob/master/INSTALL.rst
 
 
+Python Bindings
+---------------
+
+Python bindings for PaRSEC are provided by py-parsec, published on PyPI as
+``python-parsec``. See the Python Bindings section of INSTALL.rst_ for how to
+install them.
+
+
 Links and Community
 -------------------
 

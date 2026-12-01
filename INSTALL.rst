@@ -558,6 +558,44 @@ you want to target. See the Spack Readme for more details about selecting
 versions and customizing the installation spec.
 
 
+Python Bindings
+===============
+
+py-parsec_ provides Python bindings for PaRSEC. Task bodies are Python
+callables (NumPy, SciPy, ...) or C function pointers, and the same program
+runs on one process or under ``mpiexec``. The bindings are published on PyPI
+as python-parsec_ and install the ``py_parsec`` module:
+
+.. code:: bash
+
+  pip install python-parsec
+
+When it finds no installed PaRSEC, ``pip`` builds the PaRSEC bundled with
+py-parsec (a pinned ``master`` commit) and installs it inside the package.
+To build against an installed PaRSEC instead (a shared-library build, the
+default), point ``PARSEC_ROOT`` at its installation prefix:
+
+.. code:: bash
+
+  PARSEC_ROOT=/path/to/parsec/install pip install python-parsec
+
+With Spack (1.0 or later), the recipe in the py-parsec_ repository builds the
+bindings against Spack's PaRSEC and MPI; GPU support is chosen on the
+``parsec`` dependency (for instance ``^parsec+cuda cuda_arch=80``):
+
+.. code:: bash
+
+  git clone https://github.com/QingleiCao/py-parsec.git
+  spack repo add py-parsec/packaging/spack/spack_repo/py_parsec
+  spack install py-parsec
+
+See the py-parsec_ repository for the build options, the supported PaRSEC
+versions, and examples.
+
+.. _py-parsec: https://github.com/QingleiCao/py-parsec
+.. _python-parsec: https://pypi.org/project/python-parsec/
+
+
 Running with PaRSEC
 ===================
 
