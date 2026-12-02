@@ -59,6 +59,14 @@ static void jdf_generate_inline_c_functions(jdf_t* jdf);
 static const char *full_type[]  = { "int32_t", "int64_t", "float", "double", "const parsec_arena_datatype_t*" };
 static const char *short_type[] = {   "int32",   "int64", "float", "double", "const parsec_arena_datatype_t*" };
 
+/* The return type of an inline C function: an untyped one may compute a task
+ * parameter, so it returns a parsec_index_t (int, or int64_t with
+ * PARSEC_64BIT_INDICES) */
+static const char *inline_c_type(int type)
+{
+    return (PARSEC_RETURN_TYPE_INT32 == type) ? "parsec_index_t" : full_type[type];
+}
+
 /* C99 doesn't help us initialize a structure to zero easily */
 static const jdf_expr_t jdf_empty_expr;
 
@@ -327,7 +335,7 @@ static char* dump_globals(void** elem, void *arg)
 /**
  * dump_data:
  *   Dump a global symbol like
- *     #define data_of_ABC(A0, A1) (__parsec_tp->super.ABC->data_of(__parsec_tp->super.ABC, A0, A1))
+ *     #define data_of_ABC(A0, A1) (PARSEC_DC_DATA_OF(__parsec_tp->super.ABC, A0, A1))
  */
 static char* dump_data(void** elem, void *arg)
 {
@@ -340,8 +348,8 @@ static char* dump_data(void** elem, void *arg)
     for( i = 1; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", %s_d%d", data->dname, i );
     }
-    string_arena_add_string(sa, ")  (((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->data_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
-                            data->dname, data->dname);
+    string_arena_add_string(sa, ")  (PARSEC_DC_DATA_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
+                            data->dname);
     for( i = 0; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", (%s_d%d)", data->dname, i );
     }
@@ -378,7 +386,7 @@ static int expr_requires_assignment(const jdf_expr_t *expr, int inc_locals)
 /**
  * dump_rank:
  *   Dump a global symbol like
- *     #define rank_of_ABC(A0, A1) (__parsec_tp->super.ABC->rank_of(__parsec_tp->super.ABC, A0, A1))
+ *     #define rank_of_ABC(A0, A1) (PARSEC_DC_RANK_OF(__parsec_tp->super.ABC, A0, A1))
  */
 static char* dump_rank(void** elem, void *arg)
 {
@@ -391,8 +399,8 @@ static char* dump_rank(void** elem, void *arg)
     for( i = 1; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", %s_d%d", data->dname, i );
     }
-    string_arena_add_string(sa, ")  (((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->rank_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
-                            data->dname, data->dname);
+    string_arena_add_string(sa, ")  (PARSEC_DC_RANK_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s",
+                            data->dname);
     for( i = 0; i < data->nbparams; i++ ) {
         string_arena_add_string(sa, ", (%s_d%d)", data->dname, i );
     }
@@ -672,11 +680,11 @@ static char* dump_local_assignments( void** elem, void* arg )
 
     if( dos > 0 ) {
         string_arena_init(info->sa);
-        string_arena_add_string(info->sa, "const int %s = %s%s.value;", def->name, info->holder, def->name);
+        string_arena_add_string(info->sa, "const parsec_index_t %s = %s%s.value;", def->name, info->holder, def->name);
 #if 0
         jdf_expr_t* type_str = jdf_find_property( def->properties, "type", NULL );
         if( NULL == type_str ) {
-            string_arena_add_string(info->sa, "const int %s = %s%s.value;", def->name, info->holder, def->name);
+            string_arena_add_string(info->sa, "const parsec_index_t %s = %s%s.value;", def->name, info->holder, def->name);
         } else {
             expr_info_t expr_info = {.sa = info->sa, .prefix = "", .suffix = "", .assignments = "locals"};
             string_arena_add_string(info->sa, "const %s %s = %s%s.value;",
@@ -904,8 +912,10 @@ static char *dump_profiling_init(void **elem, void *arg)
 
     JDF_COUNT_LIST_ENTRIES(f->locals, jdf_variable_list_t, next, nb_locals);
     profiling_convertor_params = string_arena_new(64);
+    /* A C string concatenation: the type of a local comes from parsec_index.h */
     UTIL_DUMP_LIST_FIELD(profiling_convertor_params, f->locals, next, name, dump_string, NULL,
-                         PARSEC_TASK_PROF_INFO_CONVERTOR, ";", "{int32_t}", "{int32_t}");
+                         "\"" PARSEC_TASK_PROF_INFO_CONVERTOR, ";",
+                         "{\" PARSEC_INDEX_PROF_TYPE \"}", "{\" PARSEC_INDEX_PROF_TYPE \"}\"");
 
     string_arena_add_string(info->sa,
                             "#if defined(PARSEC_PROF_TRACE_PTG_INTERNAL_INIT)\n"
@@ -921,7 +931,7 @@ static char *dump_profiling_init(void **elem, void *arg)
     string_arena_add_string(info->sa,
                             "parsec_profiling_add_dictionary_keyword(\"%s::%s\", \"fill:%02X%02X%02X\",\n"
                             "                                       sizeof(parsec_task_prof_info_t)+%d*sizeof(parsec_assignment_t),\n"
-                            "                                       \"%s\",\n"
+                            "                                       %s,\n"
                             "                                       (int*)&__parsec_tp->super.super.profiling_array[START_KEY(%s_%s.task_class_id) /* %s start key */],\n"
                             "                                       (int*)&__parsec_tp->super.super.profiling_array[END_KEY(%s_%s.task_class_id) /* %s end key */]);\n",
                             jdf_basename, fname, R, G, B,
@@ -1579,7 +1589,7 @@ static void jdf_generate_structure(jdf_t *jdf)
             "struct __parsec_%s_internal_taskpool_s {\n"
             " parsec_%s_taskpool_t super;\n"
             " volatile int32_t sync_point;\n"
-            " volatile int32_t initial_number_tasks;\n"
+            " volatile parsec_task_count_t initial_number_tasks;\n"
             " parsec_task_t* startup_queue;\n",
             jdf_basename, jdf_basename, jdf_basename);
 
@@ -1587,8 +1597,8 @@ static void jdf_generate_structure(jdf_t *jdf)
     for(f = jdf->functions; f != NULL; f = f->next) {
         if( 0 == (f->user_defines & JDF_FUNCTION_HAS_UD_MAKE_KEY) ) {
             for(pl = f->parameters; pl != NULL; pl = pl->next) {
-                coutput("  int %s_%s_min;\n", f->fname, pl->name);
-                coutput("  int %s_%s_range;\n", f->fname, pl->name);
+                coutput("  parsec_index_t %s_%s_min;\n", f->fname, pl->name);
+                coutput("  parsec_index_t %s_%s_range;\n", f->fname, pl->name);
             }
         } else {
             coutput("  /* nothing for %s as it gets a user-defined make_key */\n",
@@ -1630,8 +1640,8 @@ static void jdf_generate_structure(jdf_t *jdf)
         coutput("/* Globals */\n%s\n", string_arena_get_string(sa1));
     }
 
-    coutput("static inline int parsec_imin(int a, int b) { return (a <= b) ? a : b; };\n\n"
-            "static inline int parsec_imax(int a, int b) { return (a >= b) ? a : b; };\n\n");
+    coutput("static inline parsec_index_t parsec_imin(parsec_index_t a, parsec_index_t b) { return (a <= b) ? a : b; };\n\n"
+            "static inline parsec_index_t parsec_imax(parsec_index_t a, parsec_index_t b) { return (a >= b) ? a : b; };\n\n");
 
     /**
      * Generate the inline_c functions as soon as possible, or they will not be usable
@@ -1669,11 +1679,12 @@ static void jdf_generate_structure(jdf_t *jdf)
         coutput("/* Dependency Tracking Allocation Macro */\n"
                 "#define ALLOCATE_DEP_TRACKING(DEPS, vMIN, vMAX, vNAME, FLAG)                  \\\n"
                 "do {                                                                          \\\n"
-                "  int _vmin = (vMIN);                                                         \\\n"
-                "  int _vmax = (vMAX);                                                         \\\n"
+                "  parsec_index_t _vmin = (vMIN);                                              \\\n"
+                "  parsec_index_t _vmax = (vMAX);                                              \\\n"
                 "  (DEPS) = (parsec_dependencies_t*)calloc(1, sizeof(parsec_dependencies_t) +  \\\n"
                 "                   (_vmax - _vmin) * sizeof(parsec_dependencies_union_t));    \\\n"
-                "  PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, \"Allocate %%d spaces for loop %%s (min %%d max %%d) 0x%%p\",    \\\n"
+                "  PARSEC_DEBUG_VERBOSE(20, parsec_debug_output,                                \\\n"
+                "           \"Allocate %%\" PARSEC_INDEX_PRI \" spaces for loop %%s (min %%\" PARSEC_INDEX_PRI \" max %%\" PARSEC_INDEX_PRI \") 0x%%p\", \\\n"
                 "           (_vmax - _vmin + 1), (vNAME), _vmin, _vmax, (void*)(DEPS));        \\\n"
                 "  (DEPS)->flags = PARSEC_DEPENDENCIES_FLAG_ALLOCATED | (FLAG);                \\\n"
                 "  (DEPS)->min = _vmin;                                                        \\\n"
@@ -1791,14 +1802,14 @@ static void jdf_generate_range_min_without_fn(const jdf_t *jdf, const jdf_expr_t
         assert(ld->ldef_index != -1);
         if( JDF_RANGE == ld->op )
             coutput("  { /* New scope for local definition '%s' */ \n"
-                    "    int %s = %s;\n"
+                    "    parsec_index_t %s = %s;\n"
                     "    %s->ldef[%d].value = %s;\n",
                     ld->alias,
                     ld->alias, dump_expr((void**)ld->jdf_ta1, &info),
                     asname, ld->ldef_index, ld->alias);
         else
              coutput("  { /* New scope for local definition '%s' */ \n"
-                     "    int %s = %s;\n"
+                     "    parsec_index_t %s = %s;\n"
                      "    %s->ldef[%d].value = %s;\n",
                      ld->alias,
                      ld->alias, dump_expr((void**)ld, &info),
@@ -1816,6 +1827,22 @@ static void jdf_generate_range_min_without_fn(const jdf_t *jdf, const jdf_expr_t
     string_arena_free(sa);
 }
 
+/**
+ * The expression object of a function %name%_fct that returns a task
+ * parameter: its type is parsec_index_t, int or int64_t depending on
+ * PARSEC_64BIT_INDICES.
+ */
+static void jdf_generate_index_expr_struct(const char *name)
+{
+    coutput("static const parsec_expr_t %s = {\n"
+            "  .op = PARSEC_EXPR_OP_INLINE,\n"
+            "  .u_expr.v_func = { .type = PARSEC_INDEX_RETURN_TYPE,\n"
+            "                     .func = { .PARSEC_INDEX_INLINE_FUNC = (parsec_expr_op_index_inline_func_t)%s_fct }\n"
+            "                   }\n"
+            "};\n",
+            name, name);
+}
+
 static void jdf_generate_range_min(const jdf_t *jdf, const jdf_function_entry_t *f, const jdf_expr_t *expr,
                                    const char *fn_name)
 {
@@ -1823,9 +1850,9 @@ static void jdf_generate_range_min(const jdf_t *jdf, const jdf_function_entry_t 
     string_arena_t *sa = string_arena_new(64);
     string_arena_t *sa2 = string_arena_new(64);
 
-    coutput("static inline int32_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
+    coutput("static inline parsec_index_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
             "{\n"
-            "  int32_t __parsec_ret;\n",
+            "  parsec_index_t __parsec_ret;\n",
             fn_name, jdf_basename, parsec_get_name(jdf, f, "parsec_assignment_t"));
 
     ai.sa = sa;
@@ -1842,13 +1869,7 @@ static void jdf_generate_range_min(const jdf_t *jdf, const jdf_function_entry_t 
             "  return __parsec_ret;\n"
             "}\n");
 
-    coutput("static const parsec_expr_t %s = {\n"
-            "  .op = PARSEC_EXPR_OP_INLINE,\n"
-            "  .u_expr.v_func = { .type = %s, /* PARSEC_RETURN_TYPE_INT32 */\n"
-            "                     .func = { .inline_func_int32 = (parsec_expr_op_int32_inline_func_t)%s_fct }\n"
-            "                   }\n"
-            "};\n",
-            fn_name, enum_type_name(0), fn_name);
+    jdf_generate_index_expr_struct(fn_name);
 }
 
 static void jdf_generate_range_max(const jdf_t *jdf, const jdf_function_entry_t *f, const jdf_expr_t *expr,
@@ -1865,9 +1886,9 @@ static void jdf_generate_range_max(const jdf_t *jdf, const jdf_function_entry_t 
     info.suffix = "";
     info.assignments = "locals";
 
-    coutput("static inline int32_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
+    coutput("static inline parsec_index_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
             "{\n"
-            "  int32_t __parsec_ret;\n",
+            "  parsec_index_t __parsec_ret;\n",
             fn_name, jdf_basename, parsec_get_name(jdf, f, "parsec_assignment_t"));
 
     ai.sa = sa;
@@ -1881,14 +1902,14 @@ static void jdf_generate_range_max(const jdf_t *jdf, const jdf_function_entry_t 
         assert(ld->ldef_index != -1);
         if( JDF_RANGE == ld->op )
             coutput("  { /* New scope for local definition '%s' */ \n"
-                    "    int %s = %s;\n"
+                    "    parsec_index_t %s = %s;\n"
                     "    locals->ldef[%d].value = %s;\n",
                     ld->alias,
                     ld->alias, dump_expr((void**)ld->jdf_ta2, &info),
                     ld->ldef_index, ld->alias);
         else
             coutput("  { /* New scope for local definition '%s' */ \n"
-                    "    int %s = %s;\n"
+                    "    parsec_index_t %s = %s;\n"
                     "    locals->ldef[%d].value = %s;\n",
                     ld->alias,
                     ld->alias, dump_expr((void**)ld, &info),
@@ -1905,13 +1926,7 @@ static void jdf_generate_range_max(const jdf_t *jdf, const jdf_function_entry_t 
             "  return __parsec_ret;\n"
             "}\n");
 
-    coutput("static const parsec_expr_t %s = {\n"
-            "  .op = PARSEC_EXPR_OP_INLINE,\n"
-            "  .u_expr.v_func = { .type = %s, /* PARSEC_RETURN_TYPE_INT32 */\n"
-            "                     .func = { .inline_func_int32 = (parsec_expr_op_int32_inline_func_t)%s_fct }\n"
-            "                   }\n"
-            "};\n",
-            fn_name, enum_type_name(0), fn_name);
+    jdf_generate_index_expr_struct(fn_name);
 
     string_arena_free(sa);
     string_arena_free(sa2);
@@ -1931,9 +1946,9 @@ static void jdf_generate_range_increment(const jdf_t *jdf, const jdf_function_en
     info.suffix = "";
     info.assignments = "locals";
 
-    coutput("static inline int32_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
+    coutput("static inline parsec_index_t %s_fct(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *locals)\n"
             "{\n"
-            "  int32_t __parsec_ret;\n",
+            "  parsec_index_t __parsec_ret;\n",
             fn_name, jdf_basename, parsec_get_name(jdf, f, "parsec_assignment_t"));
 
     ai.sa = sa;
@@ -1946,7 +1961,7 @@ static void jdf_generate_range_increment(const jdf_t *jdf, const jdf_function_en
     for(ld = jdf_expr_lv_first(expr->local_variables); NULL != ld; ld = jdf_expr_lv_next(expr->local_variables, ld)) {
         assert(-1 != ld->ldef_index);
         coutput("  { /* New scope for local index '%s' */ \n"
-                "    int %s = locals->ldef[%d].value;\n",
+                "    parsec_index_t %s = locals->ldef[%d].value;\n",
                 ld->alias,
                 ld->alias, ld->ldef_index);
         if( JDF_RANGE == ld->op )
@@ -1963,20 +1978,19 @@ static void jdf_generate_range_increment(const jdf_t *jdf, const jdf_function_en
             "  return __parsec_ret;\n"
             "}\n");
 
-    coutput("static const parsec_expr_t %s = {\n"
-            "  .op = PARSEC_EXPR_OP_INLINE,\n"
-            "  .u_expr.v_func = { .type = %s, /* PARSEC_RETURN_TYPE_INT32 */\n"
-            "                     .func = { .inline_func_int32 = (parsec_expr_op_int32_inline_func_t)%s_fct }\n"
-            "                   }\n"
-            "};\n",
-            fn_name, enum_type_name(0), fn_name);
+    jdf_generate_index_expr_struct(fn_name);
 
     string_arena_free(sa);
     string_arena_free(sa2);
 }
 
+/**
+ * is_index: the expression gives the value of a local of the task class (a
+ * range bound, an increment or a definition), so its function returns a
+ * parsec_index_t. Guards, priorities and properties keep their own types.
+ */
 static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_t *f,
-                                     jdf_expr_t *e, const char *name)
+                                     jdf_expr_t *e, const char *name, int is_index)
 {
     if (NULL != JDF_OBJECT_ONAME(e)) return;
 
@@ -2012,6 +2026,10 @@ static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_
                     "};\n",
                     JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e));
         }
+    } else if( is_index && (e->op == JDF_C_CODE || e->op == JDF_CST) &&
+               (PARSEC_RETURN_TYPE_INT32 == e->jdf_type) ) {
+        jdf_generate_function_without_expression(jdf, f, e, JDF_OBJECT_ONAME(e), "_fct", "parsec_index_t");
+        jdf_generate_index_expr_struct(JDF_OBJECT_ONAME(e));
     } else if (e->op == JDF_C_CODE || e->op == JDF_CST) {
         jdf_generate_function_without_expression(jdf, f, e, JDF_OBJECT_ONAME(e), "_fct", full_type[e->jdf_type]);
 
@@ -2022,6 +2040,9 @@ static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_
                 "                   }\n"
                 "};\n", JDF_OBJECT_ONAME(e), enum_type_name(e->jdf_type), short_type[e->jdf_type],
                 short_type[e->jdf_type], JDF_OBJECT_ONAME(e));
+    } else if( is_index ) {
+        jdf_generate_function_without_expression(jdf, f, e, JDF_OBJECT_ONAME(e), "_fct", "parsec_index_t");
+        jdf_generate_index_expr_struct(JDF_OBJECT_ONAME(e));
     } else {
         jdf_generate_function_without_expression(jdf, f, e, JDF_OBJECT_ONAME(e), "_fct", "int");
 
@@ -2076,7 +2097,7 @@ static void jdf_generate_affinity( const jdf_t *jdf, const jdf_function_entry_t 
             "%s\n"
             "  ref->dc = (parsec_data_collection_t *)"TASKPOOL_GLOBAL_PREFIX"_g_%s;\n"
             "  /* Compute data key */\n"
-            "  ref->key = ref->dc->data_key(ref->dc, %s);\n"
+            "  ref->key = PARSEC_DC_DATA_KEY(ref->dc, %s);\n"
             "  return 1;\n"
             "}\n",
             UTIL_DUMP_LIST(sa1, f->locals, next,
@@ -2115,7 +2136,7 @@ static void jdf_generate_initfinal_data_for_call(const jdf_call_t *call,
                                 "%s    refs[__flow_nb].dc = __d;\n",
                                 indent(il), call->func_or_mem,
                                 indent(il));
-        string_arena_add_string(sa, "%s    refs[__flow_nb].key = __d->data_key(__d, %s);\n"
+        string_arena_add_string(sa, "%s    refs[__flow_nb].key = PARSEC_DC_DATA_KEY(__d, %s);\n"
                                 "%s    __flow_nb++;\n",
                                 indent(il), UTIL_DUMP_LIST(sa1, call->parameters, next,
                                                            dump_expr, (void*)&info,
@@ -2295,24 +2316,24 @@ static void jdf_generate_symbols( const jdf_t *jdf, const jdf_function_entry_t *
         if( v->expr->op == JDF_RANGE ) {
             sprintf(exprname, "minexpr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".min = &%s, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr->jdf_ta1, exprname);
+            jdf_generate_expression(jdf, f, v->expr->jdf_ta1, exprname, 1);
 
             sprintf(exprname, "maxexpr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".max = &%s, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr->jdf_ta2, exprname);
+            jdf_generate_expression(jdf, f, v->expr->jdf_ta2, exprname, 1);
 
             if( v->expr->jdf_ta3->op == JDF_CST ) {
                 string_arena_add_string(sa, ".cst_inc = %d, .expr_inc = NULL, ", v->expr->jdf_ta3->jdf_cst);
             } else {
                 sprintf(exprname, "incexpr_of_%s", JDF_OBJECT_ONAME(v));
                 string_arena_add_string(sa, ".cst_inc = 0, .expr_inc = &%s, ", exprname);
-                jdf_generate_expression(jdf, f, v->expr->jdf_ta3, exprname);
+                jdf_generate_expression(jdf, f, v->expr->jdf_ta3, exprname, 1);
             }
         } else {
             sprintf(exprname, "expr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".min = &%s, ", exprname);
             string_arena_add_string(sa, ".max = &%s, .cst_inc = 0, .expr_inc = NULL, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr, exprname);
+            jdf_generate_expression(jdf, f, v->expr, exprname, 1);
         }
 
         if( jdf_symbol_is_global(jdf->globals, v->name) ) {
@@ -2397,7 +2418,7 @@ static void jdf_generate_ctl_gather_compute(const jdf_t *jdf, const jdf_function
             if( ld == call->local_defs ) {
                 depdone=1;
             } else {
-                coutput("%s  int %s = "JDF2C_NAMESPACE"_tmp_locals.ldef[%d].value;\n"
+                coutput("%s  parsec_index_t %s = "JDF2C_NAMESPACE"_tmp_locals.ldef[%d].value;\n"
                         "%s  (void)%s;\n",
                         indent(nbopen), ld->alias, ld->ldef_index,
                         indent(nbopen), ld->alias);
@@ -2406,7 +2427,7 @@ static void jdf_generate_ctl_gather_compute(const jdf_t *jdf, const jdf_function
         }
         if( ld->op == JDF_RANGE ) {
             coutput("%s  {\n"
-                    "%s    int %s;\n"
+                    "%s    parsec_index_t %s;\n"
                     "%s    for(%s  = %s;\n"
                     "%s        %s <= %s;\n"
                     "%s        %s += %s) {\n"
@@ -2420,7 +2441,7 @@ static void jdf_generate_ctl_gather_compute(const jdf_t *jdf, const jdf_function
             nbopen+=2;
         } else {
             coutput("%s  {\n"
-                    "%s    int %s = "JDF2C_NAMESPACE"_tmp_locals.ldef[%d].value = %s;\n",
+                    "%s    parsec_index_t %s = "JDF2C_NAMESPACE"_tmp_locals.ldef[%d].value = %s;\n",
                     indent(nbopen),
                     indent(nbopen), ld->alias, ld->ldef_index, dump_expr( (void**)ld, &info1 ));
             nbopen+=1;
@@ -2430,7 +2451,7 @@ static void jdf_generate_ctl_gather_compute(const jdf_t *jdf, const jdf_function
     for(pl = targetf->parameters, le = params; NULL != le; pl = pl->next, le = le->next) {
         if( le->op == JDF_RANGE ) {
             coutput("%s  {\n"
-                    "%s    int %s_%s;\n"
+                    "%s    parsec_index_t %s_%s;\n"
                     "%s    for(%s_%s  = %s;\n"
                     "%s        %s_%s <= %s;\n"
                     "%s        %s_%s += %s) {\n",
@@ -2441,7 +2462,7 @@ static void jdf_generate_ctl_gather_compute(const jdf_t *jdf, const jdf_function
                     indent(nbopen), targetf->fname, pl->name, dump_expr( (void**)le->jdf_ta3, &info3 ));
             nbopen+=2;
         } else {
-            coutput("%s  int %s_%s = %s;\n"
+            coutput("%s  parsec_index_t %s_%s = %s;\n"
                     "%s  (void)%s_%s;\n",
                     indent(nbopen), targetf->fname, pl->name, dump_expr( (void**)le, &info1 ),
                     indent(nbopen), targetf->fname, pl->name);
@@ -2698,7 +2719,7 @@ static int jdf_generate_dataflow( const jdf_t *jdf, const jdf_function_entry_t* 
             sprintf(sep, ",\n ");
         } else if( dl->guard->guard_type == JDF_GUARD_BINARY ) {
             sprintf(condname, "expr_of_cond_for_%s", JDF_OBJECT_ONAME(dl));
-            jdf_generate_expression(jdf, f, dl->guard->guard, condname);
+            jdf_generate_expression(jdf, f, dl->guard->guard, condname, 0);
             sprintf(condname, "&expr_of_cond_for_%s", JDF_OBJECT_ONAME(dl));
             indepnorange = jdf_generate_dependency(jdf, flow, dl, dl->guard->calltrue,
                                                    JDF_OBJECT_ONAME(dl), condname, f) && indepnorange;
@@ -2709,7 +2730,7 @@ static int jdf_generate_dataflow( const jdf_t *jdf, const jdf_function_entry_t* 
 
             sprintf(depname, "%s_iftrue", JDF_OBJECT_ONAME(dl));
             sprintf(condname, "expr_of_cond_for_%s", depname);
-            jdf_generate_expression(jdf, f, dl->guard->guard, condname);
+            jdf_generate_expression(jdf, f, dl->guard->guard, condname, 0);
             sprintf(condname, "&expr_of_cond_for_%s", depname);
             indepnorange = jdf_generate_dependency(jdf, flow, dl, dl->guard->calltrue, depname, condname, f) && indepnorange;
             string_arena_add_string(psa, "%s&%s", sep, depname);
@@ -2719,7 +2740,7 @@ static int jdf_generate_dataflow( const jdf_t *jdf, const jdf_function_entry_t* 
             sprintf(condname, "expr_of_cond_for_%s", depname);
             not.op = JDF_NOT;
             not.jdf_ua = dl->guard->guard;
-            jdf_generate_expression(jdf, f, &not, condname);
+            jdf_generate_expression(jdf, f, &not, condname, 0);
             sprintf(condname, "&expr_of_cond_for_%s", depname);
             indepnorange = jdf_generate_dependency(jdf, flow, dl, dl->guard->callfalse, depname, condname, f) && indepnorange;
             string_arena_add_string(psa, "%s&%s", sep, depname);
@@ -2964,7 +2985,7 @@ static void jdf_generate_direct_input_conditions(const jdf_t *jdf, const jdf_fun
                     ld != NULL; ld = jdf_expr_lv_next(dep->guard->guard->local_variables, ld)) {
                     assert(NULL != ld->alias);
                     assert(-1 != ld->ldef_index);
-                    coutput("    int %s;\n", ld->alias);
+                    coutput("    parsec_index_t %s;\n", ld->alias);
                     if(JDF_RANGE == ld->op) {
                         coutput("    for( %s = %s;",
                                 ld->alias, dump_expr((void**)ld->jdf_ta1, &info));
@@ -3076,7 +3097,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             jdf_basename, jdf_basename);
 
     for(vl = f->locals; vl != NULL; vl = vl->next)
-        coutput("  int %s = this_task->locals.%s.value;  /* retrieve value saved during the last iteration */\n", vl->name, vl->name);
+        coutput("  parsec_index_t %s = this_task->locals.%s.value;  /* retrieve value saved during the last iteration */\n", vl->name, vl->name);
 
     coutput("  for(int _i = 0; _i < context->nb_vp; pready_ring[_i++] = NULL );\n"
             "  if( 0 != this_task->locals.reserved[0].value ) {\n"
@@ -3110,7 +3131,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
                 assert(NULL != ld->alias);
                 if( ld->op == JDF_RANGE ) {
                     coutput("%s  { /* block for the local variable '%s' */\n"
-                            "%s    int %s;\n"
+                            "%s    parsec_index_t %s;\n"
                             "%s    for( %s = %s;",
                             indent(nesting), ld->alias,
                             indent(nesting), ld->alias,
@@ -3163,7 +3184,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
     jdf_generate_direct_input_conditions(jdf, f, f->dataflow);
 
     coutput("%s  if( NULL != ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of ) {\n"
-            "%s    vpid = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
+            "%s    vpid = PARSEC_DC_VPID_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
             "%s    if( vpid >= context->nb_vp ) {\n"
             "%s       char tmp[128];\n"
             "%s       parsec_output(parsec_debug_output, \"VPID %%d for task %%s is too large (> %%d the number of VP in the context)\",\n"
@@ -3176,7 +3197,7 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             "%s  }\n"
             "%s  new_task = (%s*)parsec_thread_mempool_allocate( context->virtual_processes[vpid]->execution_streams[0]->context_mempool );\n",
             indent(nesting), f->predicate->func_or_mem,
-            indent(nesting), f->predicate->func_or_mem, f->predicate->func_or_mem,
+            indent(nesting), f->predicate->func_or_mem,
             UTIL_DUMP_LIST(sa2, f->predicate->parameters, next,
                            dump_expr, (void*)&info1,
                            "", "", ", ", ""),
@@ -3411,9 +3432,9 @@ static  void jdf_generate_deps_key_functions(const jdf_t *jdf, const jdf_functio
 
         for(vl = f->locals; vl != NULL; vl = vl->next) {
             if( local_is_parameter(f, vl) != NULL ) {
-                coutput("  int %s = (__parsec_key) %% __parsec_tp->%s_%s_range + __parsec_tp->%s_%s_min;\n",
+                coutput("  parsec_index_t %s = (__parsec_key) %% __parsec_tp->%s_%s_range + __parsec_tp->%s_%s_min;\n",
                             vl->name, f->fname, vl->name, f->fname, vl->name);
-                string_arena_add_string(sa_format, "%s%%d", first_param?"":", ");
+                string_arena_add_string(sa_format, "%s%%\" PARSEC_INDEX_PRI \"", first_param?"":", ");
                 string_arena_add_string(sa_params, "%s%s", first_param?"":", ", vl->name);
                 first_param = 0;
                 coutput("  __parsec_key = __parsec_key / __parsec_tp->%s_%s_range;\n",
@@ -3424,7 +3445,7 @@ static  void jdf_generate_deps_key_functions(const jdf_t *jdf, const jdf_functio
                  * the min expression of the parameters might depend on them. If
                  * this is not the case, a quick "(void)" removes the warning.
                  */
-                coutput("  int %s = %s;\n"
+                coutput("  parsec_index_t %s = %s;\n"
                         "  (void)%s;\n",
                         vl->name, dump_expr((void**)vl->expr, &info), vl->name);
             }
@@ -3448,6 +3469,35 @@ static  void jdf_generate_deps_key_functions(const jdf_t *jdf, const jdf_functio
             "   .key_hash  = parsec_hash_table_generic_64bits_key_hash\n"
             "};\n"
             "\n", sname, sname);
+}
+
+/**
+ * make_key multiplies the parameter ranges of a task class: when they
+ * multiply past 2^64, it gives one key to different tasks. Check it once,
+ * when internal_init has set the ranges.
+ */
+static void jdf_generate_make_key_range_check(const jdf_function_entry_t *f)
+{
+    jdf_param_list_t *pl;
+
+    if( NULL == f->parameters ) return;
+    /* A class with no task on this rank keeps a range <= 0: it makes no key */
+    coutput("%s"
+            "  {\n"
+            "    uint64_t __parsec_keys = 1;\n"
+            "    int __parsec_overflow = 0, __parsec_no_task = 0;\n", "#if defined(PARSEC_64BIT_INDICES)\n");
+    for(pl = f->parameters; NULL != pl; pl = pl->next) {
+        coutput("    if( __parsec_tp->%s_%s_range <= 0 ) __parsec_no_task = 1;\n"
+                "    else if( __parsec_keys > UINT64_MAX / (uint64_t)__parsec_tp->%s_%s_range ) __parsec_overflow = 1;\n"
+                "    else __parsec_keys *= (uint64_t)__parsec_tp->%s_%s_range;\n",
+                f->fname, pl->name, f->fname, pl->name, f->fname, pl->name);
+    }
+    coutput("    if( __parsec_overflow && !__parsec_no_task ) {\n"
+            "      parsec_fatal(\"%s: the parameter ranges of the task class %s do not fit in a parsec_key_t\");\n"
+            "    }\n"
+            "  }\n"
+            "%s",
+            jdf_basename, f->fname, "#endif  /* defined(PARSEC_64BIT_INDICES) */\n");
 }
 
 static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entry_t *f, const char *fname)
@@ -3496,7 +3546,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
             jdf_basename, jdf_basename);
 
     if(need_to_count_tasks) {
-        coutput("  int32_t nb_tasks = 0, saved_nb_tasks = 0;\n");
+        coutput("  parsec_task_count_t nb_tasks = 0, saved_nb_tasks = 0;\n");
         /* prepare the epilog output to prevent compiler from complaining about initialized but unused data */
         string_arena_add_string(sa_end, "(void)saved_nb_tasks;\n");
     }
@@ -3507,8 +3557,8 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                 continue;
             if(vl->expr->op != JDF_RANGE && vl->expr->local_variables == NULL)
                 continue;
-            coutput("int32_t __%s_min = 0x7fffffff, __%s_max = 0;", vl->name, vl->name);
-            coutput("int32_t %s%s_min = 0x7fffffff, %s%s_max = 0;",
+            coutput("parsec_index_t __%s_min = PARSEC_INDEX_MAX, __%s_max = 0;", vl->name, vl->name);
+            coutput("parsec_index_t %s%s_min = PARSEC_INDEX_MAX, %s%s_max = 0;",
                     JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name);
             /* prepare the epilog output to prevent compiler from complaining about initialized but unused data */
             string_arena_add_string(sa_end, "(void)__%s_min; (void)__%s_max;",
@@ -3526,12 +3576,12 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
         }
         coutput("%s",
                 UTIL_DUMP_LIST_FIELD(sa1, f->locals, next, name, dump_string, NULL,
-                                     "  int32_t ", " ", ", ", ";\n"));
+                                     "  parsec_index_t ", " ", ", ", ";\n"));
         for(l2p_item = l2p; NULL != l2p_item; l2p_item = l2p_item->next) {
             vl = l2p_item->vl; assert(NULL != vl);
 
             if(vl->expr->op == JDF_RANGE || NULL != vl->expr->local_variables) {
-                coutput("  int32_t %s%s_start, %s%s_end, %s%s_inc;\n", JDF2C_NAMESPACE, vl->name,
+                coutput("  parsec_index_t %s%s_start, %s%s_end, %s%s_inc;\n", JDF2C_NAMESPACE, vl->name,
                         JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name );
                 /* prepare the epilog output to prevent compiler from complaining about initialized but unused data */
                 string_arena_add_string(sa_end, "  (void)%s%s_start; (void)%s%s_end; (void)%s%s_inc;",
@@ -3605,7 +3655,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                     assert(-1 != ld->ldef_index);
                     if( ld->op == JDF_RANGE ) {
                         coutput("%s  { /* block for the local variable '%s' */\n"
-                                "%s    int %s;\n"
+                                "%s    parsec_index_t %s;\n"
                                 "%s    for(assignments.ldef[%d].value = %s = %s;",
                                 indent(nesting), ld->alias,
                                 indent(nesting), ld->alias,
@@ -3616,7 +3666,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                         nesting+=2;
                     } else {
                         coutput("%s  { /* block for the local variable '%s' */\n"
-                                "%s    int %s = assignments.ldef[%d].value = %s;\n",
+                                "%s    parsec_index_t %s = assignments.ldef[%d].value = %s;\n",
                                 indent(nesting), ld->alias,
                                 indent(nesting), ld->alias, ld->ldef_index, dump_expr((void**)ld, &info));
                         nesting++;
@@ -3693,7 +3743,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
              */
             if( need_to_count_tasks ) {
                 coutput("%s  if( saved_nb_tasks != nb_tasks ) {\n", indent(nesting));
-                coutput("%s    PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, \"Allocating dependencies array for %s (partial nb_tasks = %%d)\", nb_tasks);\n",
+                coutput("%s    PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, \"Allocating dependencies array for %s (partial nb_tasks = %%\" PARSEC_TASK_COUNT_PRI \")\", nb_tasks);\n",
                         indent(nesting), f->fname);
             }
 
@@ -3761,7 +3811,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
 
         if(need_to_count_tasks) {
             coutput("%s   if( 0 != nb_tasks ) {\n"
-                    "%s     (void)parsec_atomic_fetch_add_int32(&__parsec_tp->initial_number_tasks, nb_tasks);\n"
+                    "%s     (void)parsec_atomic_fetch_add_task_count(&__parsec_tp->initial_number_tasks, nb_tasks);\n"
                     "%s   }\n",
                     indent(nesting),
                     indent(nesting),
@@ -3781,6 +3831,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                     coutput("  __parsec_tp->%s_%s_range = 1;  /* single value, not a range */\n", f->fname, pl->name);
                 }
             }
+            jdf_generate_make_key_range_check(f);
         }
     }
     /* If this startup task belongs to a task class that has the potential to generate initial tasks,
@@ -3832,7 +3883,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
      * No longer only when if( !(f->flags & JDF_FUNCTION_FLAG_NO_SUCCESSORS) )
      */
     coutput("  __parsec_tp->repositories[%d] = data_repo_create_nothreadsafe(%s, %s, (parsec_taskpool_t*)__parsec_tp, %d);\n",
-            f->task_class_id, need_to_count_tasks ? "nb_tasks" : "PARSEC_DEFAULT_DATAREPO_HASH_LENGTH",
+            f->task_class_id, need_to_count_tasks ? "PARSEC_TASK_COUNT_HINT(nb_tasks)" : "PARSEC_DEFAULT_DATAREPO_HASH_LENGTH",
             jdf_property_get_string(f->properties, JDF_PROP_UD_HASH_STRUCT_NAME, NULL),
             idx );
 
@@ -4087,7 +4138,7 @@ static void jdf_generate_function_properties( const jdf_t *jdf, jdf_function_ent
         }
 
         sprintf(prefix, "property_%d_%s_of_%s_%s_as_expr", i, cp->name, jdf_basename, f->fname);
-        jdf_generate_expression(jdf, f, cp->expr, prefix);
+        jdf_generate_expression(jdf, f, cp->expr, prefix, 0);
         string_arena_add_string(sa2, "  {.name = \"%s\", .expr = &%s},\n", cp->name, prefix);
         i++;
     }
@@ -4224,7 +4275,7 @@ static void jdf_generate_one_function( const jdf_t *jdf, jdf_function_entry_t *f
 
     if( NULL != f->priority ) {
         sprintf(prefix, "priority_of_%s_%s_as_expr", jdf_basename, f->fname);
-        jdf_generate_expression(jdf, f, f->priority, prefix);
+        jdf_generate_expression(jdf, f, f->priority, prefix, 0);
         string_arena_add_string(sa, "  .priority = &%s,\n", prefix);
     } else {
         string_arena_add_string(sa, "  .priority = NULL,\n");
@@ -5025,13 +5076,13 @@ static char *jdf_create_code_assignments_calls(string_arena_t *sa, int spaces,
       if( NULL == pl ) {
           /* It is a value. Let's dump it's expression in the destination context */
           string_arena_add_string(sa,
-                                  "%sconst int %s%s = %s->%s.value = %s; (void)%s%s;\n",
+                                  "%sconst parsec_index_t %s%s = %s->%s.value = %s; (void)%s%s;\n",
                                   indent(spaces), f->fname, vl->name, name, vl->name, dump_expr((void**)vl->expr, &infodst), f->fname, vl->name);
       } else {
           /* It is a parameter. Let's dump it's expression in the source context */
           assert(el != NULL);
           string_arena_add_string(sa,
-                                  "%sconst int %s%s = %s->%s.value = %s; (void)%s%s;\n",
+                                  "%sconst parsec_index_t %s%s = %s->%s.value = %s; (void)%s%s;\n",
                                   indent(spaces), f->fname, vl->name, name, vl->name, dump_expr((void**)el, &infosrc), f->fname, vl->name);
       }
   }
@@ -6578,12 +6629,12 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
                 "#if defined(PARSEC_PROF_TRACE)\n"
                 "  this_task->prof_info.desc = (parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s;\n"
                 "  this_task->prof_info.priority = this_task->priority;\n"
-                "  this_task->prof_info.data_id   = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->data_key((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
+                "  this_task->prof_info.data_id   = PARSEC_DC_DATA_KEY((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
                 "  this_task->prof_info.task_class_id = this_task->task_class->task_class_id;\n"
                 "  this_task->prof_info.task_return_code = -1;\n"
                 "#endif  /* defined(PARSEC_PROF_TRACE) */\n",
                 f->predicate->func_or_mem,
-                f->predicate->func_or_mem, f->predicate->func_or_mem,
+                f->predicate->func_or_mem,
                 UTIL_DUMP_LIST(sa3, f->predicate->parameters, next,
                                dump_expr, (void*)&linfo,
                                "", "", ", ", "") );
@@ -7415,7 +7466,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
                 dep_ld = jdf_expr_lv_next(dep->local_defs, dep_ld);
                 continue; /* This local define was already issued as part of the dep */
             }
-            string_arena_add_string(sa_open, "%s%sint %s;\n", prefix, indent(nbopen), ld->alias);
+            string_arena_add_string(sa_open, "%s%sparsec_index_t %s;\n", prefix, indent(nbopen), ld->alias);
             if(JDF_RANGE == ld->op) {
                 string_arena_add_string(sa_open,
                                         "%s%sfor( %s = %s;",
@@ -7453,7 +7504,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
              */
             assert(el == NULL);
             string_arena_add_string(sa_open,
-                                    "%s%sconst int %s_%s = %s;\n",
+                                    "%s%sconst parsec_index_t %s_%s = %s;\n",
                                     prefix, indent(nbopen), targetf->fname, vl->name, dump_expr((void**)vl->expr, &dest_info));
             string_arena_add_string(sa_open, "%s%sassert(&%s.locals[%d].value == &ncc->locals.%s.value);\n",
                                     prefix, indent(nbopen), var, i, vl->name);
@@ -7489,7 +7540,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
                         continue; /* This local define was already issued above as part of the call */
                     }
                     string_arena_add_string(sa_open, "%s%s  {\n"
-                                            "%s%s    int %s;\n",
+                                            "%s%s    parsec_index_t %s;\n",
                                             prefix, indent(nbopen),
                                             prefix, indent(nbopen), ld->alias);
                     nbopen++;
@@ -7514,7 +7565,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
 
             if( JDF_RANGE == el->op ) {
                 string_arena_add_string(sa_open,
-                                        "%s%sint %s_%s;\n",
+                                        "%s%sparsec_index_t %s_%s;\n",
                                         prefix, indent(nbopen), targetf->fname, nl->name);
 
                 string_arena_add_string(sa_open,
@@ -7527,7 +7578,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
                 nbopen++;
             } else {
                 string_arena_add_string(sa_open,
-                                        "%s%sconst int %s_%s = %s;\n",
+                                        "%s%sconst parsec_index_t %s_%s = %s;\n",
                                         prefix, indent(nbopen), targetf->fname, nl->name, dump_expr((void**)el, &local_info));
             }
 
@@ -7571,9 +7622,9 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
     string_arena_add_string(sa_open,
                             "%s%s  if( (NULL != es) && (rank_dst == es->virtual_process->parsec_context->my_rank) )\n"
                             "#endif /* DISTRIBUTED */\n"
-                            "%s%s    vpid_dst = ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->vpid_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n",
+                            "%s%s    vpid_dst = PARSEC_DC_VPID_OF((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n",
                             prefix, indent(nbopen),
-                            prefix, indent(nbopen), targetf->predicate->func_or_mem, targetf->predicate->func_or_mem,
+                            prefix, indent(nbopen), targetf->predicate->func_or_mem,
                             UTIL_DUMP_LIST(sa2, targetf->predicate->parameters, next,
                                            dump_expr, (void*)&dest_info,
                                            "", "", ", ", ""));
@@ -7891,7 +7942,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                 for(ld = jdf_expr_lv_first(dl->local_defs); ld != NULL; ld = jdf_expr_lv_next(dl->local_defs, ld)) {
                     assert(NULL != ld->alias);
                     assert(-1 != ld->ldef_index);
-                    string_arena_add_string(sa_coutput, "%s  int %s;\n", indent(nb_open_ldef), ld->alias);
+                    string_arena_add_string(sa_coutput, "%s  parsec_index_t %s;\n", indent(nb_open_ldef), ld->alias);
                     if(JDF_RANGE == ld->op) {
                         string_arena_add_string(sa_coutput,
                                                 "%s  for( %s = %s;",
@@ -8111,7 +8162,7 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
             coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments)\n"
                     "{\n"
                     "  (void)__parsec_tp;\n",
-                    full_type[expr->jdf_type],
+                    inline_c_type(expr->jdf_type),
                     expr->jdf_c_code.fname, jdf_basename,
                     parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"));
         }
@@ -8125,7 +8176,7 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
         for(lbv = jdf_expr_lv_first(expr->local_variables); NULL != lbv; lbv = jdf_expr_lv_next(expr->local_variables, lbv)) {
             assert(NULL != lbv->alias);
             assert(-1 != lbv->ldef_index);
-            coutput("  const int %s = assignments->ldef[%d].value;\n", lbv->alias, lbv->ldef_index);
+            coutput("  const parsec_index_t %s = assignments->ldef[%d].value;\n", lbv->alias, lbv->ldef_index);
         }
         coutput("%s\n",
                 UTIL_DUMP_LIST(sa2, expr->jdf_c_code.function_context->locals, next,
@@ -8160,7 +8211,7 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                     expr->jdf_c_code.fname,
                     jdf_basename, expr->jdf_c_code.function_context->fname);
         } else {
-            coutput("static inline int %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const parsec_assignment_t *assignments)\n"
+            coutput("static inline parsec_index_t %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const parsec_assignment_t *assignments)\n"
                     "{\n"
                     "  /* This inline C function was declared in the global context: no variables */\n"
                     "  (void)assignments;\n"

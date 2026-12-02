@@ -72,8 +72,10 @@ typedef struct parsec_matrix_sym_block_cyclic {
 void parsec_matrix_sym_block_cyclic_init( parsec_matrix_sym_block_cyclic_t * dc,
                                     parsec_matrix_type_t mtype,
                                     int myrank,
-                                    int mb, int nb, int lm, int ln,
-                                    int i, int j, int m, int n,
+                                    int mb, int nb,
+                                    parsec_matrix_extent_t lm, parsec_matrix_extent_t ln,
+                                    parsec_matrix_extent_t i,  parsec_matrix_extent_t j,
+                                    parsec_matrix_extent_t m,  parsec_matrix_extent_t n,
                                     int P, int Q, /* process process grid */
                                     parsec_matrix_uplo_t uplo );
 

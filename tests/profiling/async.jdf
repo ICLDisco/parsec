@@ -87,11 +87,11 @@ BODY
     PARSEC_LIST_ITEM_SINGLETON(this_task);
     if( parsec_atomic_cas_ptr(&taskqueue[k], NULL, this_task) ) {
         if(verbose)
-            fprintf(stderr, "ASYNC(%d) executes for the first time and returns ASYNC\n", k);
+            fprintf(stderr, "ASYNC(%" PARSEC_INDEX_PRI ") executes for the first time and returns ASYNC\n", k);
         return PARSEC_HOOK_RETURN_ASYNC;
     }
     if(verbose)
-        fprintf(stderr, "ASYNC(%d) executes for the second time and is DONE\n", k);
+        fprintf(stderr, "ASYNC(%" PARSEC_INDEX_PRI ") executes for the second time and is DONE\n", k);
 #if defined(PARSEC_PROF_TRACE)
     parsec_profiling_trace_flags(custom_prof_stream, fullasync_endkey, k, this_task->taskpool->taskpool_id, NULL, 0);
 #endif

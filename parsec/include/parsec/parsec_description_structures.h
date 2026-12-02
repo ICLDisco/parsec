@@ -8,6 +8,7 @@
 #define PARSEC_DESCRIPTION_STRUCTURES_H_HAS_BEEN_INCLUDED
 
 #include "parsec/parsec_config.h"
+#include "parsec/parsec_index.h"
 #include "parsec/datatype.h"
 
 BEGIN_C_DECLS
@@ -22,10 +23,11 @@ struct parsec_taskpool_s;
 #include "parsec/datatype.h"
 
 /**
- * Assignments
+ * Assignments: the value of a task parameter or local (parsec_index_t is
+ * int, or int64_t with PARSEC_64BIT_INDICES)
  */
 struct parsec_assignment_s {
-    int value;
+    parsec_index_t value;
 };
 
 /**
@@ -42,6 +44,12 @@ typedef int32_t            (*parsec_expr_op_int32_inline_func_t)(const struct pa
 typedef int64_t            (*parsec_expr_op_int64_inline_func_t)(const struct parsec_taskpool_s *tp, const parsec_assignment_t *assignments);
 typedef float              (*parsec_expr_op_float_inline_func_t)(const struct parsec_taskpool_s *tp, const parsec_assignment_t *assignments);
 typedef double             (*parsec_expr_op_double_inline_func_t)(const struct parsec_taskpool_s *tp, const parsec_assignment_t *assignments);
+/* The function of an expression that gives a task parameter (PARSEC_INDEX_INLINE_FUNC) */
+#if defined(PARSEC_64BIT_INDICES)
+typedef parsec_expr_op_int64_inline_func_t parsec_expr_op_index_inline_func_t;
+#else
+typedef parsec_expr_op_int32_inline_func_t parsec_expr_op_index_inline_func_t;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 typedef enum {
     PARSEC_RETURN_TYPE_INT32  = 0,

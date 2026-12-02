@@ -188,7 +188,7 @@ static const char *task_name(const parsec_task_t *task, char *str, size_t len)
     unsigned int ip;
 
     for( ip = 0; ip < tc->nb_parameters && index < len; ip++ )
-        index += snprintf(str + index, len - index, "%s%d", (0 == ip) ? "" : ", ",
+        index += snprintf(str + index, len - index, "%s%" PARSEC_INDEX_PRI, (0 == ip) ? "" : ", ",
                           task->locals[tc->params[ip]->context_index].value);
     if( index < len ) snprintf(str + index, len - index, ")");
     return str;

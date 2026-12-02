@@ -8,6 +8,16 @@ extern "C" %{
 #include "parsec/data_dist/matrix/redistribute/redistribute_internal.h"
 
 /**
+ * The row (column) offset, from the first row (column) of the submatrix of
+ * the target, of the first element of target tile row M_T (column N_T),
+ * computed as an extent: with PARSEC_64BIT_INDICES it can pass
+ * INT_MAX, while the tile indices and in-tile offsets derived from it,
+ * which go in task locals, cannot.
+ */
+#define REDIS_ROW_OFF(M_T) ((parsec_matrix_extent_t)((M_T) - m_T_START) * mb_T_INNER - disi_T % mb_T_INNER)
+#define REDIS_COL_OFF(N_T) ((parsec_matrix_extent_t)((N_T) - n_T_START) * nb_T_INNER - disj_T % nb_T_INNER)
+
+/**
  * @brief CORE function, used in task Send, to send data
  *
  * @details
@@ -261,12 +271,12 @@ CORE_redistribute_update(DTYPE *T, DTYPE *NW, DTYPE *NE, DTYPE *SW, DTYPE *SE, D
  */
 descY    [ type = "parsec_tiled_matrix_t*" ]
 descT    [ type = "parsec_tiled_matrix_t*" ]
-size_row [ type = "int" ]
-size_col [ type = "int" ]
-disi_Y   [ type = "int" ]
-disj_Y   [ type = "int" ]
-disi_T   [ type = "int" ]
-disj_T   [ type = "int" ]
+size_row [ type = "parsec_matrix_extent_t" ]
+size_col [ type = "parsec_matrix_extent_t" ]
+disi_Y   [ type = "parsec_matrix_extent_t" ]
+disj_Y   [ type = "parsec_matrix_extent_t" ]
+disi_T   [ type = "parsec_matrix_extent_t" ]
+disj_T   [ type = "parsec_matrix_extent_t" ]
 R        [ type = "int" ]
 
 mb_Y_INNER [ type = "int" hidden=on default="descY->mb-2*R" ]
@@ -296,13 +306,11 @@ n_T = %{ return batch_col*num_col+n_T_START; %} .. %{ return parsec_imin((batch_
 mb_T_inner = %{ return getsize(m_T, m_T_START, m_T_END, mb_T_INNER, size_row, disi_T%mb_T_INNER); %}
 nb_T_inner = %{ return getsize(n_T, n_T_START, n_T_END, nb_T_INNER, size_col, disj_T%nb_T_INNER); %}
 
-sizei_T = (m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER
-sizej_T = (n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER
 
-m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (sizei_T+disi_Y)/mb_Y_INNER); %}
-n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (sizej_T+disj_Y)/nb_Y_INNER); %}
-m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (sizei_T+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
-n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (sizej_T+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
+m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)/mb_Y_INNER); %}
+n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)/nb_Y_INNER); %}
+m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
+n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
 
 : descT(m_T, n_T)
 
@@ -332,13 +340,13 @@ n_T = %{ return batch_col*num_col+n_T_START; %} .. %{ return parsec_imin((batch_
 mb_T_inner = %{ return getsize(m_T, m_T_START, m_T_END, mb_T_INNER, size_row, disi_T%mb_T_INNER); %}
 nb_T_inner = %{ return getsize(n_T, n_T_START, n_T_END, nb_T_INNER, size_col, disj_T%nb_T_INNER); %}
 
-i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y)%mb_Y_INNER); %}
-j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y)%nb_Y_INNER); %}
+i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)%mb_Y_INNER); %}
+j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)%nb_Y_INNER); %}
 
-m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y)/mb_Y_INNER); %}
-n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y)/nb_Y_INNER); %}
-m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
-n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
+m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)/mb_Y_INNER); %}
+n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)/nb_Y_INNER); %}
+m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
+n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
 
 m_Y = m_Y_start .. m_Y_end
 n_Y = n_Y_start .. n_Y_end
@@ -348,8 +356,8 @@ TL_col = %{ return parsec_imin(nb_T_inner, nb_Y_INNER-j_start); %}
 BR_row = (i_start + mb_T_inner - 1) % mb_Y_INNER + 1
 BR_col = (j_start + nb_T_inner - 1) % nb_Y_INNER + 1
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descY(m_Y, n_Y)
 
@@ -418,13 +426,13 @@ n_T = %{ return batch_col*num_col+n_T_START; %} .. %{ return parsec_imin((batch_
 mb_T_inner = %{ return getsize(m_T, m_T_START, m_T_END, mb_T_INNER, size_row, disi_T%mb_T_INNER); %}
 nb_T_inner = %{ return getsize(n_T, n_T_START, n_T_END, nb_T_INNER, size_col, disj_T%nb_T_INNER); %}
 
-i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y)%mb_Y_INNER); %}
-j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y)%nb_Y_INNER); %}
+i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)%mb_Y_INNER); %}
+j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)%nb_Y_INNER); %}
 
-m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y)/mb_Y_INNER); %}
-n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y)/nb_Y_INNER); %}
-m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (((m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
-n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (((n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
+m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)/mb_Y_INNER); %}
+n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)/nb_Y_INNER); %}
+m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
+n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
 
 m_Y = m_Y_start .. m_Y_end
 n_Y = n_Y_start .. n_Y_end
@@ -434,8 +442,8 @@ TL_col = %{ return parsec_imin(nb_T_inner, nb_Y_INNER-j_start); %}
 BR_row = (i_start + mb_T_inner - 1) % mb_Y_INNER + 1
 BR_col = (j_start + nb_T_inner - 1) % nb_Y_INNER + 1
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descT(m_T, n_T)
 
@@ -502,19 +510,17 @@ nb_T_inner = %{ return getsize(n_T, n_T_START, n_T_END, nb_T_INNER, size_col, di
 
 nb_T_inner_next = %{ return getsize(n_T+num_col, n_T_START, n_T_END, nb_T_INNER, size_col, disj_T%nb_T_INNER); %}
 
-sizei_T = (m_T-m_T_START)*mb_T_INNER-disi_T%mb_T_INNER
-sizej_T = (n_T-n_T_START)*nb_T_INNER-disj_T%nb_T_INNER
 
-i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (sizei_T+disi_Y)%mb_Y_INNER); %}
-j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (sizej_T+disj_Y)%nb_Y_INNER); %}
+i_start = %{ return ((m_T == m_T_START)? disi_Y%mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)%mb_Y_INNER); %}
+j_start = %{ return ((n_T == n_T_START)? disj_Y%nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)%nb_Y_INNER); %}
 
-m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (sizei_T+disi_Y)/mb_Y_INNER); %}
-n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (sizej_T+disj_Y)/nb_Y_INNER); %}
-m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (sizei_T+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
-n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (sizej_T+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
+m_Y_start = %{ return ((m_T == m_T_START)? disi_Y/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y)/mb_Y_INNER); %}
+n_Y_start = %{ return ((n_T == n_T_START)? disj_Y/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y)/nb_Y_INNER); %}
+m_Y_end = %{ return ((m_T == m_T_START)? (disi_Y+mb_T_inner-1)/mb_Y_INNER: (REDIS_ROW_OFF(m_T)+disi_Y+mb_T_inner-1)/mb_Y_INNER); %}
+n_Y_end = %{ return ((n_T == n_T_START)? (disj_Y+nb_T_inner-1)/nb_Y_INNER: (REDIS_COL_OFF(n_T)+disj_Y+nb_T_inner-1)/nb_Y_INNER); %}
 
-n_Y_start_next = ((n_T-n_T_START+num_col)*nb_T_INNER-disj_T%nb_T_INNER+disj_Y) / nb_Y_INNER
-n_Y_end_next = ((n_T-n_T_START+num_col)*nb_T_INNER-disj_T%nb_T_INNER+disj_Y + nb_T_inner_next-1) / nb_Y_INNER
+n_Y_start_next = %{ return (REDIS_COL_OFF(n_T+num_col)+disj_Y) / nb_Y_INNER; %}
+n_Y_end_next = %{ return (REDIS_COL_OFF(n_T+num_col)+disj_Y+nb_T_inner_next-1) / nb_Y_INNER; %}
 
 : descT(m_T, n_T)
 

@@ -183,6 +183,11 @@ option(PARSEC_DIST_COLLECTIVES
 set   (PARSEC_DIST_SHORT_LIMIT 1 CACHE STRING
   "Use the short protocol (no flow control) for messages smaller than the limit in KB. Performs better if smaller than the MTU.")
 
+### Data collection parameters
+option(PARSEC_64BIT_INDICES
+  "64-bit task parameters, tile indices, tile counts, keys and task counts (parsec_index_t, parsec_task_count_t), for applications with more than INT_MAX tiles in one dimension; also 64-bit element extents of tiled matrices. Collections then also take typed calls (parsec_data_collection_set_idx), PTG nb_local_tasks_fn must return parsec_task_count_t, and JDF bodies should print parameters with PARSEC_INDEX_PRI. Changes the ABI, the activation messages and the trace records: build everything that uses PaRSEC against the same setting" OFF)
+mark_as_advanced(PARSEC_64BIT_INDICES)
+
 ### Batched task parameters
 option(PARSEC_HAVE_DEV_CAPABILITY_BATCH
   "Enable batched task operations on all devices that support batching" ON)

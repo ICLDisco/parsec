@@ -11,20 +11,38 @@
 
 #include <stdarg.h>
 #include <assert.h>
+#include <inttypes.h>
 
 #include "parsec/data_distribution.h"
 #include "parsec/data_internal.h"
 
 BEGIN_C_DECLS
 
+/**
+ * The key and the size of an element: 32-bit, or with
+ * PARSEC_64BIT_INDICES, a full parsec_data_key_t and a size_t.
+ * PARSEC_HASH_DATADIST_KEY_PRI and PARSEC_HASH_DATADIST_SIZE_PRI print them.
+ */
+#if defined(PARSEC_64BIT_INDICES)
+typedef parsec_data_key_t parsec_hash_datadist_key_t;
+typedef size_t            parsec_hash_datadist_size_t;
+#define PARSEC_HASH_DATADIST_KEY_PRI  PRIu64
+#define PARSEC_HASH_DATADIST_SIZE_PRI "zu"
+#else
+typedef uint32_t          parsec_hash_datadist_key_t;
+typedef uint32_t          parsec_hash_datadist_size_t;
+#define PARSEC_HASH_DATADIST_KEY_PRI  "u"
+#define PARSEC_HASH_DATADIST_SIZE_PRI "u"
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
 typedef struct parsec_hash_datadist_entry_s {
-    uint32_t      key;  /**< Unique key */
+    parsec_hash_datadist_key_t  key;  /**< Unique key */
     parsec_data_t *data; /**< pointer to data meta information (if allocated) */
     /* User's parameters */
     void         *actual_data;
     int           rank;
     int           vpid;
-    uint32_t      size;
+    parsec_hash_datadist_size_t size;
     struct parsec_hash_datadist_entry_s *next; /**< Next entry with the same hash */
 } parsec_hash_datadist_entry_t;
 
@@ -68,7 +86,8 @@ void parsec_hash_datadist_destroy(parsec_hash_datadist_t *d);
  * @PARAM [IN] rank: the rank that hosts this data
  * @PARAM [IN] size: the size in bytes of this data element
  */
-void parsec_hash_datadist_set_data(parsec_hash_datadist_t *d, void *actual_data, uint32_t key, int vpid, int rank, uint32_t size);
+void parsec_hash_datadist_set_data(parsec_hash_datadist_t *d, void *actual_data, parsec_hash_datadist_key_t key,
+                                   int vpid, int rank, parsec_hash_datadist_size_t size);
 
 END_C_DECLS
 

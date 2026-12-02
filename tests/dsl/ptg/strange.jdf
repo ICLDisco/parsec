@@ -64,7 +64,7 @@ RW A <- (0 == step) ? A START(0) : A TASK(inline_c%{return neworder[k].prev; %},
 
 BODY
 {
-    printf("Task(%d) val %d\n", k, *VAL);
+    printf("Task(%" PARSEC_INDEX_PRI ") val %d\n", k, *VAL);
     (*VAL) += 1;
 }
 END

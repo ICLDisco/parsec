@@ -18,7 +18,7 @@ void debug_mark_exe(int th, int vp, const struct parsec_task_s *ctx)
 
     pos += snprintf(msg+pos, len-pos, "%s(", ctx->task_class->name);
     for(j = 0; j < ctx->task_class->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
+        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%" PARSEC_INDEX_PRI "%s",
                         j, ctx->task_class->locals[j]->name, ctx->locals[j].value,
                         (j == ctx->task_class->nb_parameters-1) ? "" : ", ");
     }
@@ -41,7 +41,7 @@ void debug_mark_ctl_msg_activate_sent(int to, const void *b, const struct remote
     tc = tp->task_classes_array[m->task_class_id];
     pos += snprintf(msg+pos, len-pos, "\t      Activation passed=%s(", tc->name);
     for(j = 0; j < tc->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
+        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%" PARSEC_INDEX_PRI "%s",
                         j,
                         tc->locals[j]->name, m->locals[j].value,
                         (j == tc->nb_parameters - 1) ? ")\n" : ", ");
@@ -66,7 +66,7 @@ void debug_mark_ctl_msg_activate_recv(int from, const void *b, const struct remo
     tc = tp->task_classes_array[m->task_class_id];
     pos += snprintf(msg+pos, len-pos, "\t      Activation passed=%s(", tc->name);
     for(j = 0; j < tc->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
+        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%" PARSEC_INDEX_PRI "%s",
                         j,
                         tc->locals[j]->name, m->locals[j].value,
                         (j == tc->nb_parameters - 1) ? ")\n" : ", ");

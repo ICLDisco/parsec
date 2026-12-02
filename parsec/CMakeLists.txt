@@ -347,6 +347,7 @@ install(FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/recursive.h
         ${CMAKE_CURRENT_SOURCE_DIR}/remote_dep.h
         ${CMAKE_CURRENT_SOURCE_DIR}/include/parsec/parsec_description_structures.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/parsec/parsec_index.h
         ${CMAKE_CURRENT_SOURCE_DIR}/datarepo.h
         ${CMAKE_CURRENT_SOURCE_DIR}/mempool.h
         ${CMAKE_CURRENT_SOURCE_DIR}/data_internal.h

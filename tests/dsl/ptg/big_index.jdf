@@ -1,0 +1,218 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/*
+ * Task parameters past 2^32 (PARSEC_64BIT_INDICES): a chain of tasks
+ * CHAIN(k) for k = BASE .. BASE + NB - 1, with BASE = 2^33, over a
+ * collection whose tile k is on rank k % nodes. Each task checks that it runs
+ * on the owner of its tile, the key of its tile, and the value its
+ * predecessor passed, then passes k + 1 on. On several ranks every step is a
+ * remote activation, which carries the 64-bit parameter. The collection
+ * has typed calls only past INT_MAX: a variadic call there would abort.
+ */
+
+#include "parsec/data_distribution.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "tests/tests_runtime.h"
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int nb_errors = 0;
+
+#define CHECK(COND, ...) do {                                         \
+        if( !(COND) ) { nb_errors++; fprintf(stderr, __VA_ARGS__); }  \
+    } while(0)
+%}
+
+descV  [ type = "parsec_data_collection_t*" ]
+BASE   [ type = "int64_t" ]
+NB     [ type = int ]
+
+CHAIN(k)
+  k = BASE .. BASE + NB - 1
+
+: descV(k)
+
+RW X <- (k == BASE) ? descV(k) : X CHAIN(k - 1)
+     -> (k < BASE + NB - 1) ? X CHAIN(k + 1) : descV(k)
+
+BODY
+{
+    double *x = (double*)X;
+    CHECK(PARSEC_DC_RANK_OF(descV, k) == descV->myrank,
+          "CHAIN(%" PARSEC_INDEX_PRI ") runs on rank %u, which does not own its tile\n", k, descV->myrank);
+    CHECK(PARSEC_DC_DATA_KEY(descV, k) == (parsec_data_key_t)k,
+          "CHAIN(%" PARSEC_INDEX_PRI "): the key of its tile is %" PRIu64 "\n", k, PARSEC_DC_DATA_KEY(descV, k));
+    CHECK(*x == (double)k, "CHAIN(%" PARSEC_INDEX_PRI ") received %.0f\n", k, *x);
+    *x = (double)(k + 1);
+}
+END
+
+extern "C" %{
+
+/* The collection: NB tiles of one double from tile BASE on, tile k on rank
+ * k % nodes, key k */
+typedef struct {
+    parsec_data_collection_t super;
+    int64_t base;
+    int nb;
+    double *values;        /* the local tiles: values[k - base] */
+    parsec_data_t **data;  /* their parsec_data_t, created on first use */
+} big_dc_t;
+
+static uint32_t big_rank_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)nb;
+    return (uint32_t)(idx[0] % d->nodes);
+}
+static parsec_data_key_t big_data_key_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)d; (void)nb;
+    return (parsec_data_key_t)idx[0];
+}
+static int32_t big_vpid_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)d; (void)nb; (void)idx;
+    return 0;
+}
+static parsec_data_t *big_data_of_key(parsec_data_collection_t *d, parsec_data_key_t key)
+{
+    big_dc_t *dc = (big_dc_t*)d;
+    int64_t slot = (int64_t)key - dc->base;
+    if( (slot < 0) || (slot >= dc->nb) || ((int64_t)(key % d->nodes) != d->myrank) ) {
+        fprintf(stderr, "big_index: data_of(%" PRIu64 ") on rank %u: not a local tile\n", key, d->myrank);
+        abort();
+    }
+    return parsec_data_create(&dc->data[slot], d, key, &dc->values[slot], sizeof(double),
+                              PARSEC_DATA_FLAG_PARSEC_MANAGED);
+}
+static parsec_data_t *big_data_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)nb;
+    return big_data_of_key(d, (parsec_data_key_t)idx[0]);
+}
+static uint32_t big_rank_of_key(parsec_data_collection_t *d, parsec_data_key_t key)
+{
+    return (uint32_t)(key % d->nodes);
+}
+static int32_t big_vpid_of_key(parsec_data_collection_t *d, parsec_data_key_t key)
+{
+    (void)d; (void)key;
+    return 0;
+}
+
+/* The variadic calls take int indices: the tiles past INT_MAX are out of
+ * their reach, and the test fails if one of them is called */
+static int big_index_of(va_list ap)
+{
+    int k = va_arg(ap, int);
+    fprintf(stderr, "big_index: a variadic call for tile %d\n", k);
+    nb_errors++;
+    return k;
+}
+static uint32_t big_rank_of(parsec_data_collection_t *d, ...)
+{
+    va_list ap; int k;
+    va_start(ap, d); k = big_index_of(ap); va_end(ap);
+    return (uint32_t)(k % (int)d->nodes);
+}
+static parsec_data_key_t big_data_key(parsec_data_collection_t *d, ...)
+{
+    va_list ap; int k;
+    va_start(ap, d); k = big_index_of(ap); va_end(ap);
+    return (parsec_data_key_t)k;
+}
+static int32_t big_vpid_of(parsec_data_collection_t *d, ...)
+{
+    (void)d;
+    return 0;
+}
+static parsec_data_t *big_data_of(parsec_data_collection_t *d, ...)
+{
+    va_list ap; int k;
+    va_start(ap, d); k = big_index_of(ap); va_end(ap);
+    return big_data_of_key(d, (parsec_data_key_t)k);
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_big_index_taskpool_t *tp;
+    parsec_datatype_t dt;
+    big_dc_t dc;
+    int rc, rank = 0, world = 1, i;
+    int pargc = 0;
+    char **pargv = NULL;
+    const int64_t base = INT64_C(1) << 33;
+    const int nb = 10;
+
+    for( i = 1; i < argc; i++ ) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+    }
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &pargc, &pargv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    memset(&dc, 0, sizeof(dc));
+    parsec_data_collection_init(&dc.super, world, rank);
+    dc.base = base;
+    dc.nb = nb;
+    dc.values = calloc(nb, sizeof(double));
+    dc.data = calloc(nb, sizeof(parsec_data_t*));
+    dc.super.rank_of = big_rank_of;
+    dc.super.rank_of_key = big_rank_of_key;
+    dc.super.data_key = big_data_key;
+    dc.super.data_of = big_data_of;
+    dc.super.data_of_key = big_data_of_key;
+    dc.super.vpid_of = big_vpid_of;
+    dc.super.vpid_of_key = big_vpid_of_key;
+    parsec_data_collection_set_idx(&dc.super, big_data_key_idx, big_rank_of_idx,
+                                   big_data_of_idx, big_vpid_of_idx);
+    parsec_translate_matrix_type(PARSEC_MATRIX_DOUBLE, &dt);
+    dc.super.default_dtt = dt;  /* the type of a tile, for the copy into the last one */
+    if( (uint32_t)(base % world) == (uint32_t)rank ) {
+        dc.values[0] = (double)base;  /* the value CHAIN(BASE) expects */
+    }
+
+    tp = parsec_big_index_new(&dc.super, base, nb);
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_big_index_DEFAULT_ADT_IDX],
+                                   sizeof(double), PARSEC_ARENA_ALIGNMENT_SSE, dt);
+
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    /* The last task wrote BASE + NB into its tile */
+    if( (uint32_t)((base + nb - 1) % world) == (uint32_t)rank ) {
+        CHECK(dc.values[nb - 1] == (double)(base + nb),
+              "big_index: the last tile holds %.0f, expected %" PRId64 "\n", dc.values[nb - 1], base + nb);
+    }
+    printf("big_index: rank %d of %d, %d errors\n", rank, world, nb_errors);
+
+    PARSEC_OBJ_DESTRUCT(&tp->arenas_datatypes[PARSEC_big_index_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free(&tp->super);
+    for( i = 0; i < nb; i++ ) {
+        if( NULL != dc.data[i] ) parsec_data_destroy(dc.data[i]);
+    }
+    free(dc.data);
+    free(dc.values);
+    parsec_data_collection_destroy(&dc.super);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == nb_errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+%}

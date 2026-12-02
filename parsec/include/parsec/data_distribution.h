@@ -11,6 +11,7 @@
 #include "parsec/data.h"
 #include "parsec/class/parsec_hash_table.h"
 #include "parsec/datatype.h"
+#include "parsec/parsec_index.h"
 
 BEGIN_C_DECLS
 
@@ -22,6 +23,40 @@ typedef uint8_t parsec_memory_registration_status_t;
 #define    PARSEC_MEMORY_STATUS_REGISTERED        ((parsec_memory_registration_status_t)0x1)
 
 typedef uint64_t parsec_dc_key_t;
+
+#if defined(PARSEC_64BIT_INDICES)
+/**
+ * The typed calls of a data collection, with PARSEC_64BIT_INDICES.
+ *
+ * The variadic calls (data_key, rank_of, data_of, vpid_of) read the indices
+ * of a data as int, and stay so. A collection that can have more than
+ * INT_MAX tiles in one dimension also registers typed calls, which take the
+ * nb indices of a data (at most PARSEC_DC_MAX_INDICES) as parsec_index_t,
+ * with parsec_data_collection_set_idx(). The runtime, the PTG compiler and
+ * the PaRSEC collections call a collection through the PARSEC_DC_* macros
+ * below: they use the typed call while its variadic twin is still in place,
+ * and otherwise (a collection without typed calls, or a wrapper that has
+ * replaced a variadic call) call the variadic one, after checking that every
+ * index fits an int.
+ */
+#define PARSEC_DC_MAX_INDICES 8
+typedef parsec_data_key_t (*parsec_dc_data_key_idx_fn_t)(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+typedef uint32_t          (*parsec_dc_rank_of_idx_fn_t)(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+typedef parsec_data_t*    (*parsec_dc_data_of_idx_fn_t)(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+typedef int32_t           (*parsec_dc_vpid_of_idx_fn_t)(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+
+typedef struct parsec_dc_idx_calls_s {
+    parsec_dc_data_key_idx_fn_t data_key;
+    parsec_dc_rank_of_idx_fn_t  rank_of;
+    parsec_dc_data_of_idx_fn_t  data_of;
+    parsec_dc_vpid_of_idx_fn_t  vpid_of;
+    /* the variadic calls the typed ones were registered with */
+    parsec_data_key_t (*data_key_v)(parsec_data_collection_t *d, ...);
+    uint32_t          (*rank_of_v)(parsec_data_collection_t *d, ...);
+    parsec_data_t*    (*data_of_v)(parsec_data_collection_t *d, ...);
+    int32_t           (*vpid_of_v)(parsec_data_collection_t *d, ...);
+} parsec_dc_idx_calls_t;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 struct parsec_data_collection_s {
     parsec_dc_key_t     dc_id;     /**< DC are uniquely globally consistently named */
@@ -63,6 +98,9 @@ struct parsec_data_collection_s {
     char      *key;
 
     parsec_datatype_t       default_dtt; /**< default datatype for the datacopies of this data collection*/
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_dc_idx_calls_t   idx;         /**< the typed calls, see parsec_data_collection_set_idx */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 };
 
 /**
@@ -89,6 +127,77 @@ parsec_dc_unregister_id(parsec_dc_key_t key);
 
 parsec_dc_t *
 parsec_dc_lookup(parsec_dc_key_t key);
+
+#if defined(PARSEC_64BIT_INDICES)
+/**
+ * Registers the typed calls of a collection, once its variadic calls are
+ * set: each typed call is used while the variadic call it was registered
+ * with stays in place. A NULL leaves that typed call as it is.
+ */
+PARSEC_DECLSPEC void
+parsec_data_collection_set_idx(parsec_data_collection_t *d,
+                               parsec_dc_data_key_idx_fn_t data_key,
+                               parsec_dc_rank_of_idx_fn_t rank_of,
+                               parsec_dc_data_of_idx_fn_t data_of,
+                               parsec_dc_vpid_of_idx_fn_t vpid_of);
+
+/* The variadic calls, with indices checked to fit an int */
+PARSEC_DECLSPEC parsec_data_key_t parsec_dc_data_key_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+PARSEC_DECLSPEC uint32_t          parsec_dc_rank_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+PARSEC_DECLSPEC parsec_data_t*    parsec_dc_data_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+PARSEC_DECLSPEC int32_t           parsec_dc_vpid_of_narrow(parsec_data_collection_t *d, int nb, const parsec_index_t *idx);
+
+static inline parsec_data_key_t
+parsec_dc_data_key_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    if( (NULL != d->idx.data_key) && (d->data_key == d->idx.data_key_v) )
+        return d->idx.data_key(d, nb, idx);
+    return parsec_dc_data_key_narrow(d, nb, idx);
+}
+
+static inline uint32_t
+parsec_dc_rank_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    if( (NULL != d->idx.rank_of) && (d->rank_of == d->idx.rank_of_v) )
+        return d->idx.rank_of(d, nb, idx);
+    return parsec_dc_rank_of_narrow(d, nb, idx);
+}
+
+static inline parsec_data_t*
+parsec_dc_data_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    if( (NULL != d->idx.data_of) && (d->data_of == d->idx.data_of_v) )
+        return d->idx.data_of(d, nb, idx);
+    return parsec_dc_data_of_narrow(d, nb, idx);
+}
+
+static inline int32_t
+parsec_dc_vpid_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    if( (NULL != d->idx.vpid_of) && (d->vpid_of == d->idx.vpid_of_v) )
+        return d->idx.vpid_of(d, nb, idx);
+    return parsec_dc_vpid_of_narrow(d, nb, idx);
+}
+
+/* The number of indices and the array of the indices of a call (C only) */
+#define PARSEC_DC_INDICES(...)                                              \
+    (int)(sizeof((parsec_index_t[]){ __VA_ARGS__ }) / sizeof(parsec_index_t)), \
+    (const parsec_index_t[]){ __VA_ARGS__ }
+#define PARSEC_DC_DATA_KEY(D, ...) parsec_dc_data_key_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
+#define PARSEC_DC_RANK_OF(D, ...)  parsec_dc_rank_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
+#define PARSEC_DC_DATA_OF(D, ...)  parsec_dc_data_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
+#define PARSEC_DC_VPID_OF(D, ...)  parsec_dc_vpid_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
+#else
+/**
+ * The calls of a collection on the indices of a data. With
+ * PARSEC_64BIT_INDICES they go through the typed calls of the collection;
+ * without, they are the variadic calls.
+ */
+#define PARSEC_DC_DATA_KEY(D, ...) (D)->data_key((D), __VA_ARGS__)
+#define PARSEC_DC_RANK_OF(D, ...)  (D)->rank_of((D), __VA_ARGS__)
+#define PARSEC_DC_DATA_OF(D, ...)  (D)->data_of((D), __VA_ARGS__)
+#define PARSEC_DC_VPID_OF(D, ...)  (D)->vpid_of((D), __VA_ARGS__)
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 #if defined(PARSEC_PROF_TRACE)
 void parsec_data_collection_set_key( parsec_data_collection_t* d, const char* name);

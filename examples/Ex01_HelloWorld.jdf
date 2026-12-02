@@ -52,7 +52,7 @@ READ A <- NULL
  */
 BODY
 {
-    printf("HelloWorld %d\n", k);
+    printf("HelloWorld %" PARSEC_INDEX_PRI "\n", k);
 }
 END
 

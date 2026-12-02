@@ -351,7 +351,7 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
     int nb_reclaimable = 0;
     (void)es;
 
-    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p: %d data transferred to host",
+    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p: %" PARSEC_INDEX_PRI " data transferred to host",
                          gpu_device->super.device_index, gpu_device->super.name, (void*)task, task->locals[0].value);
     assert(gpu_task->task_type == PARSEC_GPU_TASK_TYPE_D2HTRANSFER);
     for( int i = 0; i < task->locals[0].value; i++ ) {

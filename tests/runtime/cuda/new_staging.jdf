@@ -156,7 +156,7 @@ END
 
 BODY
 {
-    fprintf(stderr, "GEMM(%d, %d, %d) ran on a CPU, which defeats the purpose of this test\n",
+    fprintf(stderr, "GEMM(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") ran on a CPU, which defeats the purpose of this test\n",
             m, n, k);
 }
 END

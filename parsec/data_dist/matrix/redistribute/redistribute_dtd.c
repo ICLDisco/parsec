@@ -7,7 +7,7 @@
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 
 #define TILE_OF_INSERT(DC, I, J) \
-    parsec_dtd_tile_of(&(dc##DC->super), (&(dc##DC->super))->data_key(&(dc##DC->super), I, J))
+    parsec_dtd_tile_of(&(dc##DC->super), PARSEC_DC_DATA_KEY(&(dc##DC->super), I, J))
 
 static inline int parsec_imin(int a, int b)
 {
@@ -46,8 +46,8 @@ static int SOURCE;
  * @param [in] j_start_T: column displacement of T
  */
 void
-CORE_redistribute_dtd(DTYPE *T, DTYPE *Y, int mb_Y, int nb_Y, int m_Y, int n_Y,
-                      int m_Y_start, int m_Y_end, int n_Y_start, int n_Y_end, int i_start,
+CORE_redistribute_dtd(DTYPE *T, DTYPE *Y, int mb_Y, int nb_Y, parsec_index_t m_Y, parsec_index_t n_Y,
+                      parsec_index_t m_Y_start, parsec_index_t m_Y_end, parsec_index_t n_Y_start, parsec_index_t n_Y_end, int i_start,
                       int i_end, int j_start, int j_end, int mb_T, int mb_T_inner,
                       int nb_T_inner, int R, int i_start_T, int j_start_T)
 {
@@ -120,12 +120,12 @@ static int parsec_core_redistribute_dtd(parsec_execution_stream_t *es, parsec_ta
     void *Y;
     int mb_Y;
     int nb_Y;
-    int m_Y;
-    int n_Y;
-    int m_Y_start;
-    int m_Y_end;
-    int n_Y_start;
-    int n_Y_end;
+    parsec_index_t m_Y;
+    parsec_index_t n_Y;
+    parsec_index_t m_Y_start;
+    parsec_index_t m_Y_end;
+    parsec_index_t n_Y_start;
+    parsec_index_t n_Y_end;
     int i_start;
     int i_end;
     int j_start;
@@ -156,17 +156,18 @@ insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
     (void)es;
     parsec_tiled_matrix_t *dcY;
     parsec_tiled_matrix_t *dcT;
-    int size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;
+    parsec_matrix_extent_t size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;
 
     parsec_taskpool_t *dtd_tp = (parsec_taskpool_t *)this_task->taskpool;
     parsec_dtd_unpack_args(this_task, &dcY, &dcT, &size_row, &size_col,
                            &disi_Y, &disj_Y, &disi_T, &disj_T);
 
     /* Parameters */
-    int m_T, n_T, m_Y, n_Y;
+    parsec_index_t m_T, n_T, m_Y, n_Y;
     int i_start, j_start, i_end, j_end;
-    int sizei_T, sizej_T, i_start_T, j_start_T;
-    int m_Y_start, n_Y_start, m_Y_end, n_Y_end;
+    parsec_matrix_extent_t sizei_T, sizej_T;  /* offsets in the submatrix */
+    int i_start_T, j_start_T;
+    parsec_index_t m_Y_start, n_Y_start, m_Y_end, n_Y_end;
     int mb_T_inner, nb_T_inner;
 
     /* Global parameters */
@@ -174,10 +175,10 @@ insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
     int nb_Y_INNER = dcY->nb;
     int mb_T_INNER = dcT->mb;
     int nb_T_INNER = dcT->nb;
-    int m_T_START = disi_T / mb_T_INNER;
-    int n_T_START = disj_T / nb_T_INNER;
-    int m_T_END = (size_row + disi_T - 1) / mb_T_INNER;
-    int n_T_END = (size_col + disj_T - 1) / nb_T_INNER;
+    parsec_index_t m_T_START = (parsec_index_t)(disi_T / mb_T_INNER);
+    parsec_index_t n_T_START = (parsec_index_t)(disj_T / nb_T_INNER);
+    parsec_index_t m_T_END = (parsec_index_t)((size_row + disi_T - 1) / mb_T_INNER);
+    parsec_index_t n_T_END = (parsec_index_t)((size_col + disj_T - 1) / nb_T_INNER);
 
     /* Insert task */
     for(m_T = m_T_START; m_T <= m_T_END; m_T++){
@@ -185,21 +186,21 @@ insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
             mb_T_inner = getsize(m_T, m_T_START, m_T_END, mb_T_INNER, size_row, disi_T%mb_T_INNER);
             nb_T_inner = getsize(n_T, n_T_START, n_T_END, nb_T_INNER, size_col, disj_T%nb_T_INNER);
 
-            sizei_T = (m_T - m_T_START) * mb_T_INNER - disi_T % mb_T_INNER;
-            sizej_T = (n_T - n_T_START) * nb_T_INNER - disj_T % nb_T_INNER;
+            sizei_T = (parsec_matrix_extent_t)(m_T - m_T_START) * mb_T_INNER - disi_T % mb_T_INNER;
+            sizej_T = (parsec_matrix_extent_t)(n_T - n_T_START) * nb_T_INNER - disj_T % nb_T_INNER;
 
-            i_start = (m_T == m_T_START)? disi_Y % mb_Y_INNER: (sizei_T + disi_Y) % mb_Y_INNER;
-            j_start = (n_T == n_T_START)? disj_Y % nb_Y_INNER: (sizej_T + disj_Y) % nb_Y_INNER;
+            i_start = (int)((m_T == m_T_START)? disi_Y % mb_Y_INNER: (sizei_T + disi_Y) % mb_Y_INNER);
+            j_start = (int)((n_T == n_T_START)? disj_Y % nb_Y_INNER: (sizej_T + disj_Y) % nb_Y_INNER);
             i_end = (i_start + mb_T_inner - 1) % mb_Y_INNER;
             j_end = (j_start + nb_T_inner - 1) % nb_Y_INNER;
 
-            m_Y_start = (m_T == m_T_START)? disi_Y / mb_Y_INNER: (sizei_T + disi_Y) / mb_Y_INNER;
-            n_Y_start = (n_T == n_T_START)? disj_Y / nb_Y_INNER: (sizej_T + disj_Y) / nb_Y_INNER;
-            m_Y_end = (m_T == m_T_START)? (disi_Y + mb_T_inner - 1) / mb_Y_INNER: (sizei_T + disi_Y + mb_T_inner - 1) / mb_Y_INNER;
-            n_Y_end = (n_T == n_T_START)? (disj_Y + nb_T_inner - 1) / nb_Y_INNER: (sizej_T + disj_Y + nb_T_inner - 1) / nb_Y_INNER;
+            m_Y_start = (parsec_index_t)((m_T == m_T_START)? disi_Y / mb_Y_INNER: (sizei_T + disi_Y) / mb_Y_INNER);
+            n_Y_start = (parsec_index_t)((n_T == n_T_START)? disj_Y / nb_Y_INNER: (sizej_T + disj_Y) / nb_Y_INNER);
+            m_Y_end = (parsec_index_t)((m_T == m_T_START)? (disi_Y + mb_T_inner - 1) / mb_Y_INNER: (sizei_T + disi_Y + mb_T_inner - 1) / mb_Y_INNER);
+            n_Y_end = (parsec_index_t)((n_T == n_T_START)? (disj_Y + nb_T_inner - 1) / nb_Y_INNER: (sizej_T + disj_Y + nb_T_inner - 1) / nb_Y_INNER);
 
-            i_start_T = (m_T == m_T_START)? disi_T % mb_T_INNER: 0;
-            j_start_T = (n_T == n_T_START)? disj_T % nb_T_INNER: 0;
+            i_start_T = (int)((m_T == m_T_START)? disi_T % mb_T_INNER: 0);
+            j_start_T = (int)((n_T == n_T_START)? disj_T % nb_T_INNER: 0);
 
             for(m_Y = m_Y_start; m_Y <= m_Y_end; m_Y++){
                 for(n_Y = n_Y_start; n_Y <= n_Y_end; n_Y++){
@@ -209,12 +210,12 @@ insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
                                              PASSED_BY_REF, TILE_OF_INSERT(Y, m_Y, n_Y),   PARSEC_INPUT | SOURCE,
                                              sizeof(int), &dcY->mb, PARSEC_VALUE,
                                              sizeof(int), &dcY->nb, PARSEC_VALUE,
-                                             sizeof(int), &m_Y, PARSEC_VALUE,
-                                             sizeof(int), &n_Y, PARSEC_VALUE,
-                                             sizeof(int), &m_Y_start, PARSEC_VALUE,
-                                             sizeof(int), &m_Y_end, PARSEC_VALUE,
-                                             sizeof(int), &n_Y_start, PARSEC_VALUE,
-                                             sizeof(int), &n_Y_end, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &m_Y, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &n_Y, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &m_Y_start, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &m_Y_end, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &n_Y_start, PARSEC_VALUE,
+                                             sizeof(parsec_index_t), &n_Y_end, PARSEC_VALUE,
                                              sizeof(int), &i_start, PARSEC_VALUE,
                                              sizeof(int), &i_end, PARSEC_VALUE,
                                              sizeof(int), &j_start, PARSEC_VALUE,
@@ -270,7 +271,7 @@ insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
     (void)es;
     parsec_tiled_matrix_t *dcY;
     parsec_tiled_matrix_t *dcT;
-    int size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;
+    parsec_matrix_extent_t size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;
 
     parsec_taskpool_t *dtd_tp = (parsec_taskpool_t *)this_task->taskpool;
     parsec_dtd_unpack_args(this_task, &dcY, &dcT, &size_row, &size_col,
@@ -278,12 +279,12 @@ insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
     /* Parameters */
     int m_Y, n_Y, m_T, n_T, mb, nb, count = 0;
-    int m_Y_START = disi_Y / dcY->mb;
-    int n_Y_START = disj_Y / dcY->nb;
-    int m_T_START = disi_T / dcT->mb;
-    int n_T_START = disj_T / dcT->nb;
-    int m_T_END = (disi_T+size_row-1) / dcT->mb;
-    int n_T_END = (disj_T+size_col-1) / dcT->nb;
+    int m_Y_START = (int)(disi_Y / dcY->mb);
+    int n_Y_START = (int)(disj_Y / dcY->nb);
+    int m_T_START = (int)(disi_T / dcT->mb);
+    int n_T_START = (int)(disj_T / dcT->nb);
+    int m_T_END = (int)((disi_T+size_row-1) / dcT->mb);
+    int n_T_END = (int)((disj_T+size_col-1) / dcT->nb);
 
     /* Insert task */
     for(m_T = m_T_START; m_T <= m_T_END; m_T++, count++) {
@@ -291,9 +292,9 @@ insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
             m_Y = m_T - m_T_START + m_Y_START;
             n_Y = n_T - n_T_START + n_Y_START;
             mb = (m_T == m_T_END)? parsec_imin(dcT->mb,
-                 size_row-(m_T_END-m_T_START)*dcT->mb): dcT->mb;
+                 (int)(size_row-(parsec_matrix_extent_t)(m_T_END-m_T_START)*dcT->mb)): dcT->mb;
             nb = (n_T == n_T_END)? parsec_imin(dcT->nb,
-                 size_col-(n_T_END-n_T_START)*dcT->nb): dcT->nb;
+                 (int)(size_col-(parsec_matrix_extent_t)(n_T_END-n_T_START)*dcT->nb)): dcT->nb;
             parsec_dtd_insert_task(dtd_tp,
                                    &parsec_core_redistribute_reshuffle_dtd, 0,
                                    PARSEC_DEV_CPU, "redistribute_reshuffle_dtd",
@@ -331,9 +332,9 @@ static int
 parsec_redistribute_New_dtd(parsec_context_t *parsec,
                             parsec_tiled_matrix_t *dcY,
                             parsec_tiled_matrix_t *dcT,
-                            int size_row, int size_col,
-                            int disi_Y, int disj_Y,
-                            int disi_T, int disj_T)
+                            parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                            parsec_matrix_extent_t disi_Y, parsec_matrix_extent_t disj_Y,
+                            parsec_matrix_extent_t disi_T, parsec_matrix_extent_t disj_T)
 {
     parsec_arena_datatype_t *adt;
     if( size_row < 1 || size_col < 1 ) {
@@ -349,15 +350,15 @@ parsec_redistribute_New_dtd(parsec_context_t *parsec,
         return PARSEC_ERROR;
     }
 
-    if( (disi_Y+size_row > dcY->lmt*dcY->mb)
-        || (disj_Y+size_col > dcY->lnt*dcY->nb) ){
+    if( ((int64_t)disi_Y + size_row > (int64_t)dcY->lmt*dcY->mb)
+        || ((int64_t)disj_Y + size_col > (int64_t)dcY->lnt*dcY->nb) ){
         if( 0 == dcY->super.myrank )
             parsec_warning("ERROR: Submatrix exceed SOURCE size\n");
         return PARSEC_ERROR;
     }
 
-    if( (disi_T+size_row > dcT->lmt*dcT->mb)
-        || (disj_T + size_col > dcT->lnt*dcT->nb) ){
+    if( ((int64_t)disi_T + size_row > (int64_t)dcT->lmt*dcT->mb)
+        || ((int64_t)disj_T + size_col > (int64_t)dcT->lnt*dcT->nb) ){
         if( 0 == dcY->super.myrank )
             parsec_warning("ERROR: Submatrix exceed TARGET size\n");
         return PARSEC_ERROR;
@@ -401,23 +402,23 @@ parsec_redistribute_New_dtd(parsec_context_t *parsec,
         parsec_dtd_insert_task( dtd_tp,       insert_task_reshuffle, 0, PARSEC_DEV_CPU, "insert_task_reshuffle",
                        sizeof(parsec_tiled_matrix_t *), dcY,  PARSEC_REF,
                        sizeof(parsec_tiled_matrix_t *), dcT,  PARSEC_REF,
-                       sizeof(int),                &size_row,           PARSEC_VALUE,
-                       sizeof(int),                &size_col,           PARSEC_VALUE,
-                       sizeof(int),                &disi_Y,             PARSEC_VALUE,
-                       sizeof(int),                &disj_Y,             PARSEC_VALUE,
-                       sizeof(int),                &disi_T,             PARSEC_VALUE,
-                       sizeof(int),                &disj_T,             PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &size_row,           PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &size_col,           PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &disi_Y,             PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &disj_Y,             PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &disi_T,             PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                &disj_T,             PARSEC_VALUE,
                        PARSEC_DTD_ARG_END );
     } else {
         parsec_dtd_insert_task( dtd_tp,       insert_task, 0, PARSEC_DEV_CPU, "insert_task",
                        sizeof(parsec_tiled_matrix_t *), dcY,  PARSEC_REF,
                        sizeof(parsec_tiled_matrix_t *), dcT,  PARSEC_REF,
-                       sizeof(int),                      &size_row,                      PARSEC_VALUE,
-                       sizeof(int),                      &size_col,                      PARSEC_VALUE,
-                       sizeof(int),                      &disi_Y,                        PARSEC_VALUE,
-                       sizeof(int),                      &disj_Y,                        PARSEC_VALUE,
-                       sizeof(int),                      &disi_T,                        PARSEC_VALUE,
-                       sizeof(int),                      &disj_T,                        PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &size_row,                      PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &size_col,                      PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &disi_Y,                        PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &disj_Y,                        PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &disi_T,                        PARSEC_VALUE,
+                       sizeof(parsec_matrix_extent_t),                      &disj_T,                        PARSEC_VALUE,
                        PARSEC_DTD_ARG_END );
     }
 
@@ -455,9 +456,9 @@ parsec_redistribute_New_dtd(parsec_context_t *parsec,
 int parsec_redistribute_dtd(parsec_context_t *parsec,
                             parsec_tiled_matrix_t *dcY,
                             parsec_tiled_matrix_t *dcT,
-                            int size_row, int size_col,
-                            int disi_Y, int disj_Y,
-                            int disi_T, int disj_T)
+                            parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                            parsec_matrix_extent_t disi_Y, parsec_matrix_extent_t disj_Y,
+                            parsec_matrix_extent_t disi_T, parsec_matrix_extent_t disj_T)
 {
     /* start parsec context */
     parsec_context_start(parsec);

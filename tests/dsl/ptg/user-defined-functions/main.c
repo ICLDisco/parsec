@@ -145,7 +145,7 @@ int main(int argc, char *argv[])
     parsec_context_wait(parsec);
     parsec_taskpool_free(&udf_tp->super);
 
-    printf("Rank %d - %d local tiles\n", rank, A.super.nb_local_tiles);
+    printf("Rank %d - %" PARSEC_MATRIX_TILE_COUNT_PRI " local tiles\n", rank, A.super.nb_local_tiles);
     for(int i = 0; i < UDF_TT_MAX; i++) {
         printf("Rank %d - user function defined for '%s': iterator is called %d times (%g / tile)\n", rank, UDF_TASKTYPE_NAME[i], calls[i], (double)calls[i]/(double)A.super.nb_local_tiles);
     }

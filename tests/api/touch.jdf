@@ -17,7 +17,7 @@ STARTUP(k)
 
   WRITE A1 -> A2 TASK1(k)
 BODY
-  printf("STARTUP(%d)\n", k);
+  printf("STARTUP(%" PARSEC_INDEX_PRI ")\n", k);
 END
 
 TASK1(k)
@@ -30,7 +30,7 @@ TASK1(k)
   READ  A2 <- A1 STARTUP(k)
 
 BODY
-  printf("TASKS1(%d)\n", k);
+  printf("TASKS1(%" PARSEC_INDEX_PRI ")\n", k);
 END
 
 TASK2(k)
@@ -42,7 +42,7 @@ TASK2(k)
           -> A(k, 0)
 
 BODY
-  printf("TASKS2(%d)\n", k);
+  printf("TASKS2(%" PARSEC_INDEX_PRI ")\n", k);
 END
 
 extern "C" %{

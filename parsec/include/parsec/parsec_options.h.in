@@ -80,6 +80,9 @@
 #cmakedefine PARSEC_DIST_COLLECTIVES
 #define PARSEC_DIST_SHORT_LIMIT @PARSEC_DIST_SHORT_LIMIT@
 
+/* Data collections */
+#cmakedefine PARSEC_64BIT_INDICES
+
 /* GPU Support */
 #cmakedefine PARSEC_GPU_ALLOC_PER_TILE
 #cmakedefine PARSEC_GPU_WITH_CUDA

@@ -15,17 +15,30 @@ BEGIN_C_DECLS
  * distributed data structure and basic functionalities
  *******************************************************************/
 
+/* With PARSEC_64BIT_INDICES, the table can hold more than INT_MAX tiles,
+ * and a rank more than INT_MAX of them. */
 typedef struct parsec_two_dim_td_table_elem_s {
     uint32_t             rank;
     int32_t              vpid;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_matrix_tile_count_t pos;
+#else
     int32_t              pos;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     void                *data;
 } parsec_two_dim_td_table_elem_t;
 
 typedef struct parsec_two_dim_td_table_s {
-    int nbelem;
+    parsec_matrix_tile_count_t nbelem;
     parsec_two_dim_td_table_elem_t elems[1]; /**< Elements of table are arranged column major. */
 } parsec_two_dim_td_table_t;
+
+/* The extent arguments of parsec_matrix_tabular_init */
+#if defined(PARSEC_64BIT_INDICES)
+typedef parsec_matrix_extent_t parsec_matrix_tabular_extent_t;
+#else
+typedef unsigned int parsec_matrix_tabular_extent_t;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /* structure equivalent to PLASMA_desc, but for distributed matrix data
  */
@@ -56,9 +69,9 @@ void parsec_matrix_tabular_init(parsec_matrix_tabular_t * dc,
                           parsec_matrix_type_t mtype,
                           unsigned int nodes, unsigned int myrank,
                           unsigned int mb, unsigned int nb,
-                          unsigned int lm, unsigned int ln,
-                          unsigned int i, unsigned int j,
-                          unsigned int m, unsigned int n,
+                          parsec_matrix_tabular_extent_t lm, parsec_matrix_tabular_extent_t ln,
+                          parsec_matrix_tabular_extent_t i,  parsec_matrix_tabular_extent_t j,
+                          parsec_matrix_tabular_extent_t m,  parsec_matrix_tabular_extent_t n,
                           parsec_two_dim_td_table_t *table );
 
 void parsec_matrix_tabular_destroy(parsec_matrix_tabular_t *tdc);

@@ -189,7 +189,7 @@ BODY
     if(a[0] != ca[0] || a[1] != ca[1]) error = errorkcyclic;
     parsec_data_collection_t* dc = &dA->super.super;
     if(va[2] != (int)dc->rank_of(dc, va[0], va[1])) error = errorview;
-    printf("M=%02d, N=%02d\tA=%02d,%02d@%02d\tCA=%02d,%02d@%02d\tVA=%02d,%02d@%02d\t%s\n", M, N,
+    printf("M=%02" PARSEC_INDEX_PRI ", N=%02" PARSEC_INDEX_PRI "\tA=%02d,%02d@%02d\tCA=%02d,%02d@%02d\tVA=%02d,%02d@%02d\t%s\n", M, N,
             a[0], a[1], a[2],
             ca[0], ca[1], ca[2],
             va[0], va[1], va[2],

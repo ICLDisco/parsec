@@ -60,7 +60,7 @@ typedef struct subtile_desc_s {
  *
  */
 subtile_desc_t *subtile_desc_create( const parsec_tiled_matrix_t *tdesc,
-                                     int mt, int nt,
+                                     parsec_index_t mt, parsec_index_t nt,
                                      int mb, int nb,
                                      int i,  int j,
                                      int m,  int n );

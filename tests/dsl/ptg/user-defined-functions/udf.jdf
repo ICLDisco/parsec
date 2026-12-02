@@ -8,7 +8,7 @@ extern "C" %{
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "udf_wrapper.h"
 
-static int ud_nbtasks_nb_local_tasks(struct __parsec_udf_internal_taskpool_s *tp);
+static parsec_task_count_t ud_nbtasks_nb_local_tasks(struct __parsec_udf_internal_taskpool_s *tp);
 static parsec_key_t ud_make_key(const parsec_taskpool_t *tp, const parsec_assignment_t *locals);
 static int ud_startup1(parsec_execution_stream_t * es,
                        struct __parsec_udf_UD_STARTUP1_task_s * this_task);
@@ -96,7 +96,7 @@ READ X <- A(m, n)
 BODY [ evaluate = never_here
        type = CUDA]
 {
-    fprintf(stderr, "We should never execute the CUDA incarnation for task UD_HASH_STRUCT(%d, %d)\n",
+    fprintf(stderr, "We should never execute the CUDA incarnation for task UD_HASH_STRUCT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")\n",
             m, n);
 }
 END
@@ -104,7 +104,7 @@ END
 BODY [ evaluate = never_here
        type = RECURSIVE]
 {
-    fprintf(stderr, "We should never execute the RECURSIVE incarnation for task UD_HASH_STRUCT(%d, %d)\n",
+    fprintf(stderr, "We should never execute the RECURSIVE incarnation for task UD_HASH_STRUCT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")\n",
             m, n);
 }
 END
@@ -112,7 +112,7 @@ END
 BODY [ type = CPU
        evaluate = always_here ]
 {
-    fprintf(stderr, "We should always execute the CPU incarnation for task UD_HASH_STRUCT(%d, %d)\n",
+    fprintf(stderr, "We should always execute the CPU incarnation for task UD_HASH_STRUCT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ")\n",
             m, n);
 }
 END
@@ -134,7 +134,7 @@ END
 
 extern "C" %{
 
-static int ud_nbtasks_nb_local_tasks(struct __parsec_udf_internal_taskpool_s *tp)
+static parsec_task_count_t ud_nbtasks_nb_local_tasks(struct __parsec_udf_internal_taskpool_s *tp)
 {
   parsec_udf_taskpool_t *utp = (parsec_udf_taskpool_t*)tp;
   parsec_matrix_block_cyclic_t *a = utp->_g_A;

@@ -52,7 +52,8 @@ void parsec_vector_two_dim_cyclic_init(parsec_vector_two_dim_cyclic_t * vdesc,
                                          parsec_matrix_type_t    mtype,
                                          enum parsec_vector_two_dim_cyclic_distrib_t distrib,
                                          int myrank,
-                                         int mb, int lm, int i, int m,
+                                         int mb, parsec_matrix_extent_t lm,
+                                         parsec_matrix_extent_t i, parsec_matrix_extent_t m,
                                          int P, int Q );
 
 /* include deprecated symbols */

@@ -11,6 +11,7 @@
 #include "parsec/utils/debug.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/two_dim_tabular.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 #include "parsec/vpmap.h"
 #include "parsec/runtime.h"
 #include "parsec/data.h"
@@ -28,11 +29,19 @@ static parsec_data_t* twoDTD_data_of(    parsec_data_collection_t* dc, ... );
 static parsec_data_t* twoDTD_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 
 /*
- * Tiles are stored in column major order
+ * Tiles are stored in column major order: the table index of global tile
+ * (m, n), which is also its key, is n * lmt + m, computed in 64 bits.
  */
+static inline int64_t twoDTD_index(const parsec_tiled_matrix_t *tdesc, parsec_index_t m, parsec_index_t n)
+{
+    return (int64_t)tdesc->lmt * n + m;
+}
+
+#if !defined(PARSEC_64BIT_INDICES)
 static uint32_t twoDTD_rank_of(parsec_data_collection_t * desc, ...)
 {
-    int m, n, res;
+    int m, n;
+    int64_t res;
     va_list ap;
     parsec_matrix_tabular_t   * dc;
 
@@ -44,13 +53,14 @@ static uint32_t twoDTD_rank_of(parsec_data_collection_t * desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
-    res = (dc->super.lmt * n) + m;
-    assert( res >= 0 && res < dc->tiles_table->nbelem );
+    res = twoDTD_index(&dc->super, m, n);
+    assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
     return dc->tiles_table->elems[res].rank;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static uint32_t twoDTD_rank_of_key(parsec_data_collection_t *dc, parsec_data_key_t key)
 {
@@ -59,9 +69,11 @@ static uint32_t twoDTD_rank_of_key(parsec_data_collection_t *dc, parsec_data_key
     return ((parsec_matrix_tabular_t*)dc)->tiles_table->elems[key].rank;
 }
 
+#if !defined(PARSEC_64BIT_INDICES)
 static int32_t twoDTD_vpid_of(parsec_data_collection_t * desc, ...)
 {
-    int m, n, res;
+    int m, n;
+    int64_t res;
     va_list ap;
     parsec_matrix_tabular_t   * dc;
 
@@ -73,13 +85,14 @@ static int32_t twoDTD_vpid_of(parsec_data_collection_t * desc, ...)
     va_end(ap);
 
     /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-    n += dc->super.j / dc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
 
-    res = (dc->super.lmt * n) + m;
-    assert( res >= 0 && res < dc->tiles_table->nbelem );
+    res = twoDTD_index(&dc->super, m, n);
+    assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
     return dc->tiles_table->elems[res].vpid;
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
 static int32_t twoDTD_vpid_of_key(parsec_data_collection_t *dc, parsec_data_key_t key)
 {
@@ -89,9 +102,11 @@ static int32_t twoDTD_vpid_of_key(parsec_data_collection_t *dc, parsec_data_key_
 }
 
 
+#if !defined(PARSEC_64BIT_INDICES)
 static parsec_data_t* twoDTD_data_of(parsec_data_collection_t* dc, ...)
 {
-    int m, n, res;
+    int m, n;
+    int64_t res;
     va_list ap;
     parsec_matrix_tabular_t * tdc;
     parsec_two_dim_td_table_elem_t *elem;
@@ -103,16 +118,79 @@ static parsec_data_t* twoDTD_data_of(parsec_data_collection_t* dc, ...)
     va_end(ap);
 
     /* asking for tile (m,n) in submatrix, compute which tile it corresponds in full matrix */
-    m += tdc->super.i / tdc->super.mb;
-    n += tdc->super.j / tdc->super.nb;
+    m += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.i, tdc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.j, tdc->super.nb);
 
-    res = (tdc->super.lmt * n) + m;
-    assert( res >= 0 && res < tdc->tiles_table->nbelem );
+    res = twoDTD_index(&tdc->super, m, n);
+    assert( res >= 0 && res < (int64_t)tdc->tiles_table->nbelem );
     elem = &(tdc->tiles_table->elems[res]);
     assert(elem->pos >= 0);
 
-    return parsec_tiled_matrix_create_data( &tdc->super, elem->data, elem->pos, res );
+    return parsec_tiled_matrix_create_data( &tdc->super, elem->data, elem->pos, (parsec_data_key_t)res );
 }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
+
+#if defined(PARSEC_64BIT_INDICES)
+/*
+ * With PARSEC_64BIT_INDICES: the typed calls, on parsec_index_t tile
+ * indices, and the variadic calls on top of them.
+ */
+static uint32_t twoDTD_rank_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_tabular_t *dc = (parsec_matrix_tabular_t*)desc;
+    parsec_index_t m = idx[0], n = idx[1];
+    int64_t res;
+
+    assert(2 == nb); (void)nb;
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    res = twoDTD_index(&dc->super, m, n);
+    assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
+    return dc->tiles_table->elems[res].rank;
+}
+
+static int32_t twoDTD_vpid_of_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_tabular_t *dc = (parsec_matrix_tabular_t*)desc;
+    parsec_index_t m = idx[0], n = idx[1];
+    int64_t res;
+
+    assert(2 == nb); (void)nb;
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(dc->super.i, dc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(dc->super.j, dc->super.nb);
+
+    res = twoDTD_index(&dc->super, m, n);
+    assert( res >= 0 && res < (int64_t)dc->tiles_table->nbelem );
+    return dc->tiles_table->elems[res].vpid;
+}
+
+static parsec_data_t* twoDTD_data_of_idx(parsec_data_collection_t *dc, int nb, const parsec_index_t *idx)
+{
+    parsec_matrix_tabular_t *tdc = (parsec_matrix_tabular_t *)dc;
+    parsec_index_t m = idx[0], n = idx[1];
+    int64_t res;
+    parsec_two_dim_td_table_elem_t *elem;
+
+    assert(2 == nb); (void)nb;
+    /* asking for tile (m,n) in submatrix, compute which tile it corresponds in full matrix */
+    m += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.i, tdc->super.mb);
+    n += PARSEC_TILED_MATRIX_TILE_OF(tdc->super.j, tdc->super.nb);
+
+    res = twoDTD_index(&tdc->super, m, n);
+    assert( res >= 0 && res < (int64_t)tdc->tiles_table->nbelem );
+    elem = &(tdc->tiles_table->elems[res]);
+    assert(elem->pos >= 0);
+
+    return parsec_tiled_matrix_create_data( &tdc->super, elem->data, elem->pos, (parsec_data_key_t)res );
+}
+
+PARSEC_DC_VARIADIC_FROM_IDX(twoDTD_rank_of, uint32_t, twoDTD_rank_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDTD_vpid_of, int32_t, twoDTD_vpid_of_idx, 2)
+PARSEC_DC_VARIADIC_FROM_IDX(twoDTD_data_of, parsec_data_t*, twoDTD_data_of_idx, 2)
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 static parsec_data_t* twoDTD_data_of_key(parsec_data_collection_t *dc, parsec_data_key_t key)
 {
@@ -128,9 +206,9 @@ void parsec_matrix_tabular_init(parsec_matrix_tabular_t * dc,
                           parsec_matrix_type_t mtype,
                           unsigned int nodes, unsigned int myrank,
                           unsigned int mb, unsigned int nb,
-                          unsigned int lm, unsigned int ln,
-                          unsigned int i, unsigned int j,
-                          unsigned int m, unsigned int n,
+                          parsec_matrix_tabular_extent_t lm, parsec_matrix_tabular_extent_t ln,
+                          parsec_matrix_tabular_extent_t i,  parsec_matrix_tabular_extent_t j,
+                          parsec_matrix_tabular_extent_t m,  parsec_matrix_tabular_extent_t n,
                           parsec_two_dim_td_table_t *table )
 {
     // Filling matrix description with user parameter
@@ -147,6 +225,9 @@ void parsec_matrix_tabular_init(parsec_matrix_tabular_t * dc,
     dc->super.super.vpid_of_key = twoDTD_vpid_of_key;
     dc->super.super.data_of     = twoDTD_data_of;
     dc->super.super.data_of_key = twoDTD_data_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(&dc->super.super, NULL, twoDTD_rank_of_idx, twoDTD_data_of_idx, twoDTD_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     if( NULL != table ) {
         parsec_matrix_tabular_set_table( dc, table );
@@ -157,7 +238,7 @@ void parsec_matrix_tabular_destroy(parsec_matrix_tabular_t *tdc)
 {
     parsec_two_dim_td_table_elem_t *elem;
     parsec_two_dim_td_table_t *table = tdc->tiles_table;
-    int i;
+    int64_t i;
 
     for(i = 0, elem = &(table->elems[0]);
         i < table->nbelem;
@@ -176,10 +257,10 @@ void parsec_matrix_tabular_destroy(parsec_matrix_tabular_t *tdc)
 
 void parsec_matrix_tabular_set_user_table(parsec_matrix_tabular_t *dc, parsec_two_dim_td_table_t *table)
 {
-    int i;
+    int64_t i;
     assert( dc->tiles_table == NULL );
     assert( table != NULL );
-    assert( table->nbelem == dc->super.lmt * dc->super.lnt );
+    assert( (int64_t)table->nbelem == (int64_t)dc->super.lmt * dc->super.lnt );
     dc->tiles_table = table;
     dc->super.nb_local_tiles = 0;
     for(i = 0; i < table->nbelem; i++) {
@@ -195,10 +276,10 @@ void parsec_matrix_tabular_set_user_table(parsec_matrix_tabular_t *dc, parsec_tw
 
 void parsec_matrix_tabular_set_table(parsec_matrix_tabular_t *dc, parsec_two_dim_td_table_t *table)
 {
-    int i;
+    int64_t i;
     assert( dc->tiles_table == NULL );
     assert( table != NULL );
-    assert( table->nbelem == dc->super.lmt * dc->super.lnt );
+    assert( (int64_t)table->nbelem == (int64_t)dc->super.lmt * dc->super.lnt );
 
     dc->tiles_table = table;
     dc->super.nb_local_tiles = 0;
@@ -226,14 +307,18 @@ void parsec_matrix_tabular_set_random_table(parsec_matrix_tabular_t *dc,
 {
     int nbvp;
     unsigned int rankseed, vpseed;
-    uint32_t nbtiles;
+    int64_t nbtiles, p;
     parsec_two_dim_td_table_t *table;
-    int m, n, p;
+    parsec_index_t m, n;
 
-    nbtiles = dc->super.lmt * dc->super.lnt;
+    /* The table has one entry per tile of the whole matrix, counted in nbelem */
+    nbtiles = (int64_t)dc->super.lmt * dc->super.lnt;
+#if !defined(PARSEC_64BIT_INDICES)
+    parsec_tiled_matrix_check_int("the number of tiles of a tabular matrix", nbtiles);
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
 
     table = (parsec_two_dim_td_table_t*)malloc( sizeof(parsec_two_dim_td_table_t)
-                                                + (nbtiles-1)*sizeof(parsec_two_dim_td_table_elem_t) );
+                                                + (size_t)(nbtiles-1)*sizeof(parsec_two_dim_td_table_elem_t) );
     table->nbelem = nbtiles;
 
     nbvp = parsec_vpmap_get_nb_vp();
@@ -243,7 +328,7 @@ void parsec_matrix_tabular_set_random_table(parsec_matrix_tabular_t *dc,
 
     for(n = 0; n < dc->super.lnt; n++) {
         for(m = 0; m < dc->super.lmt; m++) {
-            p = ((n * dc->super.lmt) + m);
+            p = twoDTD_index(&dc->super, m, n);
             rand_s(&rankseed);
             table->elems[p].rank = (int)(((double)dc->super.super.nodes * (double)rankseed) / ((double) UINT_MAX + 1));
 
@@ -260,7 +345,7 @@ void parsec_matrix_tabular_set_random_table(parsec_matrix_tabular_t *dc,
 
     for(n = 0; n < dc->super.lnt; n++) {
         for(m = 0; m < dc->super.lmt; m++) {
-            p = ((n * dc->super.lmt) + m);
+            p = twoDTD_index(&dc->super, m, n);
             table->elems[p].rank = (int)(((double)dc->super.super.nodes * (double)rand_r(&rankseed)) / (double)RAND_MAX);
 
             if( table->elems[p].rank == dc->super.super.myrank ) {
@@ -289,7 +374,7 @@ void parsec_matrix_tabular_clone_table_structure(parsec_matrix_tabular_t *Src, p
 
     assert( Src->super.super.nodes == Dst->super.super.nodes );
 
-    tablesize = (Dst->super.lmt * Dst->super.lnt - 1) * sizeof(parsec_two_dim_td_table_elem_t)
+    tablesize = ((size_t)Dst->super.lmt * (size_t)Dst->super.lnt - 1) * sizeof(parsec_two_dim_td_table_elem_t)
         + sizeof(parsec_two_dim_td_table_t);
 
     table = (parsec_two_dim_td_table_t*)malloc( tablesize );

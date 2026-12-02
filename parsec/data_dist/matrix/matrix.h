@@ -32,6 +32,32 @@ typedef enum parsec_matrix_type_e {
     PARSEC_MATRIX_COMPLEX_DOUBLE = 5  /**< complex double */
 } parsec_matrix_type_t;
 
+/**
+ * The type of the global element extents of a tiled matrix: the sizes lm,
+ * ln, m, n, llm, lln, slm, sln and the offsets i, j. It is int unless PaRSEC
+ * is built with PARSEC_64BIT_INDICES, which makes it int64_t so that a
+ * matrix can have 2^31 elements or more in one dimension. Tile sizes stay
+ * int. PARSEC_MATRIX_EXTENT_PRI prints an extent:
+ * printf("%" PARSEC_MATRIX_EXTENT_PRI, dc->lm). The tile counts per
+ * dimension (lmt, lnt, mt, nt) and tile indices are parsec_index_t, which
+ * follows the same option (PARSEC_INDEX_PRI prints one).
+ *
+ * parsec_matrix_tile_count_t is the type of the number of tiles a rank
+ * stores (nb_local_tiles) and of a tile's position among them. It follows
+ * the same option, with the print macro PARSEC_MATRIX_TILE_COUNT_PRI.
+ */
+#if defined(PARSEC_64BIT_INDICES)
+typedef int64_t parsec_matrix_extent_t;
+#define PARSEC_MATRIX_EXTENT_PRI PRId64
+typedef int64_t parsec_matrix_tile_count_t;
+#define PARSEC_MATRIX_TILE_COUNT_PRI PRId64
+#else
+typedef int parsec_matrix_extent_t;
+#define PARSEC_MATRIX_EXTENT_PRI "d"
+typedef int parsec_matrix_tile_count_t;
+#define PARSEC_MATRIX_TILE_COUNT_PRI "d"
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
 typedef enum parsec_matrix_storage_e {
     PARSEC_MATRIX_LAPACK        = 0, /**< LAPACK Layout or Column Major  */
     PARSEC_MATRIX_TILE          = 1, /**< Tile Layout or Column-Column Rectangular Block (CCRB) */
@@ -108,30 +134,35 @@ typedef struct parsec_tiled_matrix_s {
     int mb;             /**< number of rows in a tile */
     int nb;             /**< number of columns in a tile */
     size_t bsiz;        /**< size in elements including padding of a tile - derived parameter */
-    int lm;             /**< number of rows of the entire matrix */
-    int ln;             /**< number of columns of the entire matrix */
-    int lmt;            /**< number of tile rows of the entire matrix - derived parameter */
-    int lnt;            /**< number of tile columns of the entire matrix - derived parameter */
-    int llm;            /**< number of rows of the matrix stored locally - derived parameter */
-    int lln;            /**< number of columns of the matrix stored locally - derived parameter */
-    int i;              /**< row index to the beginning of the submatrix */
-    int j;              /**< column index to the beginning of the submatrix */
-    int m;              /**< number of rows of the submatrix */
-    int n;              /**< number of columns of the submatrix */
-    int mt;             /**< number of tile rows of the submatrix - derived parameter */
-    int nt;             /**< number of tile columns of the submatrix - derived parameter */
-    int nb_local_tiles; /**< number of tile handled locally */
-    int slm;            /**< number of local rows of the submatrix */
-    int sln;            /**< number of local columns of the submatrix */
+    parsec_matrix_extent_t lm;  /**< number of rows of the entire matrix */
+    parsec_matrix_extent_t ln;  /**< number of columns of the entire matrix */
+    parsec_index_t lmt; /**< number of tile rows of the entire matrix - derived parameter */
+    parsec_index_t lnt; /**< number of tile columns of the entire matrix - derived parameter */
+    parsec_matrix_extent_t llm; /**< number of rows of the matrix stored locally - derived parameter */
+    parsec_matrix_extent_t lln; /**< number of columns of the matrix stored locally - derived parameter */
+    parsec_matrix_extent_t i;   /**< row index to the beginning of the submatrix */
+    parsec_matrix_extent_t j;   /**< column index to the beginning of the submatrix */
+    parsec_matrix_extent_t m;   /**< number of rows of the submatrix */
+    parsec_matrix_extent_t n;   /**< number of columns of the submatrix */
+    parsec_index_t mt;  /**< number of tile rows of the submatrix - derived parameter */
+    parsec_index_t nt;  /**< number of tile columns of the submatrix - derived parameter */
+    parsec_matrix_tile_count_t nb_local_tiles; /**< number of tile handled locally */
+    parsec_matrix_extent_t slm; /**< number of local rows of the submatrix */
+    parsec_matrix_extent_t sln; /**< number of local columns of the submatrix */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,
                              int matrix_distribution_type, int nodes, int myrank,
-                             int mb, int nb, int lm, int ln, int i,  int j, int m,  int n);
+                             int mb, int nb,
+                             parsec_matrix_extent_t lm, parsec_matrix_extent_t ln,
+                             parsec_matrix_extent_t i,  parsec_matrix_extent_t j,
+                             parsec_matrix_extent_t m,  parsec_matrix_extent_t n);
 
 void parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc );
 
-parsec_tiled_matrix_t *parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc, int i, int j, int m, int n);
+parsec_tiled_matrix_t *parsec_tiled_matrix_submatrix( parsec_tiled_matrix_t *tdesc,
+                                                      parsec_matrix_extent_t i, parsec_matrix_extent_t j,
+                                                      parsec_matrix_extent_t m, parsec_matrix_extent_t n);
 
 int  parsec_tiled_matrix_data_write(parsec_tiled_matrix_t *tdesc, char *filename);
 
@@ -146,14 +177,14 @@ typedef int (*parsec_operator_t)( struct parsec_execution_stream_s *es,
 typedef int (*parsec_tiled_matrix_unary_op_t )( struct parsec_execution_stream_s *es,
                                          const parsec_tiled_matrix_t *desc1,
                                          void *data1,
-                                         int uplo, int m, int n,
+                                         int uplo, parsec_index_t m, parsec_index_t n,
                                          void *args );
 
 typedef int (*parsec_tiled_matrix_binary_op_t)( struct parsec_execution_stream_s *es,
                                          const parsec_tiled_matrix_t *desc1,
                                          const parsec_tiled_matrix_t *desc2,
                                          const void *data1, void *data2,
-                                         int uplo, int m, int n,
+                                         int uplo, parsec_index_t m, parsec_index_t n,
                                          void *args );
 
 extern struct parsec_taskpool_s*
@@ -207,9 +238,9 @@ parsec_apply( parsec_context_t *parsec,
 parsec_taskpool_t*
 parsec_redistribute_New(parsec_tiled_matrix_t *source,
                         parsec_tiled_matrix_t *target,
-                        int size_row, int size_col,
-                        int disi_source, int disj_source,
-                        int disi_target, int disj_target);
+                        parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                        parsec_matrix_extent_t disi_source, parsec_matrix_extent_t disj_source,
+                        parsec_matrix_extent_t disi_target, parsec_matrix_extent_t disj_target);
 
 /**
  * @brief Cases other than that of parsec_redistribute_ss_Destruct
@@ -236,9 +267,9 @@ void parsec_redistribute_Destruct(parsec_taskpool_t *taskpool);
 int parsec_redistribute(parsec_context_t *parsec,
                         parsec_tiled_matrix_t *source,
                         parsec_tiled_matrix_t *target,
-                        int size_row, int size_col,
-                        int disi_source, int disj_source,
-                        int disi_target, int disj_target);
+                        parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                        parsec_matrix_extent_t disi_source, parsec_matrix_extent_t disj_source,
+                        parsec_matrix_extent_t disi_target, parsec_matrix_extent_t disj_target);
 
 /**
  * @brief Non-blocking function of redistribute for DTD
@@ -259,9 +290,9 @@ int parsec_redistribute(parsec_context_t *parsec,
 int parsec_redistribute_dtd_New(parsec_context_t *parsec,
                             parsec_tiled_matrix_t *source,
                             parsec_tiled_matrix_t *target,
-                            int size_row, int size_col,
-                            int disi_source, int disj_source,
-                            int disi_target, int disj_target);
+                            parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                            parsec_matrix_extent_t disi_source, parsec_matrix_extent_t disj_source,
+                            parsec_matrix_extent_t disi_target, parsec_matrix_extent_t disj_target);
 
 /**
  * @brief Redistribute source to target of DTD
@@ -282,15 +313,15 @@ int parsec_redistribute_dtd_New(parsec_context_t *parsec,
 int parsec_redistribute_dtd(parsec_context_t *parsec,
                             parsec_tiled_matrix_t *source,
                             parsec_tiled_matrix_t *target,
-                            int size_row, int size_col,
-                            int disi_source, int disj_source,
-                            int disi_target, int disj_target);
+                            parsec_matrix_extent_t size_row, parsec_matrix_extent_t size_col,
+                            parsec_matrix_extent_t disi_source, parsec_matrix_extent_t disj_source,
+                            parsec_matrix_extent_t disi_target, parsec_matrix_extent_t disj_target);
 
 /*
  * Macro to get the block leading dimension
  */
 #define BLKLDD( _desc_, _m_ ) ( (_desc_)->storage == PARSEC_MATRIX_TILE ? (_desc_)->mb : (_desc_)->llm )
-#define TILED_MATRIX_KEY( _desc_, _m_, _n_ ) ( ((parsec_data_collection_t*)(_desc_))->data_key( ((parsec_data_collection_t*)(_desc_)), (_m_), (_n_) ) )
+#define TILED_MATRIX_KEY( _desc_, _m_, _n_ ) ( PARSEC_DC_DATA_KEY( ((parsec_data_collection_t*)(_desc_)), (_m_), (_n_) ) )
 
 /**
  * Helper functions to allocate and retrieve pointers to the parsec_data_t and
@@ -299,7 +330,7 @@ int parsec_redistribute_dtd(parsec_context_t *parsec,
 parsec_data_t*
 parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          void* ptr,
-                         int pos,
+                         parsec_matrix_tile_count_t pos,
                          parsec_data_key_t key);
 
 void

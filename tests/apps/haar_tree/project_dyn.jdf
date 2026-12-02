@@ -76,7 +76,7 @@ BODY
 
       if( verbose > 0 ) {
           int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-          fprintf(stdout, "CREATE_NODE( %d , %d ) on rank %d\n", n, l, rank);
+          fprintf(stdout, "CREATE_NODE( %" PARSEC_INDEX_PRI " , %" PARSEC_INDEX_PRI " ) on rank %d\n", n, l, rank);
       } 
 
       sl = func(alpha, key_to_x(n+1, 2*l));
@@ -91,7 +91,7 @@ BODY
 
     if( verbose > 0 ) {
         int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-        fprintf(stderr, "PROJECT(%d, %d) on rank %d, err = %g, larger_than_thresh = %d\n", n, l, rank, err, this_task->locals.larger_than_thresh.value);
+        fprintf(stderr, "PROJECT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d, err = %g, larger_than_thresh = %" PARSEC_INDEX_PRI "\n", n, l, rank, err, this_task->locals.larger_than_thresh.value);
     }
 
 }
@@ -151,7 +151,7 @@ static int my_project_dyn_startup(parsec_execution_stream_t * es, __parsec_proje
    * already scheduled... So, nothing to do here since we just added
    * 1 task
    */
-   parsec_atomic_fetch_add_int32(&__tp->initial_number_tasks, 1);
+   parsec_atomic_fetch_add_task_count(&__tp->initial_number_tasks, 1);
   __parsec_schedule(es, (parsec_task_t *)new_task, 0);
 
   (void)vpid;

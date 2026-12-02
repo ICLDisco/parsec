@@ -8,6 +8,9 @@ extern "C" %{
 #include <math.h>
 #include "parsec/runtime.h"
 #include "parsec/data_dist/matrix/matrix.h"
+
+/* 2^L in 64 bits: depth is 31 when mt is close to INT_MAX */
+#define REDUCE_POW2(L) ((int64_t)1 << (L))
 %}
 
 %option no_taskpool_instance = true  /* can be anything */
@@ -44,7 +47,7 @@ END
 
 reduce_col( level, index, col )
     level = 1 .. depth
-    index = 0 .. ((1 << (depth - level)) - 1)
+    index = 0 .. %{ return (int)((REDUCE_POW2(depth - level)) - 1); %}
     col = JA .. N
 
     : src( 2 * index, 0 )
@@ -66,6 +69,6 @@ reduce_col( level, index, col )
                      -> (level == depth)
                         ? dest(col)
 BODY
-    printf( "reduce_col level: %i index: %i\n", level, index );
+    printf( "reduce_col level: %" PARSEC_INDEX_PRI " index: %" PARSEC_INDEX_PRI "\n", level, index );
 END
 

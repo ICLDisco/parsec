@@ -26,9 +26,9 @@ static void parsec_termdet_local_monitor_taskpool(parsec_taskpool_t *tp,
 static void parsec_termdet_local_unmonitor_taskpool(parsec_taskpool_t *tp);
 static parsec_termdet_taskpool_state_t parsec_termdet_local_taskpool_state(parsec_taskpool_t *tp);
 static int parsec_termdet_local_taskpool_ready(parsec_taskpool_t *tp);
-static int parsec_termdet_local_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_local_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_local_taskpool_set_runtime_actions(parsec_taskpool_t *tp, int v);
-static int parsec_termdet_local_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_local_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_local_taskpool_addto_runtime_actions(parsec_taskpool_t *tp, int v);
 static int parsec_termdet_local_outgoing_message_pack(parsec_taskpool_t *tp,
                                                       int dst_rank,
@@ -190,16 +190,17 @@ static int parsec_termdet_local_taskpool_ready(parsec_taskpool_t *tp)
     return PARSEC_SUCCESS;
 }
 
-static int32_t parsec_termdet_local_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int32_t v)
+static parsec_task_count_t parsec_termdet_local_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
-    int32_t ov, nbpa = 1; // By default we are not the one to discover nbpa gets to 0
-    int32_t ret = tp->nb_tasks;
-    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p NB_TASKS -> %d", tp, v);
+    parsec_task_count_t ov;
+    int32_t nbpa = 1; // By default we are not the one to discover nbpa gets to 0
+    parsec_task_count_t ret = tp->nb_tasks;
+    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p NB_TASKS -> %" PARSEC_TASK_COUNT_PRI, tp, v);
     assert(v >= 0 || v == PARSEC_RUNTIME_RESERVED_NB_TASKS);
     if(tp->nb_tasks != v) {
         do {
             ov = tp->nb_tasks;
-        } while(! parsec_atomic_cas_int32(&tp->nb_tasks, ov, v));
+        } while(! parsec_atomic_cas_task_count(&tp->nb_tasks, ov, v));
         ret = tp->nb_tasks;
         if( ov == 0 && v > 0 ) {
             nbpa = parsec_atomic_fetch_inc_int32(&tp->nb_pending_actions) + 1;
@@ -234,13 +235,15 @@ static int32_t parsec_termdet_local_taskpool_set_runtime_actions(parsec_taskpool
     return v;
 }
 
-static int32_t parsec_termdet_local_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int32_t v)
+static parsec_task_count_t parsec_termdet_local_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
-    int32_t ov, nbpa = 1; // By default we are not the one to discover that nbpa is 0
-    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p NB_TASKS %d -> %d", tp, tp->nb_tasks, tp->nb_tasks + v);
+    parsec_task_count_t ov;
+    int32_t nbpa = 1; // By default we are not the one to discover that nbpa is 0
+    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p NB_TASKS %" PARSEC_TASK_COUNT_PRI " -> %" PARSEC_TASK_COUNT_PRI,
+                         tp, tp->nb_tasks, tp->nb_tasks + v);
     if(v == 0)
         return tp->nb_tasks;
-    ov = parsec_atomic_fetch_add_int32(&tp->nb_tasks, v);
+    ov = parsec_atomic_fetch_add_task_count(&tp->nb_tasks, v);
     assert(ov + v >= 0);
     if(ov == 0 && v > 0) {
         nbpa = parsec_atomic_fetch_inc_int32(&tp->nb_pending_actions) + 1;

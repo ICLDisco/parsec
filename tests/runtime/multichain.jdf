@@ -47,7 +47,7 @@ RW   B <- (i == 0)      ? descB(i, 0) : B HORIZONTAL(i-1)
        -> (i != (NI-1)) ? B HORIZONTAL(i+1)
 BODY
     if(verbose)
-        printf("HORIZONTAL(%d) [left-over tasks %d]\n", i, tp->super.nb_tasks);
+        printf("HORIZONTAL(%" PARSEC_INDEX_PRI ") [left-over tasks %" PARSEC_TASK_COUNT_PRI "]\n", i, tp->super.nb_tasks);
 END
 
 VERTICAL(i, j)
@@ -62,7 +62,7 @@ RW   B <- (i == 0)      ? descB(i, 0) : B VERTICAL(i-1, j)
        -> (i != (NI-1)) ? B VERTICAL(i+1, j) : descB(i, 0)
 BODY
     if(verbose)
-        printf("VERTICAL(%d, %d) [left-over tasks %d]\n", i, j, tp->super.nb_tasks);
+        printf("VERTICAL(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") [left-over tasks %" PARSEC_TASK_COUNT_PRI "]\n", i, j, tp->super.nb_tasks);
 END
 
 extern "C" %{
@@ -207,7 +207,7 @@ int main(int argc, char* argv[])
                                    2*BLOCK, 1, mat_size, 1,
                                    0, 0, mat_size, 1,
                                    size, 1, 1, 1, 0, 0);
-        printf("Rank %d/%d has %d tiles locally\n", rank, size, descA.super.nb_local_tiles);
+        printf("Rank %d/%d has %" PARSEC_MATRIX_TILE_COUNT_PRI " tiles locally\n", rank, size, descA.super.nb_local_tiles);
         descA.mat = parsec_data_allocate( descA.super.nb_local_tiles *
                                           descA.super.bsiz *
                                           parsec_datadist_getsizeoftype(TYPE) );
@@ -277,7 +277,7 @@ int main(int argc, char* argv[])
             PARSEC_CHECK_ERROR(rc, "parsec_context_start");
 
             if(sleep_between_comms>0) sleep(sleep_between_comms);
-            if(verbose>0) printf("Main thread going for the wait (remaining tasks %d)\n", tp->super.nb_tasks);
+            if(verbose>0) printf("Main thread going for the wait (remaining tasks %" PARSEC_TASK_COUNT_PRI ")\n", tp->super.nb_tasks);
             /* By now most of the tasks should be completed */
             TIMER_START(time_elapsed);
             rc = parsec_context_wait(parsec);

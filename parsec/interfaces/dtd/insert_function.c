@@ -75,6 +75,9 @@ int32_t __parsec_dtd_is_initialized = 0; /**< Indicates init of dtd environment 
 int parsec_dtd_window_size             = 8000;   /**< Default window size */
 int parsec_dtd_threshold_size          = 4000;   /**< Default threshold size of tasks for master thread to wait on */
 static int parsec_dtd_task_hash_table_size = 1<<16; /**< Default task hash table size */
+#if defined(PARSEC_64BIT_INDICES)
+static size_t parsec_dtd_first_task_id = 0; /**< The id of the first task of a taskpool (to test 64-bit ids) */
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 static int parsec_dtd_tile_hash_table_size = 1<<16; /**< Default tile hash table size */
 
 int parsec_dtd_dump_traversal_info = 60; /**< Level for printing traversal info */
@@ -155,6 +158,30 @@ static int32_t  parsec_dtd_tile_new_dc_vpid_of(parsec_data_collection_t *d, ...)
     (void)d;
     return 0;
 }
+
+#if defined(PARSEC_64BIT_INDICES)
+/* The typed calls of the new-tile collection: its one index is the key */
+static parsec_data_key_t parsec_dtd_tile_new_dc_data_key_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)d; (void)nb;
+    return (parsec_data_key_t)idx[0];
+}
+static uint32_t parsec_dtd_tile_new_dc_rank_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)nb;
+    return parsec_dtd_tile_new_dc_rank_of_key(d, (parsec_data_key_t)idx[0]);
+}
+static parsec_data_t* parsec_dtd_tile_new_dc_data_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)nb;
+    return parsec_dtd_tile_new_dc_data_of_key(d, (parsec_data_key_t)idx[0]);
+}
+static int32_t parsec_dtd_tile_new_dc_vpid_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t *idx)
+{
+    (void)d; (void)nb; (void)idx;
+    return 0;
+}
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 static int32_t  parsec_dtd_tile_new_dc_vpid_of_key(parsec_data_collection_t *d, parsec_data_key_t key)
 {
@@ -383,6 +410,11 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     dtd_tp->new_tile_dc.rank_of_key = parsec_dtd_tile_new_dc_rank_of_key;
     dtd_tp->new_tile_dc.vpid_of = parsec_dtd_tile_new_dc_vpid_of;
     dtd_tp->new_tile_dc.vpid_of_key = parsec_dtd_tile_new_dc_vpid_of_key;
+#if defined(PARSEC_64BIT_INDICES)
+    parsec_data_collection_set_idx(&dtd_tp->new_tile_dc,
+                                   parsec_dtd_tile_new_dc_data_key_idx, parsec_dtd_tile_new_dc_rank_of_idx,
+                                   parsec_dtd_tile_new_dc_data_of_idx, parsec_dtd_tile_new_dc_vpid_of_idx);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     parsec_dtd_data_collection_init(&dtd_tp->new_tile_dc);
 
     /* Bookkeeping of the task class */
@@ -623,6 +655,13 @@ parsec_dtd_lazy_init(void)
     (void)parsec_mca_param_reg_int_name("dtd", "threshold_size",
                                         "Registers the supplied size overriding the default size of threshold size",
                                         false, false, parsec_dtd_threshold_size, &parsec_dtd_threshold_size);
+
+#if defined(PARSEC_64BIT_INDICES)
+    (void)parsec_mca_param_reg_sizet_name("dtd", "first_task_id",
+                                          "The id of the first task of every DTD taskpool (default 0); "
+                                          "a value past 2^32 tests the 64-bit task ids of PARSEC_64BIT_INDICES",
+                                          false, false, parsec_dtd_first_task_id, &parsec_dtd_first_task_id);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
     /* Registering mca param for threshold size */
     (void)parsec_mca_param_reg_int_name("dtd", "profile_verbose",
@@ -1571,7 +1610,11 @@ parsec_dtd_taskpool_new(void)
         __tp->super.task_classes_array[i] = NULL;
     }
 
+#if defined(PARSEC_64BIT_INDICES)
+    __tp->task_id = (int64_t)parsec_dtd_first_task_id;
+#else
     __tp->task_id = 0;
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     __tp->task_window_size = 1;
     __tp->task_threshold_size = parsec_dtd_threshold_size;
     __tp->local_task_inserted = 0;
@@ -1892,7 +1935,7 @@ parsec_dtd_release_deps(parsec_execution_stream_t *es,
         for( flow_index = 0; flow_index < tc->nb_flows; flow_index++ ) {
             if((action_mask & (1 << flow_index))) {
                 if( !(track_flow & (1U << flow_index))) {
-                    uint64_t key = (((uint64_t)this_task->locals[0].value << 32) | (1U << flow_index));
+                    uint64_t key = PARSEC_DTD_FLOW_KEY(this_task->locals[0].value, flow_index);
                     parsec_hash_table_lock_bucket(tp->task_hash_table, (parsec_key_t)key);
                     this_dtd_task = parsec_dtd_find_task(tp, key);
                     assert(this_dtd_task != NULL);
@@ -1924,7 +1967,7 @@ parsec_dtd_release_deps(parsec_execution_stream_t *es,
         for( flow_index = 0; flow_index < tc->nb_flows; flow_index++ ) {
             if((action_mask & (1 << flow_index))) {
                 if( !(track_flow & (1U << flow_index))) {
-                    uint64_t key = (((uint64_t)this_task->locals[0].value << 32) | (1U << flow_index));
+                    uint64_t key = PARSEC_DTD_FLOW_KEY(this_task->locals[0].value, flow_index);
                     parsec_hash_table_lock_bucket(tp->task_hash_table, (parsec_key_t)key);
                     if( NULL != parsec_dtd_untrack_task(tp, key)) {
                         /* also releasing task */
@@ -2776,7 +2819,7 @@ parsec_dtd_set_descendant(parsec_dtd_task_t *parent_task, uint8_t parent_flow_in
             parsec_dtd_remote_task_retain(real_parent_task);
         }
 
-        uint64_t key = (((uint64_t)real_parent_task->ht_item.key) << 32) | (1U << real_parent_flow_index);
+        uint64_t key = PARSEC_DTD_FLOW_KEY(real_parent_task->ht_item.key, real_parent_flow_index);
         parsec_hash_table_lock_bucket(tp->task_hash_table, (parsec_key_t)key);
         parsec_remote_deps_t *dep = parsec_dtd_find_remote_dep(tp, key);
         if( NULL == dep ) {
@@ -2840,9 +2883,13 @@ parsec_dtd_create_and_initialize_task(parsec_dtd_taskpool_t *dtd_tp,
 
     this_task->orig_task = NULL;
     this_task->super.taskpool = (parsec_taskpool_t *)dtd_tp;
+#if defined(PARSEC_64BIT_INDICES)
+    this_task->ht_item.key = (parsec_key_t)(uintptr_t)parsec_atomic_fetch_inc_int64(&dtd_tp->task_id);
+#else
     this_task->ht_item.key = (parsec_key_t)(uintptr_t)parsec_atomic_fetch_inc_int32(&dtd_tp->task_id);
+#endif  /* defined(PARSEC_64BIT_INDICES) */
     /* this is needed for grapher to work properly */
-    this_task->super.locals[0].value = (int)(uintptr_t)this_task->ht_item.key;
+    this_task->super.locals[0].value = (parsec_index_t)(uintptr_t)this_task->ht_item.key;
     assert((uintptr_t)this_task->super.locals[0].value == (uintptr_t)this_task->ht_item.key);
     this_task->super.task_class = tc;
     /**

@@ -221,7 +221,7 @@ parsec_dtd_unpack_args( parsec_task_t *this_task, ... );
  * 3. n (coordinates of the data in the matrix)
  */
 #define PARSEC_DTD_TILE_OF(DC, I, J) \
-    parsec_dtd_tile_of(&(__dc##DC->super.super), (&(__dc##DC->super.super))->data_key(&(__dc##DC->super.super), I, J))
+    parsec_dtd_tile_of(&(__dc##DC->super.super), PARSEC_DC_DATA_KEY(&(__dc##DC->super.super), I, J))
 
 /**
  * This macro is for any type of data. The user needs to provide the

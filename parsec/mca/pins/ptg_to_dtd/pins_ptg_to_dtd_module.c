@@ -229,9 +229,12 @@ static parsec_dtd_tile_t*
 tile_manage_for_testing(parsec_data_t *data, parsec_data_key_t key, int arena_index)
 {
     uint64_t data_ptr = (uint64_t)(uintptr_t)data;
-    uint64_t combined_key = ( (data_ptr << 32) | ((uint32_t)key) );
-
-    //uint64_t combined_key = ((((uint32_t)data)<<32) | ((uint32_t)key));
+    /* One table holds the tiles of every collection, so the data pointer names
+     * the tile: it is unique while the data lives, and user space addresses
+     * stay below 2^47. The key's low bits, above bit 47, keep telling apart
+     * temporaries that a later allocation placed at the same address. */
+    assert( 0 == (data_ptr >> 47) );
+    uint64_t combined_key = data_ptr ^ ((uint64_t)key << 47);
 
     parsec_dtd_tile_t *tile = parsec_dtd_tile_find(__dc, combined_key);
     if( NULL == tile ) {

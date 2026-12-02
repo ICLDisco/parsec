@@ -118,7 +118,7 @@ struct parsec_taskpool_s {
     parsec_list_item_t         super;     /**< A PaRSEC taskpool is also a list_item, so it can be chained into different lists */
     uint32_t                   taskpool_id; /**< Taskpool are uniquely globally consistently named */
     char*                      taskpool_name; /**< Taskpools are not uniquely named for profiling */
-    volatile int32_t           nb_tasks; /**< A placeholder for the upper level to count (if necessary) the tasks
+    volatile parsec_task_count_t nb_tasks; /**< A placeholder for the upper level to count (if necessary) the tasks
                                           *   in the taskpool. This value is checked upon each task completion by
                                           *   the runtime, to see if the taskpool is completed (a nb_tasks equal
                                           *   to zero signal a completed taskpool). However, in order to prevent
@@ -186,8 +186,24 @@ PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
  * the user can return PARSEC_UNDETERMINED_NB_TASKS to say explicitly
  * that they will call the object termination function themselves.
  */
+#if defined(PARSEC_64BIT_INDICES)
+/* With 64-bit task counts, a sentinel no real count reaches. It must stay
+ * positive: internal_init adds it to a task count of zero. */
+#define PARSEC_UNDETERMINED_NB_TASKS PARSEC_TASK_COUNT_MAX
+#define PARSEC_RUNTIME_RESERVED_NB_TASKS ((parsec_task_count_t)-1)
+#else
 #define PARSEC_UNDETERMINED_NB_TASKS (0x0fffffff)
 #define PARSEC_RUNTIME_RESERVED_NB_TASKS (int32_t)(0xffffffff)
+#endif  /* defined(PARSEC_64BIT_INDICES) */
+
+/* Atomic operations on a parsec_task_count_t */
+#if defined(PARSEC_64BIT_INDICES)
+#define parsec_atomic_fetch_add_task_count(P, V) parsec_atomic_fetch_add_int64((volatile int64_t*)(P), (int64_t)(V))
+#define parsec_atomic_cas_task_count(P, O, N)    parsec_atomic_cas_int64((volatile int64_t*)(P), (int64_t)(O), (int64_t)(N))
+#else
+#define parsec_atomic_fetch_add_task_count(P, V) parsec_atomic_fetch_add_int32((volatile int32_t*)(P), (int32_t)(V))
+#define parsec_atomic_cas_task_count(P, O, N)    parsec_atomic_cas_int32((volatile int32_t*)(P), (int32_t)(O), (int32_t)(N))
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /* The first time the IN dependencies are
  * checked leave a trace in order to avoid doing it again.
@@ -217,8 +233,8 @@ typedef union {
  */
 struct parsec_dependencies_s {
     int                   flags;
-    int                   min;
-    int                   max;
+    parsec_index_t        min;
+    parsec_index_t        max;
     /* keep this as the last field in the structure */
     parsec_dependencies_union_t u;
 };

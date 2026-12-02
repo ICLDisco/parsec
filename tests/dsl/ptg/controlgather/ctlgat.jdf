@@ -26,7 +26,7 @@ CTL X -> X TC(0)
 
 BODY
     MY_RANK(A, r);
-    printf("%d: TA(%d)\n", r, k);
+    printf("%d: TA(%" PARSEC_INDEX_PRI ")\n", r, k);
 END
 
 TB(k)
@@ -40,7 +40,7 @@ CTL X -> Y TC(0)
 
 BODY
     MY_RANK(A, r);
-    printf("%d: TB(%d)\n", r, k);
+    printf("%d: TB(%" PARSEC_INDEX_PRI ")\n", r, k);
 END
 
 TC(k)
@@ -55,7 +55,7 @@ CTL Y <- X TB(0..NT-1)
 
 BODY
     MY_RANK(A, r);
-    printf("%d: TC(%d)\n", r, k);
+    printf("%d: TC(%" PARSEC_INDEX_PRI ")\n", r, k);
 END
 extern "C" %{
 %}

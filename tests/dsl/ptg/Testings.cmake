@@ -7,6 +7,19 @@ parsec_addtest_cmd(dsl/ptg/startup1 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=10 -
 parsec_addtest_cmd(dsl/ptg/startup2 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=10 -j=20 -k=30 -v=5)
 parsec_addtest_cmd(dsl/ptg/startup3 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=30 -j=30 -k=30 -v=5)
 parsec_addtest_cmd(dsl/ptg/strange ${SHM_TEST_CMD_LIST} dsl/ptg/strange)
+if(PARSEC_64BIT_INDICES)
+  # Task parameters past 2^32, local and carried by remote activations
+  parsec_addtest_cmd(dsl/ptg/big_index ${SHM_TEST_CMD_LIST} dsl/ptg/big_index)
+  if(MPI_C_FOUND)
+    parsec_addtest_cmd(dsl/ptg/big_index:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/big_index)
+    parsec_addtest_cmd(dsl/ptg/big_index:mp3 ${MPI_TEST_CMD_LIST} 3 dsl/ptg/big_index)
+  endif(MPI_C_FOUND)
+  # Parameter ranges that multiply to less than 2^64 run, past it they are refused
+  parsec_addtest_cmd(dsl/ptg/make_key_range ${SHM_TEST_CMD_LIST} dsl/ptg/make_key_range -s 21)
+  parsec_addtest_cmd(dsl/ptg/make_key_range:overflow ${SHM_TEST_CMD_LIST} dsl/ptg/make_key_range -s 22)
+  set_tests_properties(dsl/ptg/make_key_range:overflow PROPERTIES
+                       PASS_REGULAR_EXPRESSION "the parameter ranges of the task class KEYS do not fit in a parsec_key_t")
+endif(PARSEC_64BIT_INDICES)
 if(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
   parsec_addtest_cmd(dsl/ptg/batch_cpu ${SHM_TEST_CMD_LIST} dsl/ptg/batch_cpu)
 endif(PARSEC_HAVE_DEV_CAPABILITY_BATCH)

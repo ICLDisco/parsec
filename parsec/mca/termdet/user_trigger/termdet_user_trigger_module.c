@@ -27,9 +27,9 @@ static void parsec_termdet_user_trigger_monitor_taskpool(parsec_taskpool_t *tp,
 static void parsec_termdet_user_trigger_unmonitor_taskpool(parsec_taskpool_t *tp);
 static parsec_termdet_taskpool_state_t parsec_termdet_user_trigger_taskpool_state(parsec_taskpool_t *tp);
 static int parsec_termdet_user_trigger_taskpool_ready(parsec_taskpool_t *tp);
-static int parsec_termdet_user_trigger_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_user_trigger_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_user_trigger_taskpool_set_runtime_actions(parsec_taskpool_t *tp, int v);
-static int parsec_termdet_user_trigger_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int v);
+static parsec_task_count_t parsec_termdet_user_trigger_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v);
 static int parsec_termdet_user_trigger_taskpool_addto_runtime_actions(parsec_taskpool_t *tp, int v);
 static int parsec_termdet_user_trigger_outgoing_message_pack(parsec_taskpool_t *tp,
                                                              int dst_rank,
@@ -228,11 +228,11 @@ static int parsec_termdet_user_trigger_taskpool_ready(parsec_taskpool_t *tp)
     return PARSEC_SUCCESS;
 }
 
-static int32_t parsec_termdet_user_trigger_taskpool_set_nb_tasks(parsec_taskpool_t *tp, int32_t v)
+static parsec_task_count_t parsec_termdet_user_trigger_taskpool_set_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
-    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tNB_TASKS -> %d", v);
+    PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tNB_TASKS -> %" PARSEC_TASK_COUNT_PRI, v);
     if(v != 0) {
-        PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tNB_TASKS -> %d ignored", v);
+        PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tNB_TASKS -> %" PARSEC_TASK_COUNT_PRI " ignored", v);
         return tp->nb_tasks;
     }
     assert(((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state == PARSEC_TERMDET_USER_TRIGGER_BUSY);
@@ -290,7 +290,7 @@ static int32_t parsec_termdet_user_trigger_taskpool_set_runtime_actions(parsec_t
     return v;
 }
 
-static int32_t parsec_termdet_user_trigger_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, int32_t v)
+static parsec_task_count_t parsec_termdet_user_trigger_taskpool_addto_nb_tasks(parsec_taskpool_t *tp, parsec_task_count_t v)
 {
     (void)v;
     return tp->nb_tasks;
