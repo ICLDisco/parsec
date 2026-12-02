@@ -121,8 +121,9 @@ int parsec_arena_construct_ex(parsec_arena_t* arena,
 /**
  * @brief Create a new data copy on device @p device using arena @p arena with
  *   @p count elements of type @p dtt. This also creates a new data_t that
- *   points to the returned data copy. When this data copy is released (using
- *   PARSEC_OBJ_RELEASE), the corresponding data_t is also released.
+ *   lives through the returned copy. The copy is handed back with one
+ *   reference of its own, so the caller's PARSEC_DATA_COPY_RELEASE leaves it
+ *   in place until every user has released it and the data goes with it.
  * 
  * @param arena the arena to use for allocation
  * @param count the number of elements to allocate

@@ -452,9 +452,10 @@ int main(int argc, char **argv)
                                                PARSEC_DTD_ARG_END);
     }
 
+    /* The tiles go away once flushed, except the one that rank 0 keeps for checking */
     parsec_dtd_tile_t *tile0 = new_tiles[0];
     if(0 == rank) {
-        PARSEC_OBJ_RETAIN(tile0);
+        parsec_dtd_tile_retain(tile0);
     }
 
     for(int r = 0; r < NCASE*world; r++) {
@@ -501,11 +502,7 @@ int main(int argc, char **argv)
                 nb_errors++;
             }
         }
-        PARSEC_OBJ_RELEASE(tile0);
-    }
-
-    for(int r = 0; r < NCASE*world; r++) {
-        parsec_dtd_tile_release(new_tiles[r]);
+        parsec_dtd_tile_release(tile0);
     }
     free(new_tiles);
 
