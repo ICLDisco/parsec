@@ -381,13 +381,15 @@ parsec_dtd_get_dev_ptr(parsec_task_t *this_task, int i);
 
 /**
  * Return the start of the block holding the by-value parameters
- * (PARSEC_VALUE and PARSEC_SCRATCH) of `this_task`.
+ * (PARSEC_VALUE, PARSEC_REF and PARSEC_SCRATCH) of `this_task`.
  *
- * The parameters sit in that block in declaration order, each occupying the
- * number of bytes declared for it in parsec_dtd_create_task_class(), with no
- * padding inserted between them. The block is aligned on sizeof(void *) and
- * lives as long as the task; it belongs to the task alone, so a body may
- * write to it.
+ * The parameters sit in that block in declaration order. Each one starts on a
+ * sizeof(void *) boundary, and occupies the number of bytes declared for it in
+ * parsec_dtd_create_task_class(), so a parameter smaller than a pointer is
+ * followed by padding up to the next boundary. The block itself is aligned on
+ * sizeof(void *), which makes every parameter at least that aligned. The block
+ * lives as long as the task; it belongs to the task alone, so a body may write
+ * to it.
  *
  * This lets a body read its parameters where they already are instead of
  * copying them out one at a time with parsec_dtd_unpack_args(). Doing so
@@ -400,6 +402,18 @@ parsec_dtd_get_dev_ptr(parsec_task_t *this_task, int i);
  **/
 void*
 parsec_dtd_task_values(parsec_task_t *this_task);
+
+/**
+ * Return the data of flow `flow_index` of `this_task`, counting only the data
+ * flows (PARSEC_INPUT, PARSEC_OUTPUT, PARSEC_INOUT) in declaration order, so
+ * the first flow is 0 whatever the by-value parameters around it.
+ *
+ * This is the copy that lives on the device the task was scheduled on, which
+ * is also what parsec_dtd_unpack_args() hands out: a body written against it
+ * serves a host and an accelerator chore alike.
+ **/
+void*
+parsec_dtd_task_flow_ptr(const parsec_task_t *this_task, int flow_index);
 
 /**
  * This function behaves exactly like parsec_dtd_insert_task()

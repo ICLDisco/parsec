@@ -70,41 +70,75 @@
  * HOW THE IN-PLACE READ IS POSSIBLE
  *
  * The runtime stores the by-value parameters of a task back to back, in
- * declaration order, each taking exactly as many bytes as the task class
- * declared for it. That block is reachable with parsec_dtd_task_values().
+ * declaration order, each starting on a sizeof(void *) boundary and taking as
+ * many bytes as the task class declared for it. That block is reachable with
+ * parsec_dtd_task_values().
  *
  * So the layout is already a struct; it is simply one the compiler has never
  * been told about. This header tells it: NAME##_values_t is declared with the
- * same fields in the same order, and each field is padded up to a multiple of
- * sizeof(void *) by declaring that same padded size to the task class. Every
- * field therefore lands on a sizeof(void *) boundary, no field is misaligned,
- * and the compiler inserts no padding of its own -- which is checked, not
- * assumed, by a _Static_assert on sizeof(NAME##_values_t).
+ * same fields in the same order, and each field is widened to a multiple of
+ * sizeof(void *), which is where the runtime put the next one. The compiler
+ * therefore inserts no padding of its own, which is checked, not assumed, by a
+ * _Static_assert on the offset of the end of the struct. A field type that
+ * needs more than sizeof(void *) alignment (__int128, long double on some
+ * targets, an _Alignas(16) struct) cannot be read in place and is rejected at
+ * compile time.
+ *
+ * The sizes handed to the task class are the true sizes of the types, so a
+ * class declared here can still be read with parsec_dtd_unpack_args(), shows
+ * its values in debug output, and can use PARSEC_PROFILE_INFO.
  *
  * This is the reason the parameter list has to be written once: the struct the
  * body reads and the sizes the runtime was given come out of the same list, so
  * they cannot disagree.
  *
  *
+ * FLAGS
+ *
+ * The CLASS_FLAGS of an entry are fixed for every task of the class and may
+ * hold PARSEC_AFFINITY, PARSEC_DONT_TRACK, PARSEC_PUSHOUT or PARSEC_PULLIN.
+ * PARSEC_AFFINITY is only meaningful on a flow, or on a VALUE the size of an
+ * int that holds a rank; it is rejected at compile time on a REF or a SCRATCH.
+ *
+ * The NAME##_flags member of the insertion struct is for the same four flags,
+ * applied to a single insertion. It is combined with the class flags, and the
+ * low 16 bits are the arena index chosen when the class was created, so a
+ * region index put there would be mixed with it: this is checked in debug
+ * builds.
+ *
+ *
  * Known prototype limitations:
  *   - one arena/region index is applied to every flow of the class;
  *   - SCRATCH is fixed-size (sizeof(TYPE)). Runtime-sized scratch needs a
  *     count expression that parsec_dtd_create_task_class() cannot take;
- *   - PARSEC_PROFILE_INFO is not exposed. It infers a parameter's type from
- *     its declared size, which the padding above would mislead;
- *   - a body of a generated task class must use the generated accessors. A
- *     hand-written parsec_dtd_unpack_args() would copy the padded size into
- *     an unpadded variable.
+ *   - PARSEC_PROFILE_INFO is not exposed by the declaration list;
+ *   - PARSEC_DTD_UNPACK_LOCALS can be used once per scope: two uses in the
+ *     same scope declare the same helper names. Use one of the other two
+ *     styles for the second class, or open a block.
  */
 
 #ifndef PARSEC_DTD_TASK_CLASS_DECL_H_HAS_BEEN_INCLUDED
 #define PARSEC_DTD_TASK_CLASS_DECL_H_HAS_BEEN_INCLUDED
 
-#include "parsec/parsec_internal.h"
-#include "parsec/data.h"
+/* Public API only: this header is installed, and must compile when it is the
+ * first thing a translation unit includes. */
 #include "parsec/interfaces/dtd/insert_function.h"
 
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+
 BEGIN_C_DECLS
+
+/* The header is meant to be usable from C++ too, where the C11 spellings are
+ * not available. */
+#if defined(__cplusplus)
+#define PARSEC_DTD__STATIC_ASSERT(COND, MSG) static_assert(COND, MSG)
+#define PARSEC_DTD__ALIGNOF(TYPE)            alignof(TYPE)
+#else
+#define PARSEC_DTD__STATIC_ASSERT(COND, MSG) _Static_assert(COND, MSG)
+#define PARSEC_DTD__ALIGNOF(TYPE)            _Alignof(TYPE)
+#endif
 
 /* The generated functions are expanded into the including file, so a body that
  * reads its parameters in one style leaves the other readers unused. */
@@ -114,15 +148,18 @@ BEGIN_C_DECLS
 #define PARSEC_DTD__INLINE static inline
 #endif
 
-/* Every by-value parameter occupies a whole number of pointer-sized slots, so
- * that each one starts aligned however the preceding ones are sized. */
+/* The runtime starts every by-value parameter on a sizeof(void *) boundary of
+ * the value block. NAME##_values_t mirrors that by giving each field a whole
+ * number of pointer-sized slots, so no padding is left for the compiler to
+ * decide on. */
 #define PARSEC_DTD__SLOT_ALIGN     (sizeof(void *))
 #define PARSEC_DTD__SLOT_SIZE(TYPE)                                             \
     ((((sizeof(TYPE)) + PARSEC_DTD__SLOT_ALIGN - 1) / PARSEC_DTD__SLOT_ALIGN)   \
      * PARSEC_DTD__SLOT_ALIGN)
 
 /* A field of the value block, named so the body can read it, and widened to
- * the slot size so the struct matches what the runtime laid out. */
+ * the slot size so the struct matches what the runtime laid out. The widening
+ * is only in this struct: the size declared to the runtime is sizeof(TYPE). */
 #define PARSEC_DTD__SLOT(TYPE, NAME)                                            \
     union { TYPE NAME; char NAME##__slot[PARSEC_DTD__SLOT_SIZE(TYPE)]; };
 
@@ -136,10 +173,10 @@ BEGIN_C_DECLS
  * in the runtime's parameter descriptor is not.
  */
 
-/* Field in the insertion argument struct. By-value fields are widened here
- * too, because the runtime copies the declared size out of this struct. */
-#define PARSEC_DTD__ARG_FIELD_VALUE(TYPE, NAME)   PARSEC_DTD__SLOT(TYPE, NAME)
-#define PARSEC_DTD__ARG_FIELD_REF(TYPE, NAME)     PARSEC_DTD__SLOT(TYPE *, NAME)
+/* Field in the insertion argument struct. The runtime copies sizeof(TYPE)
+ * bytes out of it, so it needs no widening. */
+#define PARSEC_DTD__ARG_FIELD_VALUE(TYPE, NAME)   TYPE NAME;
+#define PARSEC_DTD__ARG_FIELD_REF(TYPE, NAME)     TYPE *NAME;
 #define PARSEC_DTD__ARG_FIELD_SCRATCH(TYPE, NAME) /* runtime allocated, nothing to pass */
 #define PARSEC_DTD__ARG_FIELD_INPUT(TYPE, NAME)   parsec_dtd_tile_t *NAME; int NAME##_flags;
 #define PARSEC_DTD__ARG_FIELD_INOUT(TYPE, NAME)   parsec_dtd_tile_t *NAME; int NAME##_flags;
@@ -154,8 +191,8 @@ BEGIN_C_DECLS
 #define PARSEC_DTD__VAL_FIELD_INOUT(TYPE, NAME)
 #define PARSEC_DTD__VAL_FIELD_OUTPUT(TYPE, NAME)
 
-/* Bytes the kind takes in the value block, and hence the size declared to the
- * task class. The two are the same expression on purpose. */
+/* Bytes the kind takes in the value block, slot included. This is what the
+ * runtime's layout adds up to, and so what NAME##_values_t must add up to. */
 #define PARSEC_DTD__VAL_BYTES_VALUE(TYPE)   PARSEC_DTD__SLOT_SIZE(TYPE)
 #define PARSEC_DTD__VAL_BYTES_REF(TYPE)     PARSEC_DTD__SLOT_SIZE(TYPE *)
 #define PARSEC_DTD__VAL_BYTES_SCRATCH(TYPE) PARSEC_DTD__SLOT_SIZE(TYPE)
@@ -163,17 +200,10 @@ BEGIN_C_DECLS
 #define PARSEC_DTD__VAL_BYTES_INOUT(TYPE)   0
 #define PARSEC_DTD__VAL_BYTES_OUTPUT(TYPE)  0
 
-/* The copy of a flow that lives on the device the task runs on. The device
- * layer elects that copy into data_out before the body runs, and leaves
- * data_out NULL for a task that stayed on the host, where data_in is the copy
- * to work on. Same rule as parsec_dtd_unpack_args(). */
-static inline void *
-parsec_dtd_flow_ptr(const parsec_task_t *this_task, int flow_index)
-{
-    parsec_data_copy_t *copy = this_task->data[flow_index].data_out;
-    if( NULL == copy ) copy = this_task->data[flow_index].data_in;
-    return PARSEC_DATA_COPY_GET_PTR(copy);
-}
+/* The copy of a flow that lives on the device the task runs on, same as
+ * parsec_dtd_unpack_args() hands out. */
+#define PARSEC_DTD__FLOW_PTR(THIS_TASK, FLOW_INDEX) \
+    parsec_dtd_task_flow_ptr((THIS_TASK), (FLOW_INDEX))
 
 /* Field in the flows struct, and the fetch that fills it. */
 #define PARSEC_DTD__FLOW_FIELD_VALUE(TYPE, NAME)
@@ -187,7 +217,7 @@ parsec_dtd_flow_ptr(const parsec_task_t *this_task, int flow_index)
 #define PARSEC_DTD__FLOW_FETCH_REF(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_SCRATCH(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_INPUT(TYPE, NAME)                                \
-    flows__.NAME = (TYPE *)parsec_dtd_flow_ptr(this_task, flow__++);
+    flows__.NAME = (TYPE *)PARSEC_DTD__FLOW_PTR(this_task, flow__++);
 #define PARSEC_DTD__FLOW_FETCH_INOUT(TYPE, NAME)                                \
     PARSEC_DTD__FLOW_FETCH_INPUT(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_OUTPUT(TYPE, NAME)                               \
@@ -228,25 +258,55 @@ parsec_dtd_flow_ptr(const parsec_task_t *this_task, int flow_index)
 #define PARSEC_DTD__ARENA_INOUT(A)   (A)
 #define PARSEC_DTD__ARENA_OUTPUT(A)  (A)
 
-#define PARSEC_DTD__CLASS_SIZE_VALUE(TYPE)   ((int)PARSEC_DTD__VAL_BYTES_VALUE(TYPE))
-#define PARSEC_DTD__CLASS_SIZE_REF(TYPE)     ((int)PARSEC_DTD__VAL_BYTES_REF(TYPE))
-#define PARSEC_DTD__CLASS_SIZE_SCRATCH(TYPE) ((int)PARSEC_DTD__VAL_BYTES_SCRATCH(TYPE))
+/* The size declared to the task class is the true size of the value. */
+#define PARSEC_DTD__CLASS_SIZE_VALUE(TYPE)   ((int)sizeof(TYPE))
+#define PARSEC_DTD__CLASS_SIZE_REF(TYPE)     ((int)sizeof(TYPE *))
+#define PARSEC_DTD__CLASS_SIZE_SCRATCH(TYPE) ((int)sizeof(TYPE))
 #define PARSEC_DTD__CLASS_SIZE_INPUT(TYPE)   ((int)PASSED_BY_REF)
 #define PARSEC_DTD__CLASS_SIZE_INOUT(TYPE)   ((int)PASSED_BY_REF)
 #define PARSEC_DTD__CLASS_SIZE_OUTPUT(TYPE)  ((int)PASSED_BY_REF)
+
+/* Per-insertion flags are combined with the class flags, whose low 16 bits are
+ * the arena index. A region index or an operation type put here would be
+ * mixed into them. */
+static inline int
+parsec_dtd__insertion_flags(int flags)
+{
+    assert(0 == (flags & (PARSEC_GET_REGION_INFO | PARSEC_GET_OP_TYPE)));
+    return flags;
+}
 
 /* The (flags, pointer) pair the insertion vararg list expects. Per-insertion
  * flags exist only for flows; the class-level flags live in the task class. */
 #define PARSEC_DTD__INSERT_ARG_VALUE(TYPE, NAME)   PARSEC_DTD_EMPTY_FLAG, &args->NAME,
 #define PARSEC_DTD__INSERT_ARG_REF(TYPE, NAME)     PARSEC_DTD_EMPTY_FLAG, &args->NAME,
 #define PARSEC_DTD__INSERT_ARG_SCRATCH(TYPE, NAME) PARSEC_DTD_EMPTY_FLAG, NULL,
-#define PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)   args->NAME##_flags, args->NAME,
-#define PARSEC_DTD__INSERT_ARG_INOUT(TYPE, NAME)   args->NAME##_flags, args->NAME,
-#define PARSEC_DTD__INSERT_ARG_OUTPUT(TYPE, NAME)  args->NAME##_flags, args->NAME,
+#define PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)                                \
+    parsec_dtd__insertion_flags(args->NAME##_flags), args->NAME,
+#define PARSEC_DTD__INSERT_ARG_INOUT(TYPE, NAME)                                \
+    PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)
+#define PARSEC_DTD__INSERT_ARG_OUTPUT(TYPE, NAME)                               \
+    PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)
+
+/* Compile-time checks on one entry. An affinity read from a REF would be the
+ * low bits of the pointer, and a SCRATCH has no value to read. */
+#define PARSEC_DTD__CHECK_VALUE(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_REF(TYPE, NAME, FLAGS)                                \
+    PARSEC_DTD__STATIC_ASSERT(0 == ((FLAGS) & PARSEC_AFFINITY),                 \
+        "PARSEC_AFFINITY cannot be given to a REF parameter: " #NAME);
+#define PARSEC_DTD__CHECK_SCRATCH(TYPE, NAME, FLAGS)                            \
+    PARSEC_DTD__STATIC_ASSERT(0 == ((FLAGS) & PARSEC_AFFINITY),                 \
+        "PARSEC_AFFINITY cannot be given to a SCRATCH parameter: " #NAME);
+#define PARSEC_DTD__CHECK_INPUT(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_INOUT(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_OUTPUT(TYPE, NAME, FLAGS)
 
 /*
  * Per-entry expansions used by PARSEC_DTD_DECLARE_TASK_CLASS.
  */
+#define PARSEC_DTD__EMIT_CHECK(KIND, TYPE, NAME, FLAGS) \
+    PARSEC_DTD__CHECK_##KIND(TYPE, NAME, FLAGS)
+
 #define PARSEC_DTD__EMIT_ARG_FIELD(KIND, TYPE, NAME, FLAGS) \
     PARSEC_DTD__ARG_FIELD_##KIND(TYPE, NAME)
 
@@ -311,12 +371,21 @@ parsec_dtd_flow_ptr(const parsec_task_t *this_task, int flow_index)
                                                                                 \
 enum { NAME##_NB_PARAMS = (0 PARAMS(PARSEC_DTD__EMIT_COUNT)) };                 \
                                                                                 \
+PARAMS(PARSEC_DTD__EMIT_CHECK)                                                  \
+                                                                                \
+/* None of the structs below may be empty: ISO C does not allow it, and C++     \
+ * gives it a size of 1. Each could be, depending on the parameter list (a      \
+ * class with only scratch has nothing to pass at insertion, one with only      \
+ * flows has no by-value field). The extra member comes last, so it moves no    \
+ * field. */                                                                    \
 typedef struct NAME##_args_s {                                                  \
     PARAMS(PARSEC_DTD__EMIT_ARG_FIELD)                                          \
+    char NAME##__at_least_one_member;                                           \
 } NAME##_args_t;                                                                \
                                                                                 \
 typedef struct NAME##_values_s {                                                \
     PARAMS(PARSEC_DTD__EMIT_VAL_FIELD)                                          \
+    char NAME##__end; /* marks the end of the fields, see the asserts below */   \
 } NAME##_values_t;                                                              \
                                                                                 \
 typedef struct NAME##_flows_s {                                                 \
@@ -326,11 +395,15 @@ typedef struct NAME##_flows_s {                                                 
                                                                                 \
 typedef struct NAME##_body_s {                                                  \
     PARAMS(PARSEC_DTD__EMIT_BODY_FIELD)                                         \
+    char NAME##__at_least_one_member;                                           \
 } NAME##_body_t;                                                                \
                                                                                 \
 PARSEC_DTD__INLINE parsec_task_class_t *                                        \
 NAME##_task_class_new(parsec_taskpool_t *tp, int arena_index)                    \
 {                                                                               \
+    /* The arena index is the low 16 bits of the operation word, and anything */\
+    /* above them is a flag that would be set by accident. */                    \
+    assert(0 == (arena_index & ~PARSEC_GET_REGION_INFO));                       \
     (void)arena_index; /* a task class with no data flow has no use for it */    \
     return parsec_dtd_create_task_class(tp, #NAME,                              \
                                         PARAMS(PARSEC_DTD__EMIT_CLASS_ARG)      \
@@ -341,6 +414,7 @@ PARSEC_DTD__INLINE void                                                         
 NAME##_insert(parsec_taskpool_t *tp, parsec_task_class_t *tc,                   \
               int priority, int device_type, const NAME##_args_t *args)         \
 {                                                                               \
+    (void)args; /* a class with no parameter has nothing to read from it */      \
     parsec_dtd_insert_task_with_task_class(tp, tc, priority, device_type,       \
                                           PARAMS(PARSEC_DTD__EMIT_INSERT_ARG)   \
                                           PARSEC_DTD_ARG_END);                  \
@@ -357,8 +431,9 @@ NAME##_values(parsec_task_t *this_task)                                         
 PARSEC_DTD__INLINE NAME##_flows_t                                               \
 NAME##_flows(const parsec_task_t *this_task)                                    \
 {                                                                               \
-    NAME##_flows_t flows__ = { 0 };                                             \
+    NAME##_flows_t flows__;                                                     \
     int flow__ = 0; (void)flow__; (void)this_task;                              \
+    memset(&flows__, 0, sizeof(flows__));                                       \
     PARAMS(PARSEC_DTD__EMIT_FLOW_FETCH)                                         \
     return flows__;                                                             \
 }                                                                               \
@@ -368,20 +443,27 @@ NAME##_unpack(parsec_task_t *this_task, NAME##_body_t *body)                    
 {                                                                               \
     NAME##_values_t *values__ = NAME##_values(this_task);                       \
     NAME##_flows_t   flows__  = NAME##_flows(this_task);                        \
-    (void)values__; (void)flows__;                                              \
+    (void)values__; (void)flows__; (void)body;                                  \
     PARAMS(PARSEC_DTD__EMIT_BODY_ASSIGN)                                        \
 }                                                                               \
                                                                                 \
 /* If the compiler laid NAME##_values_t out with any padding of its own, it no  \
  * longer describes the value block and every field past the padding would be   \
  * read from the wrong offset. */                                               \
-_Static_assert(sizeof(NAME##_values_t) ==                                       \
-               (0 PARAMS(PARSEC_DTD__EMIT_VAL_BYTES)),                          \
-               "DTD task class " #NAME ": the generated value struct does not " \
-               "match the parameter sizes declared to the runtime");            \
+PARSEC_DTD__STATIC_ASSERT(offsetof(NAME##_values_t, NAME##__end) ==             \
+        (0 PARAMS(PARSEC_DTD__EMIT_VAL_BYTES)),                                 \
+        "DTD task class " #NAME ": the generated value struct does not "        \
+        "match the layout of the runtime's value block");                       \
                                                                                 \
-_Static_assert(NAME##_NB_PARAMS <= PARSEC_DTD_MAX_PARAMS,                       \
-               "DTD task class " #NAME " declares too many parameters")
+/* The value block is only sizeof(void *)-aligned. A field that needs more      \
+ * would be read misaligned however its size works out. */                      \
+PARSEC_DTD__STATIC_ASSERT(                                                      \
+        PARSEC_DTD__ALIGNOF(NAME##_values_t) <= PARSEC_DTD__SLOT_ALIGN,         \
+        "DTD task class " #NAME ": a by-value parameter needs more "            \
+        "alignment than the runtime's value block provides");                   \
+                                                                                \
+PARSEC_DTD__STATIC_ASSERT(NAME##_NB_PARAMS <= PARSEC_DTD_MAX_PARAMS,            \
+        "DTD task class " #NAME " declares too many parameters")
 
 END_C_DECLS
 

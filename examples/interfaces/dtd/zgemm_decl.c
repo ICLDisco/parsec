@@ -93,7 +93,7 @@ parsec_core_zgemm_cuda_decl(parsec_device_gpu_module_t* gpu_device,
     cublasSetStream( handles->cublas_handle, cuda_stream->cuda_stream );
     status = cublasZgemm(handles->cublas_handle,
                          dplasma_cublas_op(v->transA), dplasma_cublas_op(v->transB),
-                         v->n, v->m, v->k,
+                         v->m, v->n, v->k,
                          &alphag, (cuDoubleComplex*)g.A, v->lda,
                                   (cuDoubleComplex*)g.B, v->ldb,
                          &betag,  (cuDoubleComplex*)g.C, v->ldc );
