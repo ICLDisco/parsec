@@ -36,6 +36,24 @@ set_tests_properties(dsl/ptg/ptgpp/output_NEW dsl/ptg/ptgpp/output_NEW_true dsl/
   )
 
 #
+# Test that the accessor of a dependency is a block of C code, and cannot be
+# used together with the keywords it replaces
+#
+parsec_addtest_cmd(dsl/ptg/ptgpp/accessor_type
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/accessor_type.jdf -o accessor_type -f accessor_type)
+set_tests_properties(dsl/ptg/ptgpp/accessor_type
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  PASS_REGULAR_EXPRESSION "type cannot be used together with an accessor")
+
+parsec_addtest_cmd(dsl/ptg/ptgpp/accessor_not_code
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/accessor_not_code.jdf -o accessor_not_code -f accessor_not_code)
+set_tests_properties(dsl/ptg/ptgpp/accessor_not_code
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  PASS_REGULAR_EXPRESSION "accessor of a dependency must be a block of C code")
+
+#
 # Test that AUTO is only accepted where it makes sense: as the type of an
 # input dependency from another task, on a READ flow, alone
 #

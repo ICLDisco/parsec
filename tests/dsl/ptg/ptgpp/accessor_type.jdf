@@ -1,0 +1,21 @@
+/*
+ * Copyright (c) 2026
+ */
+/**
+ * This test checks that the compiler rejects an accessor next to a keyword
+ * that describes the data of the dependency field by field: the accessor
+ * describes it by itself.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  RW A <- A(k)
+       -> A(k)  [ type = DEFAULT  accessor = %{ parsec_dep_type_set_adt(&spec->task, PARSEC_accessor_type_DEFAULT_ADT); %} ]
+BODY
+{
+    /* Nothing */
+}
+END

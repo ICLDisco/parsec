@@ -109,6 +109,15 @@ static void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, parsec_
     *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : 0;
 }
 
+void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, const parsec_dep_context_t *dep_ctx,
+                              parsec_datatype_t layout)
+{
+    parsec_dep_type_set_arena(side, PARSEC_ARENA_AUTO);
+    parsec_dep_type_set_datatype(side, parsec_dep_auto_datatype(dep_ctx, layout));
+    parsec_dep_type_set_count(side, parsec_dep_auto_count(dep_ctx, layout));
+    parsec_dep_type_set_displ(side, 0);
+}
+
 void parsec_dep_type_apply(parsec_dep_type_description_t *description,
                            const parsec_dep_type_spec_t *from, parsec_dep_default_t from_default,
                            const parsec_data_copy_t *from_copy,

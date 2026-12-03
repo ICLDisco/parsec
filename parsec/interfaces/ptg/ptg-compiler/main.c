@@ -110,6 +110,7 @@ static void usage(void)
             "  --Wmutexin         Do NOT print warnings for non-obvious mutual exclusion of\n"
             "                     input flows\n"
             "  --Wremoteref       Do NOT print warnings for potential remote memory references\n"
+            "  --Wdeprecated      Do NOT print warnings for deprecated properties of the dependencies\n"
             "\n"
             "  --force-profile    Force profiling all tasks, even if some are marked profile=no\n"
             "                     in the source code (default don't)\n"
@@ -188,6 +189,7 @@ static void parse_args(int argc, char *argv[])
     int wmasked = 0;
     int wmutexinput = 0;
     int wremoteref = 0;
+    int wdeprecated = 0;
     int print_jdf_line;
     int werror = 0;
     int token_count = 0;
@@ -210,6 +212,7 @@ static void parse_args(int argc, char *argv[])
         { "Wmasked",       no_argument,         &wmasked,   1  },
         { "Wmutexin",      no_argument,     &wmutexinput,   1  },
         { "Wremoteref",    no_argument,      &wremoteref,   1  },
+        { "Wdeprecated",   no_argument,     &wdeprecated,   1  },
         { "Werror",        no_argument,          &werror,   1  },
         { "noline",        no_argument,  &print_jdf_line,   0  },
         { "line",          no_argument,  &print_jdf_line,   1  },
@@ -326,6 +329,9 @@ static void parse_args(int argc, char *argv[])
     }
     if( wremoteref ) {
         JDF_COMPILER_GLOBAL_ARGS.wmask &= ~JDF_WARN_REMOTE_MEM_REFERENCE;
+    }
+    if( wdeprecated ) {
+        JDF_COMPILER_GLOBAL_ARGS.wmask &= ~JDF_WARN_DEPRECATED;
     }
     if( werror ) {
         JDF_COMPILER_GLOBAL_ARGS.wmask |= JDF_WARNINGS_ARE_ERROR;

@@ -49,6 +49,11 @@ parsec_addtest_executable(C receive_ctx)
 target_link_libraries(receive_ctx PRIVATE tests_runtime_common)
 target_ptg_sources(receive_ctx PRIVATE "receive_ctx.jdf")
 
+# the same, with the dependencies described by accessors
+parsec_addtest_executable(C receive_accessor)
+target_link_libraries(receive_accessor PRIVATE tests_runtime_common)
+target_ptg_sources(receive_accessor PRIVATE "receive_accessor.jdf")
+
 # [type = AUTO]: receive data whose size is only known at runtime
 parsec_addtest_executable(C receive_auto)
 target_link_libraries(receive_auto PRIVATE tests_runtime_common)
