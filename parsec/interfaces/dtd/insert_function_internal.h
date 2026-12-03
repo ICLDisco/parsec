@@ -541,6 +541,13 @@ void
 parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
                               parsec_dtd_tile_t *tile, int tile_op_type);
 
+/* The same, for a caller that keeps its own state of the runs of the tile: the recorder of a graph does
+ * not touch the one of the tile, which belongs to the regular insertion. */
+void
+parsec_dtd_atomic_write_order_with(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
+                                   parsec_dtd_tile_t *tile, int tile_op_type,
+                                   const parsec_dtd_tile_atomic_write_t *atomic_write);
+
 /* Record the access of the task as the last one inserted on the tile */
 void
 parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile, int access);

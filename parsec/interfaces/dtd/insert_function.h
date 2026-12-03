@@ -575,7 +575,10 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
  *    and on which flows cannot change. Priorities are the ones the tasks were
  *    inserted with until parsec_dtd_graph_assign_priorities() is called;
  *  - a task may not name the same tile in two of its flows;
- *  - PARSEC_ATOMIC_WRITE flows cannot be captured;
+ *  - PARSEC_ATOMIC_WRITE flows are captured with the ordering of a regular insertion: the
+ *    members of a run are not ordered among themselves, and the empty tasks that delimit the
+ *    run are recorded as tasks of the graph (they count in parsec_dtd_graph_nb_tasks()). Only
+ *    the CPU is supported for now;
  *  - a data flush issued while capturing (parsec_dtd_data_flush(),
  *    parsec_dtd_data_flush_all()) is recorded as a node of the graph: it runs
  *    at every launch, ordered after all the previous users of the tile by the
