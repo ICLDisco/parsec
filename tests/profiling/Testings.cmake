@@ -1,5 +1,49 @@
 # Copyright (c) 2026 NVIDIA Corporation.  All rights reserved.
 
+if(PARSEC_PROF_TRACE AND PARSEC_HAVE_OTF2)
+  # Several formats in the same run: the binary trace and the OTF2 archive
+  # must hold the same events. multi_format registers many keys while other
+  # threads trace, touch_ex traces the runtime events.
+  set(_mf_apps "keys\;profiling/multi_format")
+  if(TARGET parsec-ptgpp)
+    list(APPEND _mf_apps "touch\;api/touch_ex")
+  endif(TARGET parsec-ptgpp)
+  # The NVTX substrate does nothing without an NVTX tool attached, enabling
+  # it checks that it does not disturb the other substrates
+  set(_mf_nvtx "")
+  if(PARSEC_PROF_TRACE_NVTX)
+    set(_mf_nvtx --mca profile_nvtx 1)
+  endif(PARSEC_PROF_TRACE_NVTX)
+  foreach(_mf_app IN LISTS _mf_apps)
+    list(GET _mf_app 0 _mf_name)
+    list(GET _mf_app 1 _mf_exe)
+    parsec_addtest_cmd(profiling/multi_format_${_mf_name}_generate ${SHM_TEST_CMD_LIST} ${_mf_exe} --
+      --mca profile_filename mf_${_mf_name} --mca profile_format binary,otf2 --mca mca_pins task_profiler ${_mf_nvtx})
+    set_property(TEST profiling/multi_format_${_mf_name}_generate PROPERTY FIXTURES_SETUP mf_${_mf_name}_files)
+
+    parsec_addtest_cmd(profiling/multi_format_${_mf_name}_check ${SHM_TEST_CMD_LIST}
+      profiling/check_multi_format mf_${_mf_name}-0.prof mf_${_mf_name}.otf2)
+    set_property(TEST profiling/multi_format_${_mf_name}_check PROPERTY FIXTURES_REQUIRED mf_${_mf_name}_files)
+
+    parsec_addtest_cmd(profiling/multi_format_${_mf_name}_cleanup ${SHM_TEST_CMD_LIST}
+      rm -rf mf_${_mf_name}-0.prof mf_${_mf_name}.otf2 mf_${_mf_name}.def mf_${_mf_name})
+    set_property(TEST profiling/multi_format_${_mf_name}_cleanup PROPERTY FIXTURES_CLEANUP mf_${_mf_name}_files)
+  endforeach()
+endif(PARSEC_PROF_TRACE AND PARSEC_HAVE_OTF2)
+
+if(PARSEC_PROF_TRACE_SCOREP AND TARGET parsec-ptgpp)
+  # Score-P requested in an application not linked with Score-P: the substrate
+  # warns once and disables itself, without failing the run
+  parsec_addtest_cmd(profiling/scorep_not_linked ${CMAKE_COMMAND}
+    -DEXE=${CMAKE_CURRENT_BINARY_DIR}/api/touch_ex
+    "-DARGS=-- --mca profile_filename scorep_nl --mca profile_format binary --mca profile_scorep 1 --mca mca_pins task_profiler"
+    "-DPATTERN=not linked with the Score-P user adapter" -DCOUNT=1
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/profiling/check_output.cmake)
+  set_property(TEST profiling/scorep_not_linked PROPERTY FIXTURES_SETUP scorep_nl_files)
+  parsec_addtest_cmd(profiling/scorep_not_linked_cleanup ${SHM_TEST_CMD_LIST} rm -f scorep_nl-0.prof)
+  set_property(TEST profiling/scorep_not_linked_cleanup PROPERTY FIXTURES_CLEANUP scorep_nl_files)
+endif(PARSEC_PROF_TRACE_SCOREP AND TARGET parsec-ptgpp)
+
 find_package (Python COMPONENTS Interpreter)
 if(Python_FOUND AND PARSEC_PYTHON_TOOLS AND PARSEC_PROF_TRACE AND MPI_C_FOUND)
   # BW test
