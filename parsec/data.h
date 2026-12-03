@@ -58,6 +58,9 @@ typedef uint8_t parsec_data_flag_t;
 #define PARSEC_DATA_FLAG_TRANSIT        ((parsec_data_flag_t)1<<1)
 /* Keep a self-contained CPU mirror attached while GPU copies are propagated. */
 #define PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED ((parsec_data_flag_t)1<<2)
+/* The data was destroyed while this copy was still referenced: the copy keeps
+ * the data alive until its last reference is released. */
+#define PARSEC_DATA_FLAG_ORPHAN         ((parsec_data_flag_t)1<<3)
 #define PARSEC_DATA_FLAG_EVICTED        ((parsec_data_flag_t)1<<5)
 #define PARSEC_DATA_FLAG_PARSEC_MANAGED ((parsec_data_flag_t)1<<6)
 #define PARSEC_DATA_FLAG_PARSEC_OWNED   ((parsec_data_flag_t)1<<7)
@@ -150,6 +153,14 @@ parsec_data_create_with_type( parsec_data_collection_t *desc,
  */
 PARSEC_DECLSPEC void
 parsec_data_destroy( parsec_data_t *holder );
+
+/**
+ * Same as parsec_data_destroy, but safe against holders of the host copy that
+ * may still dereference its data: such a copy stays attached, and the data with
+ * it, until its last reference is released.
+ */
+PARSEC_DECLSPEC void
+parsec_data_destroy_deferred( parsec_data_t *holder );
 
 /**
  * Set the type of an arena datatype. Because the parameters cannot

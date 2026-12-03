@@ -1346,8 +1346,11 @@ parsec_dtd_tile_release(parsec_dtd_tile_t *tile)
     if( 2 == parsec_atomic_fetch_dec_int32(&tile->super.super.obj_reference_count)) {
         assert(tile->flushed == FLUSHED);
         if(tile->dc->data_of_key == parsec_dtd_tile_new_dc_data_of_key) {
-            // This is a tile_new, we need to collect everything that it points to
-            parsec_data_destroy(tile->data_copy->original);
+            // This is a tile_new, we need to collect everything that it points to.
+            // A task that used the tile releases its copy after the flush that
+            // led here, and looks at the data the copy is attached to while doing
+            // so: the data must not go before the copy does.
+            parsec_data_destroy_deferred(tile->data_copy->original);
         }
         parsec_mempool_free(parsec_dtd_tile_mempool, tile);
     }

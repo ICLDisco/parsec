@@ -82,9 +82,15 @@ static void parsec_data_construct(parsec_data_t* obj )
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Allocate data %p", obj);
 }
 
-static void parsec_data_destruct(parsec_data_t* obj )
+/**
+ * Detach the copies of OBJ and drop the data's own reference on them.
+ *
+ * With KEEP_HELD_HOST, a lone host copy that somebody else still references is
+ * not detached: it is orphaned instead. It stays attached to OBJ, which it keeps
+ * alive through its attachment reference, until its last reference is released.
+ */
+static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
 {
-    PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Destruct data %p", obj);
     for( uint32_t i = 0; i < parsec_nb_devices; i++ ) {
         parsec_data_copy_t *copy = NULL;
         parsec_device_module_t *device = parsec_mca_device_get(i);
@@ -104,11 +110,23 @@ static void parsec_data_destruct(parsec_data_t* obj )
             /* A placeholder is in none of its device's lists, so the release
              * list never reaches it: it goes with its data. */
             int placeholder = parsec_data_copy_is_placeholder(copy);
+            int releasable = placeholder || !PARSEC_DEV_IS_GPU(device->type);
+            if( keep_held_host && releasable && (NULL == copy->older)
+             && (copy->super.super.obj_reference_count > 1) ) {
+                /* Whoever holds the copy may still be about to dereference its
+                 * original, and detaching would let the data go from under
+                 * them. Flag the copy so that the self-contained data logic
+                 * leaves it alone, then give up the data's own reference.
+                 */
+                parsec_atomic_lock(&obj->lock);
+                copy->flags |= PARSEC_DATA_FLAG_ORPHAN;
+                parsec_atomic_unlock(&obj->lock);
+                PARSEC_DATA_COPY_RELEASE(copy);
+                break;
+            }
             assert(obj->super.obj_reference_count > 1);
             parsec_data_copy_detach( obj, copy, i );
-            if ( placeholder
-              || (!(device->type & PARSEC_DEV_CUDA)
-               && !(device->type & PARSEC_DEV_HIP)) ) {
+            if ( releasable ) {
                 /**
                  * GPU copies are normally stored in LRU lists, and must be
                  * destroyed by the release list to free the memory on the device
@@ -116,8 +134,15 @@ static void parsec_data_destruct(parsec_data_t* obj )
                 PARSEC_DATA_COPY_RELEASE(copy);
             }
         }
-        assert(NULL == obj->device_copies[i]);
     }
+}
+
+static void parsec_data_destruct(parsec_data_t* obj )
+{
+    PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Destruct data %p", obj);
+    parsec_data_release_copies(obj, 0);
+    for( uint32_t i = 0; i < parsec_nb_devices; i++ )
+        assert(NULL == obj->device_copies[i]);
     assert(0 == obj->nb_copies);
 }
 
@@ -612,6 +637,15 @@ parsec_data_destroy( parsec_data_t *data )
     PARSEC_OBJ_RELEASE(data);
 }
 
+void
+parsec_data_destroy_deferred( parsec_data_t *data )
+{
+    /* Same as parsec_data_destroy, except that a host copy still referenced
+     * elsewhere keeps the data alive, and goes with it when released. */
+    parsec_data_release_copies(data, 1);
+    PARSEC_OBJ_RELEASE(data);
+}
+
 /**
  * Arena-datatype management.
  */
@@ -730,7 +764,10 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
      */
     for( claimed = 0; claimed < parsec_nb_devices; claimed++ ) {
         if (NULL == (copy = data->device_copies[claimed])) continue;
-        if( copy->super.super.obj_reference_count > 1 )
+        /* An orphaned copy has lost the reference the data held on it, so its
+         * reference count no longer tells whether it is used. */
+        if( (copy->super.super.obj_reference_count > 1)
+         || (0 != (copy->flags & PARSEC_DATA_FLAG_ORPHAN)) )
             break;
         if( !parsec_atomic_cas_int32(&copy->readers, 0,
                                      -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) )
