@@ -1,0 +1,5 @@
+if(PARSEC_HAVE_LEVEL_ZERO AND PARSEC_HAVE_DPCPP)
+    add_subdirectory(level_zero)
+else()
+    message(STATUS "PaRSEC doesn't have Level Zero and DPC++ support: the tests in tests/subsystem are disabled")
+endif()

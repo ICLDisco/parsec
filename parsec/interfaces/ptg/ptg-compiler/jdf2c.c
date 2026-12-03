@@ -35,10 +35,16 @@ static FILE *cfile;
 static int   cfile_lineno;
 static FILE *hfile;
 static int   hfile_lineno;
+static FILE *dpcppfile;       /* Only opened if the JDF has DPCPP code, or if the user asked for it */
+static int   dpcppfile_lineno;
 static const char *jdf_basename;
 static const char *jdf_cfilename;
+static const char *jdf_dpcppfilename;
 
 /* Optional declarations of local functions */
+static int jdf_has_gpu_chore(const jdf_t *jdf, const char *fname, const char *dname);
+/* The code of the DPCPP BODYs cannot be compiled by a C compiler, it goes in its own file */
+#define jdf_has_dpcpp_chore(jdf) jdf_has_gpu_chore((jdf), NULL, "dpcpp")
 static int jdf_expr_depends_on_symbol(const char *varname, const jdf_expr_t *expr);
 static void jdf_generate_code_hooks(const jdf_t *jdf, const jdf_function_entry_t *f, const char *fname);
 static void jdf_generate_code_time_estimate(const jdf_t *jdf, const jdf_function_entry_t *f, char *name);
@@ -102,41 +108,51 @@ static char *indent(int n)
     return istr;
 }
 
+/**
+ * Write a formatted string in one of the output files, counting the lines
+ * that were written to keep the #line directives accurate.
+ */
+static void jdf_foutput(FILE *file, int *file_lineno, const char *what, const char *format, va_list ap)
+{
+    char *res;
+    int len;
+
+    len = vasprintf(&res, format, ap);
+
+    if( len == -1 ) {
+        fprintf(stderr, "Unable to output a string%s: %s\n", what, strerror(errno));
+    } else if( 0 < len ) {
+#if (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__)
+        char *start = res, *end;
+        while( NULL != (end = strchr(start, '\n'))) {
+            if( (end != start) && (end[-1] != '\r')) {
+                fwrite(start, (end - start), 1, file);
+                fwrite("\r\n", 2, 1, file);
+            } else {
+                fwrite(start, (end - start) + 1, 1, file);
+            }
+            len -= (end - start) + 1;
+            start = end + 1;  /* skip the current \n */
+        }
+        fwrite(start, len, 1, file);
+#else
+        fwrite(res, len, 1, file);
+#endif  /* (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__) */
+        *file_lineno += nblines(res);
+        free(res);
+    }
+}
+
 #if defined(__GNUC__)
 static void coutput(const char *format, ...) __attribute__((format(printf,1,2)));
 #endif
 static void coutput(const char *format, ...)
 {
     va_list ap;
-    char *res;
-    int len;
 
     va_start(ap, format);
-    len = vasprintf(&res, format, ap);
+    jdf_foutput(cfile, &cfile_lineno, "", format, ap);
     va_end(ap);
-
-    if( len == -1 ) {
-        fprintf(stderr, "Unable to output a string: %s\n", strerror(errno));
-    } else if( 0 < len ) {
-#if (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__)
-        char *start = res, *end;
-        while( NULL != (end = strchr(start, '\n'))) {
-            if( (end != start) && (end[-1] != '\r')) {
-                fwrite(start, (end - start), 1, cfile);
-                fwrite("\r\n", 2, 1, cfile);
-            } else {
-                fwrite(start, (end - start) + 1, 1, cfile);
-            }
-            len -= (end - start) + 1;
-            start = end + 1;  /* skip the current \n */
-        }
-        fwrite(start, len, 1, cfile);
-#else
-        fwrite(res, len, 1, cfile);
-#endif  /* (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__) */
-        cfile_lineno += nblines(res);
-        free(res);
-    }
 }
 
 #if defined(__GNUC__)
@@ -145,36 +161,30 @@ static void houtput(const char *format, ...) __attribute__((format(printf,1,2)))
 static void houtput(const char *format, ...)
 {
     va_list ap;
-    char *res;
-    int len;
 
     va_start(ap, format);
-    len = vasprintf(&res, format, ap);
+    jdf_foutput(hfile, &hfile_lineno, " into a header file", format, ap);
     va_end(ap);
-
-    if( len == -1 ) {
-        fprintf(stderr, "Unable to output a string (%s) into a header file\n", strerror(errno));
-    } else if( 0 < len ) {
-#if (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__)
-        char *start = res, *end;
-        while( NULL != (end = strchr(start, '\n'))) {
-            if( (end != start) && (end[-1] != '\r')) {
-                fwrite(start, (end - start), 1, hfile);
-                fwrite("\r\n", 2, 1, hfile);
-            } else {
-                fwrite(start, (end - start + 1), 1, hfile);
-            }
-            len -= (end - start) + 1;
-            start = end + 1;  /* skip the current \n */
-        }
-        fwrite(start, len, 1, hfile);
-#else
-        fwrite(res, len, 1, hfile);
-#endif  /* (defined(__WINDOWS__) || defined(__CYGWIN__)) && !defined(__MINGW64__) */
-        hfile_lineno += nblines(res);
-        free(res);
-    }
 }
+
+#if defined(__GNUC__)
+static void dpcpp_output(const char *format, ...) __attribute__((format(printf,1,2)));
+#endif
+static void dpcpp_output(const char *format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    jdf_foutput(dpcppfile, &dpcppfile_lineno, " into a DPCPP file", format, ap);
+    va_end(ap);
+}
+
+/**
+ * The code of a task class can be split between multiple output files, depending
+ * on the language of its BODY. Functions generating such code receive the output
+ * function that corresponds to the file where the code belongs.
+ */
+typedef void (*jdf_output_fn_t)(const char *format, ...);
 
 /**
  * @brief Generate the C code from a variable name or from an inlined function.
@@ -1287,7 +1297,7 @@ static jdf_expr_t *jdf_expr_lv_next(jdf_expr_t *head, jdf_expr_t *cur)
     return head;
 }
 
-static void jdf_coutput_prettycomment(char marker, const char *format, ...)
+static void jdf_prettycomment(jdf_output_fn_t output, char marker, const char *format, ...)
 {
     int ls, rs, i, length, vs;
     va_list ap, ap2;
@@ -1327,16 +1337,18 @@ static void jdf_coutput_prettycomment(char marker, const char *format, ...)
         ls = (80 - length) / 2;
         rs = 80 - length - ls;
     }
-    coutput("/*");
+    output("/*");
     for(i = 0; i < 5; i++)
-        coutput("%c", marker);
-    coutput("%s%s", indent(ls/2), v);  /* indent drop two spaces */
-    coutput("%s", indent(rs/2));       /* don't merge these two calls. Read the comment on the indent function */
+        output("%c", marker);
+    output("%s%s", indent(ls/2), v);  /* indent drop two spaces */
+    output("%s", indent(rs/2));       /* don't merge these two calls. Read the comment on the indent function */
     for(i = 0; i < 5; i++)
-        coutput("%c", marker);
-    coutput("*/\n\n");
+        output("%c", marker);
+    output("*/\n\n");
     free(v);
 }
+
+#define jdf_coutput_prettycomment(marker, ...) jdf_prettycomment(coutput, (marker), __VA_ARGS__)
 
 /** Structure Generators **/
 
@@ -1547,6 +1559,9 @@ static void jdf_minimal_code_before_prologue(const jdf_t *jdf)
             "#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)\n"
             "#include \"parsec/mca/device/hip/device_hip.h\"\n"
             "#endif  /* defined(PARSEC_HAVE_DEV_HIP_SUPPORT) */\n"
+            "#if defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)\n"
+            "#include \"parsec/mca/device/level_zero/device_level_zero.h\"\n"
+            "#endif  /* defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT) */\n"
             "#if defined(_MSC_VER) || defined(__MINGW32__)\n"
             "#  include <malloc.h>\n"
             "#else\n"
@@ -1563,51 +1578,63 @@ static void jdf_minimal_code_before_prologue(const jdf_t *jdf)
     jdf_generate_predeclarations(jdf);
 }
 
-static void jdf_generate_structure(jdf_t *jdf)
+/**
+ * Generate the definition of the internal taskpool structure, in the file
+ * that corresponds to the output function.
+ */
+static void jdf_generate_internal_structure(const jdf_t *jdf, jdf_output_fn_t output)
 {
-    int nbfunctions, need_profile = 0;
-    string_arena_t *sa1, *sa2;
+    int nbfunctions;
     jdf_function_entry_t* f;
     jdf_param_list_t *pl;
 
     JDF_COUNT_LIST_ENTRIES(jdf->functions, jdf_function_entry_t, next, nbfunctions);
 
-    sa1 = string_arena_new(64);
-    sa2 = string_arena_new(64);
+    output("#include \"%s.h\"\n\n"
+           "struct __parsec_%s_internal_taskpool_s {\n"
+           " parsec_%s_taskpool_t super;\n"
+           " volatile int32_t sync_point;\n"
+           " volatile int32_t initial_number_tasks;\n"
+           " parsec_task_t* startup_queue;\n",
+           jdf_basename, jdf_basename, jdf_basename);
 
-    coutput("#include \"%s.h\"\n\n"
-            "struct __parsec_%s_internal_taskpool_s {\n"
-            " parsec_%s_taskpool_t super;\n"
-            " volatile int32_t sync_point;\n"
-            " volatile int32_t initial_number_tasks;\n"
-            " parsec_task_t* startup_queue;\n",
-            jdf_basename, jdf_basename, jdf_basename);
-
-    coutput("  /* The ranges to compute the hash key */\n");
+    output("  /* The ranges to compute the hash key */\n");
     for(f = jdf->functions; f != NULL; f = f->next) {
         if( 0 == (f->user_defines & JDF_FUNCTION_HAS_UD_MAKE_KEY) ) {
             for(pl = f->parameters; pl != NULL; pl = pl->next) {
-                coutput("  int %s_%s_min;\n", f->fname, pl->name);
-                coutput("  int %s_%s_range;\n", f->fname, pl->name);
+                output("  int %s_%s_min;\n", f->fname, pl->name);
+                output("  int %s_%s_range;\n", f->fname, pl->name);
             }
         } else {
-            coutput("  /* nothing for %s as it gets a user-defined make_key */\n",
-                    f->fname);
+            output("  /* nothing for %s as it gets a user-defined make_key */\n",
+                   f->fname);
         }
     }
 
-    coutput("  /* The list of data repositories ");
+    output("  /* The list of data repositories ");
     for(f = jdf->functions; NULL != f; f = f->next) {
         if( 0 != function_has_data_output(f) ) {
-            coutput(" %s ", f->fname);
+            output(" %s ", f->fname);
         }
     }
-    coutput("*/\n");
+    output("*/\n");
     if(nbfunctions != 0 ) {
-        coutput("  data_repo_t* repositories[%d];\n", nbfunctions );
+        output("  data_repo_t* repositories[%d];\n", nbfunctions );
     }
 
-    coutput("};\n\n");
+    output("};\n\n");
+}
+
+static void jdf_generate_structure(jdf_t *jdf)
+{
+    int need_profile = 0;
+    string_arena_t *sa1, *sa2;
+    jdf_function_entry_t* f;
+
+    sa1 = string_arena_new(64);
+    sa2 = string_arena_new(64);
+
+    jdf_generate_internal_structure(jdf, coutput);
 
     for( f = jdf->functions; need_profile == 0 && NULL != f; f = f->next ) {
         /* If the profile property is ON then enable the profiling array */
@@ -1628,6 +1655,9 @@ static void jdf_generate_structure(jdf_t *jdf)
                    dump_globals, sa2, "", "#define ", "\n", "\n");
     if( 1 < strlen(string_arena_get_string(sa1)) ) {
         coutput("/* Globals */\n%s\n", string_arena_get_string(sa1));
+    }
+    if( 1 < strlen(string_arena_get_string(sa1)) && NULL != dpcppfile ) {
+        dpcpp_output("/* Globals */\n%s\n", string_arena_get_string(sa1));
     }
 
     coutput("static inline int parsec_imin(int a, int b) { return (a <= b) ? a : b; };\n\n"
@@ -6167,20 +6197,22 @@ jdf_generate_code_flow_final_writes(const jdf_t *jdf,
     string_arena_free(sa);
 }
 
-static void jdf_generate_code_dry_run_before(const jdf_t *jdf, const jdf_function_entry_t *f)
+static void jdf_generate_code_dry_run_before(const jdf_t *jdf, const jdf_function_entry_t *f,
+                                             jdf_output_fn_t output)
 {
     (void)jdf;
     (void)f;
 
-    coutput("\n\n#if !defined(PARSEC_PROF_DRY_BODY)\n\n");
+    output("\n\n#if !defined(PARSEC_PROF_DRY_BODY)\n\n");
 }
 
-static void jdf_generate_code_dry_run_after(const jdf_t *jdf, const jdf_function_entry_t *f)
+static void jdf_generate_code_dry_run_after(const jdf_t *jdf, const jdf_function_entry_t *f,
+                                            jdf_output_fn_t output)
 {
     (void)jdf;
     (void)f;
 
-    coutput("\n\n#endif /*!defined(PARSEC_PROF_DRY_BODY)*/\n\n");
+    output("\n\n#endif /*!defined(PARSEC_PROF_DRY_BODY)*/\n\n");
 }
 
 static void jdf_generate_code_grapher_task_done(const jdf_t *jdf, const jdf_function_entry_t *f, const char* context_name)
@@ -6195,7 +6227,8 @@ static void jdf_generate_code_grapher_task_done(const jdf_t *jdf, const jdf_func
             jdf_property_get_string(f->properties, JDF_PROP_UD_HASH_STRUCT_NAME, NULL), context_name, context_name, context_name);
 }
 
-static void jdf_generate_code_cache_awareness_update(const jdf_t *jdf, const jdf_function_entry_t *f)
+static void jdf_generate_code_cache_awareness_update(const jdf_t *jdf, const jdf_function_entry_t *f,
+                                                     jdf_output_fn_t output)
 {
     string_arena_t *sa;
     sa = string_arena_new(64);
@@ -6205,11 +6238,11 @@ static void jdf_generate_code_cache_awareness_update(const jdf_t *jdf, const jdf
                    dump_dataflow_varname, NULL,
                    "", "  cache_buf_referenced(es->closest_cache, ", ");\n", "");
     if( strlen(string_arena_get_string(sa)) ) {
-            coutput("  /** Cache Awareness Accounting */\n"
-                    "#if defined(PARSEC_CACHE_AWARENESS)\n"
-                    "%s);\n"
-                    "#endif /* PARSEC_CACHE_AWARENESS */\n",
-                    string_arena_get_string(sa));
+            output("  /** Cache Awareness Accounting */\n"
+                   "#if defined(PARSEC_CACHE_AWARENESS)\n"
+                   "%s);\n"
+                   "#endif /* PARSEC_CACHE_AWARENESS */\n",
+                   string_arena_get_string(sa));
     }
     string_arena_free(sa);
 }
@@ -6597,6 +6630,10 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
     string_arena_free(sa2);
 }
 
+/**
+ * Does the task class fname have a chore for the device type dname ? If fname is
+ * NULL, check all the task classes of the JDF.
+ */
 static int jdf_has_gpu_chore(const jdf_t *jdf, const char *fname, const char *dname)
 {
     jdf_function_entry_t *f;
@@ -6604,13 +6641,13 @@ static int jdf_has_gpu_chore(const jdf_t *jdf, const char *fname, const char *dn
     jdf_def_list_t *type_property;
 
     for(f = jdf->functions; f != NULL; f = f->next) {
-        if( strcmp(f->fname, fname) ) continue;
+        if( (NULL != fname) && strcmp(f->fname, fname) ) continue;
         for(body = f->bodies; body != NULL; body = body->next) {
             jdf_find_property(body->properties, "type", &type_property);
             if( NULL != type_property && !strcasecmp(dname, type_property->expr->jdf_var))
                 return 1;
         }
-        return 0;
+        if( NULL != fname ) return 0;
     }
     return 0;
 }
@@ -6638,12 +6675,25 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     int di;
     int profile_on;
     char* output;
+    /* Where to generate the code of the kernel_submit function and of the BODY: C and CUDA-like
+     * bodies are compiled with the C compiler, DPCPP needs a different compiler and a different file. */
+    jdf_output_fn_t gpu_output = coutput;
+    int *gpu_lineno = &cfile_lineno;
+    const char *gpu_filename = jdf_cfilename;
 
     profile_on = profile_enabled(f->properties) && profile_enabled(body->properties);
 
     jdf_find_property(body->properties, "type", &type_property);
     char* dev_upper = strdup_upper(type_property->expr->jdf_var);
     char* dev_lower = strdup_lower(type_property->expr->jdf_var);
+    const int is_dpcpp = (0 == strcmp(dev_lower, "dpcpp"));
+
+    if( is_dpcpp ) {
+        assert(NULL != dpcppfile);
+        gpu_output   = dpcpp_output;
+        gpu_lineno   = &dpcppfile_lineno;
+        gpu_filename = jdf_dpcppfilename;
+    }
 
     jdf_find_property(body->properties, "weight", &prop);
     if(NULL != prop) {
@@ -6675,106 +6725,141 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
 
     /* Generate the kernel_submit structure and function */
-    coutput("struct parsec_body_%s_%s_%s_s {\n"
-            "  uint8_t      index;\n"
-            "  %sStream_t stream;\n"
-            "  %s           dyld_fn;\n"
-            "};\n"
-            "\n"
-            "static int %s_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
-            "                                  parsec_gpu_task_t           *gpu_task,\n"
-            "                                  parsec_gpu_exec_stream_t    *gpu_stream )\n"
-            "{\n"
-            "  %s *this_task = (%s *)gpu_task->ec;\n"
-            "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
-            "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
-            "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-            "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream, NULL };\n"
-            "%s\n"
-            "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)parsec_body; (void)%s_device; (void)%s_stream;\n",
-            dev_lower, jdf_basename, f->fname,
-            dev_lower,
-            dyldtype,
-            dev_lower, jdf_basename, f->fname,
-            parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
-            dev_lower, dev_lower, dev_lower,
-            dev_lower, dev_lower, dev_lower,
-            jdf_basename, jdf_basename,
-            dev_lower, jdf_basename, f->fname, dev_lower, dev_lower, dev_lower, dev_lower,
-            string_arena_get_string( sa3 ),
-            dev_lower, dev_lower);
+    if( is_dpcpp ) {
+        /* The kernel_submit is compiled as C++, and must be visible from C code */
+        gpu_output("extern \"C\" {\n"
+                   "  int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
+                   "                                parsec_gpu_task_t          *gpu_task,\n"
+                   "                                parsec_gpu_exec_stream_t   *gpu_stream);\n"
+                   "}\n"
+                   "\n"
+                   "int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
+                   "                              parsec_gpu_task_t           *gpu_task,\n"
+                   "                              parsec_gpu_exec_stream_t    *gpu_stream )\n"
+                   "{\n"
+                   "  %s *this_task = reinterpret_cast<%s *>(gpu_task->ec);\n"
+                   "  parsec_device_level_zero_module_t *level_zero_device = reinterpret_cast<parsec_device_level_zero_module_t*>(gpu_device);\n"
+                   "  parsec_level_zero_exec_stream_t *level_zero_stream = reinterpret_cast<parsec_level_zero_exec_stream_t*>(gpu_stream);\n"
+                   "  __parsec_%s_internal_taskpool_t *__parsec_tp = reinterpret_cast<__parsec_%s_internal_taskpool_t *>(this_task->taskpool);\n"
+                   "  parsec_sycl_wrapper_platform_t *parsec_sycl_platform = level_zero_device->driver->swp;\n"
+                   "  parsec_sycl_wrapper_device_t *parsec_sycl_device = level_zero_device->swd;\n"
+                   "  parsec_sycl_wrapper_queue_t *parsec_sycl_queue = level_zero_stream->swq;\n"
+                   "%s\n"
+                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)level_zero_device; (void)level_zero_stream;\n"
+                   "  (void)parsec_sycl_platform; (void)parsec_sycl_device; (void)parsec_sycl_queue;\n",
+                   jdf_basename, f->fname,
+                   jdf_basename, f->fname,
+                   parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
+                   jdf_basename, jdf_basename,
+                   string_arena_get_string( sa3 ));
+    } else {
+        gpu_output("struct parsec_body_%s_%s_%s_s {\n"
+                   "  uint8_t      index;\n"
+                   "  %sStream_t stream;\n"
+                   "  %s           dyld_fn;\n"
+                   "};\n"
+                   "\n"
+                   "static int %s_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
+                   "                                  parsec_gpu_task_t           *gpu_task,\n"
+                   "                                  parsec_gpu_exec_stream_t    *gpu_stream )\n"
+                   "{\n"
+                   "  %s *this_task = (%s *)gpu_task->ec;\n"
+                   "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
+                   "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
+                   "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
+                   "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream, NULL };\n"
+                   "%s\n"
+                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)parsec_body; (void)%s_device; (void)%s_stream;\n",
+                   dev_lower, jdf_basename, f->fname,
+                   dev_lower,
+                   dyldtype,
+                   dev_lower, jdf_basename, f->fname,
+                   parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
+                   dev_lower, dev_lower, dev_lower,
+                   dev_lower, dev_lower, dev_lower,
+                   jdf_basename, jdf_basename,
+                   dev_lower, jdf_basename, f->fname, dev_lower, dev_lower, dev_lower, dev_lower,
+                   string_arena_get_string( sa3 ),
+                   dev_lower, dev_lower);
+    }
 
     ai2.sa = sa2;
     ai2.where = "out";
     output = UTIL_DUMP_LIST(sa, f->dataflow, next,
                             dump_data_initialization_from_data_array, &ai2, "", "", "", "");
     if( 0 != strlen(output) ) {
-        coutput("  /** Declare the variables that will hold the data, and all the accounting for each */\n"
-                "%s\n",
-                output);
+        gpu_output("  /** Declare the variables that will hold the data, and all the accounting for each */\n"
+                   "%s\n",
+                   output);
     }
 
     /**
      * Generate code for the simulation.
      */
-    coutput("  /** Update starting simulation date */\n"
-            "#if defined(PARSEC_SIM)\n"
-            "  {\n"
-            "    this_task->sim_exec_date = 0;\n");
+    gpu_output("  /** Update starting simulation date */\n"
+               "#if defined(PARSEC_SIM)\n"
+               "  {\n"
+               "    this_task->sim_exec_date = 0;\n");
     for( di = 0, fl = f->dataflow; fl != NULL; fl = fl->next, di++ ) {
 
         if(fl->flow_flags & JDF_FLOW_TYPE_CTL) continue;  /* control flow, nothing to store */
 
-        coutput("    data_repo_entry_t *e%s = this_task->data._f_%s.source_repo_entry;\n"
-                "    if( (NULL != e%s) && (e%s->sim_exec_date > this_task->sim_exec_date) )\n"
-                "      this_task->sim_exec_date = e%s->sim_exec_date;\n",
-                fl->varname, fl->varname,
-                fl->varname, fl->varname,
-                fl->varname);
+        gpu_output("    data_repo_entry_t *e%s = this_task->data._f_%s.source_repo_entry;\n"
+                   "    if( (NULL != e%s) && (e%s->sim_exec_date > this_task->sim_exec_date) )\n"
+                   "      this_task->sim_exec_date = e%s->sim_exec_date;\n",
+                   fl->varname, fl->varname,
+                   fl->varname, fl->varname,
+                   fl->varname);
     }
-    coutput("    if( this_task->task_class->sim_cost_fct != NULL ) {\n"
-            "      this_task->sim_exec_date += this_task->task_class->sim_cost_fct(this_task);\n"
-            "    }\n"
-            "    if( es->largest_simulation_date < this_task->sim_exec_date )\n"
-            "      es->largest_simulation_date = this_task->sim_exec_date;\n"
-            "  }\n"
-            "#endif\n");
+    gpu_output("    if( this_task->task_class->sim_cost_fct != NULL ) {\n"
+               "      this_task->sim_exec_date += this_task->task_class->sim_cost_fct(this_task);\n"
+               "    }\n"
+               "    if( es->largest_simulation_date < this_task->sim_exec_date )\n"
+               "      es->largest_simulation_date = this_task->sim_exec_date;\n"
+               "  }\n"
+               "#endif\n");
 
-    jdf_generate_code_cache_awareness_update(jdf, f);
+    jdf_generate_code_cache_awareness_update(jdf, f, gpu_output);
 
-    coutput("#if defined(PARSEC_DEBUG_NOISIER)\n"
-            "  {\n"
-            "    char tmp[MAX_TASK_STRLEN];\n"
-            "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tEnqueue on device %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
-            "           parsec_task_snprintf(tmp, MAX_TASK_STRLEN, (parsec_task_t *)this_task));\n"
-            "  }\n"
-            "#endif /* defined(PARSEC_DEBUG_NOISIER) */\n");
+    gpu_output("#if defined(PARSEC_DEBUG_NOISIER)\n"
+               "  {\n"
+               "    char tmp[MAX_TASK_STRLEN];\n"
+               "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tEnqueue on device %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
+               "           parsec_task_snprintf(tmp, MAX_TASK_STRLEN, (parsec_task_t *)this_task));\n"
+               "  }\n"
+               "#endif /* defined(PARSEC_DEBUG_NOISIER) */\n");
 
-    jdf_generate_code_dry_run_before(jdf, f);
-    jdf_coutput_prettycomment('-', "%s BODY", f->fname);
+    jdf_generate_code_dry_run_before(jdf, f, gpu_output);
+    jdf_prettycomment(gpu_output, '-', "%s BODY", f->fname);
 
     if ( NULL != dyld ) {
-        coutput("  /* Pointer to dynamic gpu function */\n"
-                "  {\n"
-                "    int chore_idx = 0;\n"
-                "    for ( ; PARSEC_DEV_NONE != (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_ANY_TYPE); ++chore_idx) {\n"
-                "      if (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_%s) break;\n"
-                "    }\n"
-                "    /* The void* cast prevents the compiler from complaining about the type change */\n"
-                "    parsec_body.dyld_fn = (%s)(void*)this_task->task_class->incarnations[chore_idx].dyld_fn;\n"
-                "  }\n\n",
-                dev_upper,
-                dyldtype );
+        if( is_dpcpp ) {
+            jdf_fatal(JDF_OBJECT_LINENO(body),
+                      "The property 'dyld' is not supported in the DPCPP BODY of task class %s\n",
+                      f->fname);
+            exit(1);
+        }
+        gpu_output("  /* Pointer to dynamic gpu function */\n"
+                   "  {\n"
+                   "    int chore_idx = 0;\n"
+                   "    for ( ; PARSEC_DEV_NONE != (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_ANY_TYPE); ++chore_idx) {\n"
+                   "      if (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_%s) break;\n"
+                   "    }\n"
+                   "    /* The void* cast prevents the compiler from complaining about the type change */\n"
+                   "    parsec_body.dyld_fn = (%s)(void*)this_task->task_class->incarnations[chore_idx].dyld_fn;\n"
+                   "  }\n\n",
+                   dev_upper,
+                   dyldtype );
     }
 
-    coutput("%s\n", body->external_code);
+    gpu_output("%s\n", body->external_code);
     if( !JDF_COMPILER_GLOBAL_ARGS.noline ) {
-        coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
+        gpu_output("#line %d \"%s\"\n", (*gpu_lineno)+1, gpu_filename);
     }
-    jdf_coutput_prettycomment('-', "END OF %s BODY", f->fname);
-    jdf_generate_code_dry_run_after(jdf, f);
-    coutput("  return PARSEC_HOOK_RETURN_DONE;\n"
-            "}\n\n");
+    jdf_prettycomment(gpu_output, '-', "END OF %s BODY", f->fname);
+    jdf_generate_code_dry_run_after(jdf, f, gpu_output);
+    gpu_output("  return PARSEC_HOOK_RETURN_DONE;\n"
+               "}\n\n");
 
     info.sa = string_arena_new(64);
     info.prefix = "";
@@ -6815,6 +6900,15 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                 device_expr,
                 dev_upper,
                 dev_upper);
+    }
+
+    if( is_dpcpp ) {
+        /* The kernel_submit lives in the DPCPP file */
+        coutput("extern int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
+                "                                     parsec_gpu_task_t          *gpu_task,\n"
+                "                                     parsec_gpu_exec_stream_t   *gpu_stream);\n"
+                "\n",
+                jdf_basename, f->fname);
     }
 
     /* Generate the hook device */
@@ -7012,7 +7106,8 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
     if( NULL != type_property) {
 
         if (!strcasecmp(type_property->expr->jdf_var, "cuda")
-         || !strcasecmp(type_property->expr->jdf_var, "hip")) {
+         || !strcasecmp(type_property->expr->jdf_var, "hip")
+         || !strcasecmp(type_property->expr->jdf_var, "dpcpp")) {
             jdf_generate_code_hook_gpu(jdf, f, body, name);
             goto hook_end_block;
         }
@@ -7084,10 +7179,10 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
         for( di = 0, fl = f->dataflow; fl != NULL; fl = fl->next, di++ ) {
             if (fl->flow_flags & JDF_FLOW_TYPE_WRITE) {
                 coutput("    if ( NULL != _f_%s ) {\n"
-                        "#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT)\n"
+                        "#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)\n"
                         "      parsec_data_transfer_ownership_to_copy( _f_%s->original, 0 /* device */,\n"
                         "                                           %s);\n"
-                        "#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) */\n"
+                        "#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT) */\n"
                         "      _f_%s->version++;  /* %s */\n"
                         "#if defined(PARSEC_DEBUG_NOISIER)\n"
                         "      char tmp[128];\n"
@@ -7107,9 +7202,9 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
             }
         }
     }
-    jdf_generate_code_cache_awareness_update(jdf, f);
+    jdf_generate_code_cache_awareness_update(jdf, f, coutput);
 
-    jdf_generate_code_dry_run_before(jdf, f);
+    jdf_generate_code_dry_run_before(jdf, f, coutput);
     jdf_coutput_prettycomment('-', "%s BODY", f->fname);
 
     coutput("%s\n", body->external_code);
@@ -7117,7 +7212,7 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
         coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
     }
     jdf_coutput_prettycomment('-', "END OF %s BODY", f->fname);
-    jdf_generate_code_dry_run_after(jdf, f);
+    jdf_generate_code_dry_run_after(jdf, f, coutput);
     coutput("  return PARSEC_HOOK_RETURN_DONE;\n"
             "}\n");
 
@@ -8465,14 +8560,42 @@ int jdf_force_termdet_dynamic(jdf_t* jdf)
 #include <sys/wait.h>
 #endif
 
-int jdf2c(const char *output_c, const char *output_h, const char *_jdf_basename, jdf_t *jdf)
+/**
+ * Dump the prologue or the epilogue sections as-is, each in the file corresponding to the
+ * language it was written in. The language "C" is for the generated C file, and "DPCPP"
+ * for the file compiled with the DPC++ compiler.
+ */
+static void jdf_dump_external_code(const jdf_external_entry_t *entries, const char *where)
+{
+    for( const jdf_external_entry_t *entry = entries; NULL != entry; entry = entry->next ) {
+        if( 0 == strcasecmp(entry->language, "C") ) {
+            coutput("%s", entry->external_code);
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
+        } else if( 0 == strcasecmp(entry->language, "DPCPP") ) {
+            /* Without any DPCPP BODY, there is nothing that could use this code */
+            if( NULL == dpcppfile ) continue;
+            dpcpp_output("%s", entry->external_code);
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                dpcpp_output("#line %d \"%s\"\n", dpcppfile_lineno+1, jdf_dpcppfilename);
+        } else {
+            jdf_warn(JDF_OBJECT_LINENO(entry), "Unknown language '%s' in %s: code ignored",
+                     entry->language, where);
+        }
+    }
+}
+
+int jdf2c(const char *output_c, const char *output_h,
+          const char *output_dpcpp, const char *_jdf_basename, jdf_t *jdf)
 {
     int ret = 0;
 
     jdf_cfilename = output_c;
+    jdf_dpcppfilename = output_dpcpp;
     jdf_basename = _jdf_basename;
     cfile = NULL;
     hfile = NULL;
+    dpcppfile = NULL;
 
 #if defined(PARSEC_HAVE_INDENT) && !(defined(__WINDOWS__) || defined(__MING64__) || defined(__CYGWIN__))
     /* When we apply indent/awk to the output of jdf2c, we need to make
@@ -8558,6 +8681,33 @@ int jdf2c(const char *output_c, const char *output_h, const char *_jdf_basename,
     }
 #endif /* defined(PARSEC_HAVE_INDENT) */
 
+    /* The DPCPP code cannot be compiled with the C compiler: it is generated in a separate file,
+     * if there is some, or if the user explicitly asked for it.
+     * This file must be opened after the fork() above: the child would inherit the unflushed
+     * stdio buffer, and its exit() would write it again into the file shared with the parent.
+     * Opening it here also keeps the error paths above from reaching the err label before
+     * 'child' is initialized. */
+    if( jdf_has_dpcpp_chore(jdf) || JDF_COMPILER_GLOBAL_ARGS.output_dpcpp_requested ) {
+        dpcppfile = fopen(jdf_dpcppfilename, "w");
+        if( dpcppfile == NULL ) {
+            fprintf(stderr, "unable to create %s: %s\n", jdf_dpcppfilename, strerror(errno));
+            ret = -1;
+            goto err;
+        }
+        dpcppfile_lineno = 1;
+
+        dpcpp_output("#include \"parsec.h\"\n"
+                     "#include \"parsec/parsec_internal.h\"\n"
+                     "#include \"parsec/execution_stream.h\"\n"
+                     "#include \"parsec/mca/device/device.h\"\n"
+                     "#include \"parsec/mca/device/device_gpu.h\"\n"
+                     "#include \"parsec/mca/device/level_zero/device_level_zero.h\"\n"
+                     "\n"
+                     "typedef struct __parsec_%s_internal_taskpool_s __parsec_%s_internal_taskpool_t;\n"
+                     "\n",
+                     jdf_basename, jdf_basename);
+    }
+
     cfile_lineno = 1;
     hfile_lineno = 1;
 
@@ -8576,10 +8726,12 @@ int jdf2c(const char *output_c, const char *output_h, const char *_jdf_basename,
     /**
      * Dump the prologue section
      */
-    if( NULL != jdf->prologue ) {
-        coutput("%s", jdf->prologue->external_code);
-        if( !JDF_COMPILER_GLOBAL_ARGS.noline )
-            coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
+    jdf_dump_external_code(jdf->prologue, "prologue");
+
+    /* Now that the prologue brought all the types needed by the globals, the DPCPP code can
+     * see the internal structure of the taskpool. */
+    if( NULL != dpcppfile ) {
+        jdf_generate_internal_structure(jdf, dpcpp_output);
     }
 
     /* Dump references to arenas_datatypes array */
@@ -8614,14 +8766,21 @@ int jdf2c(const char *output_c, const char *output_h, const char *_jdf_basename,
 
     free_name_placeholders();
 
+    /* Sometimes (typically because of a try {} catch block), SYCL re-includes some definitions
+     * at the end of the file. These definitions can be polluted by the macros defining the
+     * globals: undefine them. */
+    if( NULL != dpcppfile ) {
+        string_arena_t *sa = string_arena_new(64);
+        dpcpp_output("%s\n",
+                     UTIL_DUMP_LIST_FIELD(sa, jdf->globals, next, name,
+                                          dump_string, NULL, "", "#undef ", "\n", "\n"));
+        string_arena_free(sa);
+    }
+
     /**
      * Dump all the epilogue sections
      */
-    if( NULL != jdf->epilogue ) {
-        coutput("%s", jdf->epilogue->external_code);
-        if( !JDF_COMPILER_GLOBAL_ARGS.noline )
-            coutput("#line %d \"%s\"\n",cfile_lineno+1, jdf_cfilename);
-    }
+    jdf_dump_external_code(jdf->epilogue, "epilogue");
 
     /**
      * Automatically generate the taskpool instance.
@@ -8638,6 +8797,11 @@ int jdf2c(const char *output_c, const char *output_h, const char *_jdf_basename,
 
     if( NULL != hfile ) {
         fclose(hfile);
+    }
+
+    if( NULL != dpcppfile ) {
+        fclose(dpcppfile);
+        dpcppfile = NULL;
     }
 
 #if defined(PARSEC_HAVE_INDENT) && !(defined(__WINDOWS__) || defined(__MING64__) || defined(__CYGWIN__))

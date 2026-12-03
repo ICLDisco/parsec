@@ -3,6 +3,29 @@
 #
 set(PINGPONG_GPU_KERNEL_SOURCES)
 
+if(PARSEC_HAVE_LEVEL_ZERO AND PARSEC_HAVE_DPCPP AND NOT PARSEC_HAVE_CUDA)
+  # The nvlink test also exists as a DPC++/oneMKL version that runs on Level Zero
+  # devices. Its JDF holds both bodies, and ptgpp generates a separate
+  # nvlink.dpcpp.C file for the DPC++ one.
+  if(NOT TARGET MKL::MKL_DPCPP)
+    find_package(MKL)
+    if(NOT MKL_FOUND)
+      message(WARNING "Could not find the package for MKL. Define the CMake variable MKL_ROOT to point to the directory holding MKLConfig.cmake, or the MKL_DIR environment variable to point to the same directory")
+    endif(NOT MKL_FOUND)
+  endif(NOT TARGET MKL::MKL_DPCPP)
+  if(TARGET MKL::MKL_DPCPP)
+    include(ParsecCompilePTG)
+
+    parsec_addtest_executable(C nvlink SOURCES nvlink_main.c nvlink_wrapper.c)
+    target_link_libraries(nvlink PRIVATE tests_runtime_common)
+    target_include_directories(nvlink PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_source_ex(SOURCE "nvlink.jdf" MODE PRIVATE TARGET nvlink DESTINATION_DPCPP "nvlink.dpcpp.C")
+    target_link_libraries(nvlink PRIVATE MKL::MKL_DPCPP level_zero::ze_loader)
+  else(TARGET MKL::MKL_DPCPP)
+    message(STATUS "Target MKL::MKL_DPCPP is not defined, the nvlink test with DPC++ is disabled")
+  endif(TARGET MKL::MKL_DPCPP)
+endif()
+
 if(PARSEC_HAVE_CUDA)
   include(ParsecCompilePTG)
   if( NOT TARGET CUDA::cublas )

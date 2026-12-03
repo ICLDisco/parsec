@@ -6,7 +6,7 @@
  */
 
 #include "parsec.h"
-#include "parsec/mca/device/cuda/device_cuda_internal.h"
+#include <unistd.h>
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
@@ -14,10 +14,14 @@
 #include "parsec/class/info.h"
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include "parsec/mca/device/cuda/device_cuda_internal.h"
 #include <cublas_v2.h>
+#elif defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+#include "parsec/mca/device/level_zero/device_level_zero_internal.h"
 #endif
 
 #include "nvlink.h"
+#include "nvlink_wrapper.h"
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 static void destruct_cublas_handle(void *p)
@@ -45,17 +49,15 @@ static void *create_cublas_handle(void *obj, void *p)
     (void)status;
     return (void*)handle;
 }
-#endif
 
 static void destroy_cublas_handle(void *_h, void *_n)
 {
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     cublasHandle_t cublas_handle = (cublasHandle_t)_h;
     cublasDestroy_v2(cublas_handle);
-#endif
     (void)_n;
     (void)_h;
 }
+#endif
 
 static void
 __parsec_nvlink_destructor( parsec_nvlink_taskpool_t* nvlink_taskpool)
@@ -65,22 +67,32 @@ __parsec_nvlink_destructor( parsec_nvlink_taskpool_t* nvlink_taskpool)
     parsec_matrix_block_cyclic_t *dcA;
     parsec_matrix_arena_datatype_destruct_free_type( & nvlink_taskpool->arenas_datatypes[PARSEC_nvlink_DEFAULT_ADT_IDX] );
     parsec_data_free(nvlink_taskpool->_g_descA->mat);
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    /* Only CUDA/CUBLAS needs a handle per stream */
     parsec_info_unregister(&parsec_per_stream_infos, nvlink_taskpool->_g_CuHI, NULL);
+#endif
     dcA = nvlink_taskpool->_g_descA;
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)nvlink_taskpool->_g_descA );
 
     userM = nvlink_taskpool->_g_userM;
     for(g = 0, dev = 0; dev < (int)parsec_nb_devices; dev++) {
-        parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)parsec_mca_device_get(dev);
-        if( PARSEC_DEV_CUDA & cuda_device->super.super.type ) {
+        parsec_device_module_t *device = parsec_mca_device_get(dev);
+        if( TARGET_DEVICE_TYPE & device->type ) {
             parsec_data_t *dta = ((parsec_dc_t*)userM)->data_of((parsec_dc_t*)userM, g, userM->super.super.myrank);
-            parsec_data_copy_t *gpu_copy = parsec_data_get_copy(dta, cuda_device->super.super.device_index);
+            parsec_data_copy_t *gpu_copy = parsec_data_get_copy(dta, device->device_index);
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+            parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)device;
             cudaError_t status = cudaSetDevice( cuda_device->cuda_index );
             PARSEC_CUDA_CHECK_ERROR( "(nvlink_wrapper) cudaSetDevice", status, {} );
             status = (cudaError_t)cudaFree( gpu_copy->device_private );
             PARSEC_CUDA_CHECK_ERROR( "(nvlink_wrapper) cudaFree", status, {} );
+#elif defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+            parsec_device_level_zero_module_t *level_zero_device = (parsec_device_level_zero_module_t*)device;
+            ze_result_t status = zeMemFree(level_zero_device->driver->ze_context, gpu_copy->device_private);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeMemFree", status, {} );
+#endif
             gpu_copy->device_private = NULL;
-            parsec_data_copy_detach(dta, gpu_copy, cuda_device->super.super.device_index);
+            parsec_data_copy_detach(dta, gpu_copy, device->device_index);
             PARSEC_OBJ_RELEASE(gpu_copy);
             g++;
         }
@@ -101,14 +113,14 @@ parsec_taskpool_t* testing_nvlink_New( parsec_context_t *ctx, int depth, int mb 
     parsec_matrix_block_cyclic_t *dcA;
     parsec_matrix_block_cyclic_t *userM;
 
-    /** Find all CUDA devices */
-    nb = parsec_context_query(ctx, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA);
+    /** Find all GPU devices of the type this test targets */
+    nb = parsec_context_query(ctx, PARSEC_CONTEXT_QUERY_DEVICES, TARGET_DEVICE_TYPE);
     assert(nb >= 0);
     dev_index = (int*)malloc(nb * sizeof(int));
     nb = 0;
     for(dev = 0; dev < (int)parsec_nb_devices; dev++) {
         parsec_device_module_t *device = parsec_mca_device_get(dev);
-        if( PARSEC_DEV_CUDA & device->type ) {
+        if( TARGET_DEVICE_TYPE & device->type ) {
             dev_index[nb++] = device->device_index;
         }
     }
@@ -168,31 +180,82 @@ parsec_taskpool_t* testing_nvlink_New( parsec_context_t *ctx, int depth, int mb 
     /* Now, we create a GPU version of each tile. As these tiles will be accessed RW
      * in the JDF, this also pins the task on the GPU that we chose to host the tile */
     for(int g = 0, dev = 0; dev < (int)parsec_nb_devices; dev++) {
-        parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)parsec_mca_device_get(dev);
-        if( PARSEC_DEV_CUDA & cuda_device->super.super.type ) {
+        parsec_device_module_t *device = parsec_mca_device_get(dev);
+        if( TARGET_DEVICE_TYPE & device->type ) {
             /* We get the data from the data collection */
             parsec_data_t *dta = ((parsec_dc_t*)userM)->data_of((parsec_dc_t*)userM, g, ctx->my_rank);
             /* The corresponding data copy on CPU RAM */
             parsec_data_copy_t *cpu_copy = parsec_data_get_copy(dta, 0);
             /* And we create a new data copy on GPU */
             parsec_data_copy_t *gpu_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
             /* We chose the GPU */
+            parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)device;
             cudaError_t status = cudaSetDevice( cuda_device->cuda_index );
             PARSEC_CUDA_CHECK_ERROR( "(nvlink_wrapper) cudaSetDevice", status, {return NULL;} );
             /* Allocate memory on it, for one tile */
             status = (cudaError_t)cudaMalloc( &gpu_copy->device_private, mb*mb*parsec_datadist_getsizeoftype(PARSEC_MATRIX_DOUBLE) );
             PARSEC_CUDA_CHECK_ERROR( "(nvlink_wrapper) cudaMalloc", status, {return NULL;} );
+#elif defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+            parsec_device_level_zero_module_t *level_zero_device = (parsec_device_level_zero_module_t*)device;
+            ze_device_mem_alloc_desc_t memAllocDesc = {
+                .stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC,
+                .pNext = NULL,
+                .flags = ZE_DEVICE_MEM_ALLOC_FLAG_BIAS_UNCACHED,
+                .ordinal = 0
+            };
+            /* Allocate memory on it, for one tile */
+            ze_result_t status = zeMemAllocDevice(level_zero_device->driver->ze_context, &memAllocDesc,
+                                                  mb*mb*parsec_datadist_getsizeoftype(PARSEC_MATRIX_DOUBLE), 128,
+                                                  level_zero_device->ze_device, &gpu_copy->device_private);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeMemAllocDevice", status, {return NULL;} );
+#endif
             /* Attach this copy to the data, on the corresponding device */
-            parsec_data_copy_attach(dta, gpu_copy, cuda_device->super.super.device_index);
+            parsec_data_copy_attach(dta, gpu_copy, device->device_index);
             /* We also need to tell PaRSEC that the owner of this data is the GPU, or the
              * GPU might not be selected to work on that data */
-            parsec_data_transfer_ownership_to_copy(dta, cuda_device->super.super.device_index, PARSEC_FLOW_ACCESS_RW);
+            parsec_data_transfer_ownership_to_copy(dta, device->device_index, PARSEC_FLOW_ACCESS_RW);
             /* And copy the tile from CPU to GPU */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
             status = (cudaError_t)cudaMemcpy( gpu_copy->device_private,
                                               cpu_copy->device_private,
                                               dta->span,
                                               cudaMemcpyHostToDevice );
             PARSEC_CUDA_CHECK_ERROR( "(nvlink_wrapper) cudaMemcpy", status, {return NULL;} );
+#elif defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+            /* Use the first stream of the device, the runtime has not started using it yet */
+            parsec_level_zero_exec_stream_t *level_zero_stream = (parsec_level_zero_exec_stream_t*)level_zero_device->super.exec_stream[0];
+            ze_fence_handle_t copy_fence = level_zero_stream->fences[0];
+            status = zeFenceReset(copy_fence);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeFenceReset", status, {return NULL;} );
+            status = zeCommandListReset(level_zero_stream->command_lists[0]);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeCommandListReset", status, {return NULL;} );
+            status = zeCommandListAppendMemoryCopy(level_zero_stream->command_lists[0],
+                                                   gpu_copy->device_private, cpu_copy->device_private,
+                                                   dta->span, NULL, 0, NULL);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeCommandListAppendMemoryCopy", status, {return NULL;} );
+            status = zeCommandListClose(level_zero_stream->command_lists[0]);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeCommandListClose", status, {return NULL;} );
+            status = zeCommandQueueExecuteCommandLists(level_zero_stream->level_zero_cq, 1,
+                                                       &level_zero_stream->command_lists[0], copy_fence);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeCommandQueueExecuteCommandLists", status, {return NULL;} );
+            while( 1 ) {
+                status = zeFenceQueryStatus(copy_fence);
+                if( ZE_RESULT_SUCCESS == status )
+                    break;
+                if( ZE_RESULT_NOT_READY != status ) {
+                    PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeFenceQueryStatus", status, {return NULL;} );
+                }
+                usleep(1000);
+            }
+            /* Leave the stream as the runtime expects to find it: the runtime appends its first
+             * copy to command_lists[0], which must not be closed, and executes it with this fence,
+             * which must not be signaled. */
+            status = zeCommandListReset(level_zero_stream->command_lists[0]);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeCommandListReset", status, {return NULL;} );
+            status = zeFenceReset(copy_fence);
+            PARSEC_LEVEL_ZERO_CHECK_ERROR( "(nvlink_wrapper) zeFenceReset", status, {return NULL;} );
+#endif
             g++;
         }
     }

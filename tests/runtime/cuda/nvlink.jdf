@@ -39,6 +39,13 @@ static int64_t gemm_time_estimate(const parsec_task_t *task, parsec_device_modul
 
 %}
 
+extern "DPCPP" %{
+
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include <oneapi/mkl.hpp>
+
+%}
+
 %option no_taskpool_instance = true  /* can be anything */
 
 /*
@@ -150,6 +157,44 @@ BODY [type=CUDA
 }
 END
 
+BODY [type=DPCPP]
+{
+    double alpha=1.0;
+    double beta=1.0;
+    try {
+      auto gemm_event = oneapi::mkl::blas::gemm(parsec_sycl_queue->queue, oneapi::mkl::transpose::N, oneapi::mkl::transpose::N,
+         descA->super.mb, descA->super.nb, descA->super.mb,
+         alpha, static_cast<const double*>(A), descA->super.mb,
+         static_cast<const double*>(A), descA->super.mb,
+         beta, static_cast<double*>(C), descA->super.mb);
+      /* The runtime only tracks its own command lists: wait for the work submitted by oneMKL
+       * before returning, or C could be staged out or reused while the GEMM is still running. */
+      gemm_event.wait();
+    } catch (const oneapi::mkl::invalid_argument &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws invalid argument exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::unsupported_device &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws unsupported device exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::host_bad_alloc &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws host bad allocation exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::device_bad_alloc &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws device bad allocation exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::unimplemented &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws unimplemented exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const std::exception& e) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws unexpected exception: %s", e.what());
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (...) {
+      parsec_warning("OneAPI MKL BLAS GEMM throws unexpected exception that is also badly formatted...");
+      return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
 BODY
 {
     fprintf(stderr, "Kernel GEMM(%d, %d, %d) in nvlink test is running on a CPU, which is not the intended behavior\n",
@@ -193,6 +238,45 @@ BODY [type=CUDA
                             {return -1;} );
 }
 END
+
+BODY [type=DPCPP]
+{
+    double alpha=1.0;
+    double beta=1.0;
+    try {
+      auto gemm_event = oneapi::mkl::blas::gemm(parsec_sycl_queue->queue, oneapi::mkl::transpose::N, oneapi::mkl::transpose::N,
+         descA->super.mb, descA->super.nb, descA->super.mb,
+         alpha, static_cast<const double*>(A), descA->super.mb,
+         static_cast<const double*>(A), descA->super.mb,
+         beta, static_cast<double*>(C), descA->super.mb);
+      /* The runtime only tracks its own command lists: wait for the work submitted by oneMKL
+       * before returning, or C could be staged out or reused while the GEMM is still running. */
+      gemm_event.wait();
+    } catch (const oneapi::mkl::invalid_argument &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws invalid argument exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::unsupported_device &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws unsupported device exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::host_bad_alloc &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws host bad allocation exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::device_bad_alloc &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws device bad allocation exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const oneapi::mkl::unimplemented &e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws unimplemented exception");
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (const std::exception& e) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws unexpected exception: %s", e.what());
+      return PARSEC_HOOK_RETURN_ERROR;
+    } catch (...) {
+      parsec_warning("OneAPI MKL BLAS GEMM2 throws unexpected exception that is also badly formatted...");
+      return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
 
 BODY
 {

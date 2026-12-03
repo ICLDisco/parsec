@@ -86,6 +86,13 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                        --mca runtime_num_cores 2)
   endforeach()
 endif(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
+if(TARGET dtd_test_simple_gemm_lz)
+  parsec_addtest_cmd(dsl/dtd/simple_gemm:level_zero ${SHM_TEST_CMD_LIST}
+                     ${CTEST_LEVEL_ZERO_LAUNCHER_OPTIONS}
+                     dsl/dtd/dtd_test_simple_gemm_lz
+                     -M 2048 -N 2048 -K 2048 -m 512 -n 512 -k 512 -t 2
+                     -- --mca device_level_zero_enabled 1)
+endif(TARGET dtd_test_simple_gemm_lz)
 if(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
   parsec_addtest_cmd(dsl/dtd/batch_cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_batch_cpu)
   parsec_addtest_cmd(dsl/dtd/batch_cpu:disabled ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_batch_cpu --mca device_enable_batching 0)

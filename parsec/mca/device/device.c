@@ -135,6 +135,7 @@ static const struct {
     { "rocm",       PARSEC_DEV_HIP,        0 },
     { "level_zero", PARSEC_DEV_LEVEL_ZERO, 1 },
     { "ze",         PARSEC_DEV_LEVEL_ZERO, 0 },
+    { "dpcpp",      PARSEC_DEV_DPCPP,      0 },
     { "gpu",        PARSEC_DEV_GPU_MASK,   0 },
     { "all",        PARSEC_DEV_ANY_TYPE,   0 },
     { NULL,         PARSEC_DEV_NONE,       0 }

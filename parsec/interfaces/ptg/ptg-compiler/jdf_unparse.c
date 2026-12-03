@@ -449,9 +449,12 @@ int jdf_unparse( const jdf_t *jdf, FILE *out )
 {
     int err = 0;
 
-    if( jdf->prologue && jdf->prologue->external_code )
-        fprintf(out, "extern \"C\" %%{\n%s\n%%}\n", jdf->prologue->external_code );
-    else {
+    if( NULL != jdf->prologue ) {
+        for( const jdf_external_entry_t *entry = jdf->prologue; NULL != entry; entry = entry->next ) {
+            if( NULL != entry->external_code )
+                fprintf(out, "extern \"%s\" %%{\n%s\n%%}\n", entry->language, entry->external_code );
+        }
+    } else {
         fprintf(stderr,
                 "**Warning** Malformed JDF structure: a prologue is mandatory in the grammar...\n");
     }
@@ -472,8 +475,10 @@ int jdf_unparse( const jdf_t *jdf, FILE *out )
         return err;
     fprintf(out, "\n");
 
-    if( jdf->epilogue && jdf->epilogue->external_code )
-        fprintf(out, "extern \"C\" {\n%s\n}\n", jdf->epilogue->external_code );
+    for( const jdf_external_entry_t *entry = jdf->epilogue; NULL != entry; entry = entry->next ) {
+        if( NULL != entry->external_code )
+            fprintf(out, "extern \"%s\" {\n%s\n}\n", entry->language, entry->external_code );
+    }
 
     return err;
 }
