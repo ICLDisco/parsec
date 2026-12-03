@@ -116,16 +116,16 @@ parsec_device_gpu_create_host_mirror(parsec_data_t *original,
     parsec_data_copy_t *cpu_copy;
     int rc;
 
-    cpu_copy = parsec_data_copy_new(original, 0, layout->remote.dst_datatype,
+    cpu_copy = parsec_data_copy_new(original, 0, layout->wire.layout.datatype,
                                     PARSEC_DATA_FLAG_PARSEC_OWNED |
                                     PARSEC_DATA_FLAG_PARSEC_MANAGED |
                                     PARSEC_DATA_FLAG_ARENA);
     if( NULL == cpu_copy ) {
         return NULL;
     }
-    rc = parsec_arena_allocate_device_private(cpu_copy, layout->remote.arena,
-                                              parsec_dep_type_arena_count(&layout->remote), 0,
-                                              layout->remote.dst_datatype);
+    rc = parsec_arena_allocate_device_private(cpu_copy, layout->wire.arena,
+                                              parsec_dep_type_arena_count(layout->wire.arena, &layout->wire.layout), 0,
+                                              layout->wire.layout.datatype);
     if( PARSEC_SUCCESS != rc ) {
         PARSEC_DATA_COPY_RELEASE(cpu_copy);
         return NULL;

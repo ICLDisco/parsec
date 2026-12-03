@@ -253,18 +253,17 @@ int main(int argc, char **argv)
             (PARSEC_SUCCESS == parsec_type_create_resized(col, 0, (ptrdiff_t)sizeof(double), &rcol)) &&
             (PARSEC_DATATYPE_NULL != rcol) ) {
             parsec_arena_t *tile = PARSEC_OBJ_NEW(parsec_arena_t);
-            parsec_dep_type_description_t d;
+            parsec_dep_layout_t layout;
             rc = parsec_arena_construct(tile, (size_t)nb * nb * sizeof(double), PARSEC_ARENA_ALIGNMENT_SSE);
             PARSEC_CHECK_ERROR(rc, "parsec_arena_construct");
-            memset(&d, 0, sizeof(d));
-            d.arena = tile;
-            d.dst_datatype = rcol;
-            d.dst_count = (uint64_t)nb;
-            EXPECT(1 == parsec_dep_type_arena_count(&d), "%d interleaved columns take %zu tiles, expected 1",
-                   nb, parsec_dep_type_arena_count(&d));
-            d.dst_count = (uint64_t)nb + 1;
-            EXPECT(2 == parsec_dep_type_arena_count(&d), "%d interleaved columns take %zu tiles, expected 2",
-                   nb + 1, parsec_dep_type_arena_count(&d));
+            memset(&layout, 0, sizeof(layout));
+            layout.datatype = rcol;
+            layout.count = (uint64_t)nb;
+            EXPECT(1 == parsec_dep_type_arena_count(tile, &layout), "%d interleaved columns take %zu tiles, expected 1",
+                   nb, parsec_dep_type_arena_count(tile, &layout));
+            layout.count = (uint64_t)nb + 1;
+            EXPECT(2 == parsec_dep_type_arena_count(tile, &layout), "%d interleaved columns take %zu tiles, expected 2",
+                   nb + 1, parsec_dep_type_arena_count(tile, &layout));
             PARSEC_OBJ_RELEASE(tile);
         }
         if( PARSEC_DATATYPE_NULL != rcol ) parsec_type_free(&rcol);
