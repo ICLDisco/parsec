@@ -2651,6 +2651,12 @@ remote_dep_comm_save_activate_cb(parsec_comm_engine_t *ce, parsec_ce_tag_t tag,
          * the data we should be receiving from the predecessor.
          */
         rc = remote_dep_get_datatypes(es, deps, 0, &position);
+        /* Only remote_dep_get_datatypes() reads eager_msg, and msg is reused once
+         * this callback returns. Past this point deps is either stored for later
+         * or handed to remote_dep_comm_recv_activate(), which may release it to
+         * the freelist, where another thread can take it at once: deps must not
+         * be touched after that call. */
+        deps->eager_msg = NULL;
 
         if( -1 == rc ) {
             /* the corresponding tp doesn't exist, yet. Put it in unexpected */
@@ -2680,7 +2686,6 @@ remote_dep_comm_save_activate_cb(parsec_comm_engine_t *ce, parsec_ce_tag_t tag,
         remote_dep_comm_recv_activate(es, deps, msg,
                                      position + deps->msg.length, &position);
         assert( parsec_param_enable_aggregate || (position == length));
-        deps->eager_msg = NULL;  /* this buffer will now be reused, not safe to store here */
     }
     assert(position == length);
     PARSEC_PINS(es, ACTIVATE_CB_END, NULL);
@@ -2708,6 +2713,9 @@ remote_dep_comm_new_taskpool(parsec_execution_stream_t* es,
             deps->taskpool = NULL;
             deps->eager_msg = buffer;  /* provide get_datatype with access to the remote sizes */
             rc = remote_dep_get_datatypes(es, deps, PARSEC_DTD_SKIP_SAVING, &position); assert( -1 != rc );
+            /* back to NULL: no one else reads it, and deps may be released by
+             * remote_dep_comm_recv_activate() below */
+            deps->eager_msg = NULL;
             assert(deps->taskpool != NULL);
             PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream, "RDEP:\tFROM\t%d\tActivate NEWOBJ\t% -8s\twith datakey %lx\tparams %lx",
                     deps->from, remote_dep_cmd_to_string(&deps->msg, tmp, MAX_TASK_STRLEN),
@@ -2721,12 +2729,10 @@ remote_dep_comm_new_taskpool(parsec_execution_stream_t* es,
              */
             if( -2 == rc ) { /* DTD problems, defer activating this remote dep */
                 deps->taskpool = (parsec_taskpool_t*) buffer;
-                deps->eager_msg = NULL;  /* back to NULL */
                 continue;
             }
 
             remote_dep_comm_recv_activate(es, deps, buffer, deps->msg.length, &position);
-            deps->eager_msg = NULL;  /* back to NULL */
             free(buffer);
             (void)rc;
         }
