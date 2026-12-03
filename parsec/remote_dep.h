@@ -281,6 +281,13 @@ int remote_dep_bcast_group_size(int nb_outputs);
 #endif
 
 #else
+/* Memcpy a particular data using datatype specification: with no communication
+ * thread to hand it to, the calling thread does it. */
+void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
+                              parsec_taskpool_t* tp,
+                              parsec_data_copy_t *dst,
+                              parsec_data_copy_t *src,
+                              parsec_dep_data_description_t* data);
 #define parsec_remote_dep_init(ctx)            0
 #define parsec_remote_dep_fini(ctx)            0
 #define parsec_remote_dep_on(ctx)              0
