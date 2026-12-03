@@ -189,7 +189,6 @@ int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t 
 
     *extent = 0;
     *newtype = PARSEC_DATATYPE_NULL;
-#if defined(PARSEC_HAVE_MPI)
     switch( uplo ) {
     case PARSEC_MATRIX_LOWER:
     case PARSEC_MATRIX_UPPER:
@@ -212,13 +211,6 @@ int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t 
     if( PARSEC_SUCCESS != rc ) {
         return rc;
     }
-#else
-    int oldsize = 0;
-    (void)uplo; (void)diag; (void)m; (void)resized; (void)lb;
-    parsec_type_size( oldtype, &oldsize );
-    *extent = oldsize * n * ld;
-#endif
-
     return PARSEC_SUCCESS;
 }
 
