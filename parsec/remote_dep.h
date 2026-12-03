@@ -233,7 +233,7 @@ extern parsec_execution_stream_t parsec_comm_es;
 PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout);
 
 /**
- * [type = AUTO]: the datatype and the count a dependency receives, from the
+ * AUTO (parsec_dep_type_set_auto): the datatype and the count a dependency receives, from the
  * size of the incoming data in its context. The data is received as elements
  * of layout when it is a whole number of them (measured as the sender packs
  * them), as bytes otherwise; a size of 0 (no data, or no context) gives no
@@ -245,7 +245,7 @@ PARSEC_DECLSPEC uint64_t          parsec_dep_auto_count(const parsec_dep_context
 /**
  * The count an output dependency without a datatype sends a copy with. Such a
  * dependency sends the copy as its own datatype, count times. A copy received
- * with [type = AUTO] holds its data as span / extent elements of its
+ * with AUTO holds its data as span / extent elements of its
  * datatype: a count of 1 sends all of them, so that data forwarded from a
  * READ flow arrives whole. Any other copy or count is sent as given.
  * parsec_dep_type_apply() calls it for the default count of a side with the
@@ -340,7 +340,7 @@ PARSEC_DECLSPEC void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, cons
  *  - COPY: the datatype of the data copy (none without a copy), a count of 1.
  *  - COPY_ALL: as COPY, but a count that was not set either is the number of
  *    elements the copy holds (parsec_dep_copy_count), so that a copy received
- *    with [type = AUTO] is sent whole. It only applies when the datatype
+ *    with AUTO is sent whole. It only applies when the datatype
  *    comes from the copy: a count next to a datatype of its own is taken as it is.
  */
 typedef enum {

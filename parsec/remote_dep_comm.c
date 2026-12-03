@@ -780,7 +780,7 @@ remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t
          * size of what they receive (parsec_set_up_reshape_promise). */
         dc->original->span = layout->count;
     } else if( PARSEC_ARENA_AUTO == arena ) {
-        /* [type = AUTO]: the arena counts in grains, the data spans what it
+        /* AUTO: the arena counts in grains, the data spans what it
          * receives (count elements of their extent) */
         ptrdiff_t lb = 0, extent = 0;
         if( (PARSEC_SUCCESS == parsec_type_extent(layout->datatype, &lb, &extent)) && (extent > 0) ) {
@@ -1056,7 +1056,7 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
          * the datatype, and instead fall back into a packed format (aka bytes) and the
          * entire length of the incoming data.
          */
-        /* An [type = AUTO] receive spans exactly the payload, other receives
+        /* An AUTO receive spans exactly the payload, other receives
          * span what their arena gives: successors that differ there cannot
          * share one copy either, whatever their datatypes. Nor can successors
          * that want the data at different places in their buffer. */

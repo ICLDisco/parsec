@@ -54,43 +54,14 @@ set_tests_properties(dsl/ptg/ptgpp/accessor_not_code
   PASS_REGULAR_EXPRESSION "accessor of a dependency must be a block of C code")
 
 #
-# Test that AUTO is only accepted where it makes sense: as the type of an
-# input dependency from another task, on a READ flow, alone
+# Test that [type = AUTO], replaced by an accessor, is rejected
 #
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_type
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_type.jdf -o auto_type -f auto_type)
-set_tests_properties(dsl/ptg/ptgpp/auto_type
+parsec_addtest_cmd(dsl/ptg/ptgpp/auto_removed
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_removed.jdf -o auto_removed -f auto_removed)
+set_tests_properties(dsl/ptg/ptgpp/auto_removed
   PROPERTIES
   DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "AUTO is only valid as the type")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_output
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_output.jdf -o auto_output -f auto_output)
-set_tests_properties(dsl/ptg/ptgpp/auto_output
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on an input dependency")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_from_desc
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_from_desc.jdf -o auto_from_desc -f auto_from_desc)
-set_tests_properties(dsl/ptg/ptgpp/auto_from_desc
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on a dependency from another task")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_count
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_count.jdf -o auto_count -f auto_count)
-set_tests_properties(dsl/ptg/ptgpp/auto_count
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "count_remote cannot be specified")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_rw
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_rw.jdf -o auto_rw -f auto_rw)
-set_tests_properties(dsl/ptg/ptgpp/auto_rw
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on a READ flow")
+  PASS_REGULAR_EXPRESSION "no longer supported")
 
 #
 # Test that a NULL cannot be forwarded

@@ -37,7 +37,7 @@ extern size_t parsec_arena_max_cached_memory;
 
 /**
  * The arena of the buffers PaRSEC sizes at runtime: the receive buffer of a
- * PTG input dependency declared [type = AUTO]. Its elements are grains of
+ * PTG input dependency declared AUTO. Its elements are grains of
  * PARSEC_ARENA_AUTO_GRAIN bytes, and it caches its chunks by power-of-two
  * class (parsec_arena_set_count_classes). It is set up by parsec_init() and
  * released by parsec_fini(): every copy taken from it must have been released

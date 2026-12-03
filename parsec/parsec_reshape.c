@@ -511,7 +511,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
              * remote type changes, there's no info about the successor remote type).
              * The datatypes are not enough: the copy the reshape makes is sized
              * by the successor's arena and count, which may differ (a padded
-             * receive and an [type = AUTO] one of the same layout).
+             * receive and an AUTO one of the same layout).
              */
             if(data->data_future != NULL) {
                 const parsec_reshape_promise_description_t *prev =

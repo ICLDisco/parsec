@@ -5130,27 +5130,6 @@ jdf_generate_arena_string_from_datatype(string_arena_t *sa,
 }
 
 /*
- * [type = AUTO]: the receive is sized after the incoming payload, from the
- * runtime arena of buffers sized at runtime, as elements of the layout (bytes
- * by default). The datatype and the count come from the dependency context
- * (parsec_dep_auto_datatype / parsec_dep_auto_count).
- */
-static void
-jdf_generate_auto_remote_datatype(jdf_datatransfer_type_t datatype, expr_info_t *info,
-                                  string_arena_t *sa_arena, string_arena_t *sa_type,
-                                  string_arena_t *sa_count, string_arena_t *sa_displ)
-{
-    const char *ctx = (NULL != info->dep_ctx) ? info->dep_ctx : "&parsec_dep_context_none";
-    char *layout = (NULL == datatype.layout) ? strdup("parsec_datatype_int8_t")
-                                             : strdup(dump_expr((void**)datatype.layout, info));
-    string_arena_add_string(sa_arena, "PARSEC_ARENA_AUTO");
-    string_arena_add_string(sa_type, "parsec_dep_auto_datatype(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_count, "parsec_dep_auto_count(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_displ, "0");
-    free(layout);
-}
-
-/*
  * The description of a dependency is built in a parsec_dep_spec_t: one
  * parsec_dep_type_spec_t for the side that holds the data (type_remote, or
  * type_data for a data collection) and one for the side of the task (type).
@@ -5228,30 +5207,6 @@ jdf_generate_type_spec(string_arena_t *sa, const char *spaces, const char *side,
     }
     jdf_generate_spec_set(sa, spaces, side, fields);
     string_arena_free(sa_adt);
-}
-
-/* [type = AUTO]: the four fields come from the context of the dependency */
-static void
-jdf_generate_auto_spec(string_arena_t *sa, const char *spaces, const char *side,
-                       jdf_datatransfer_type_t datatype, expr_info_t *info)
-{
-    string_arena_t *sa_arena = string_arena_new(64), *sa_type = string_arena_new(256);
-    string_arena_t *sa_count = string_arena_new(256), *sa_displ = string_arena_new(64);
-
-    jdf_generate_auto_remote_datatype(datatype, info, sa_arena, sa_type, sa_count, sa_displ);
-    string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.arena = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.datatype = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.count = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.displ = %s;\n",
-                            spaces, side, string_arena_get_string(sa_arena),
-                            spaces, side, string_arena_get_string(sa_type),
-                            spaces, side, string_arena_get_string(sa_count),
-                            spaces, side, string_arena_get_string(sa_displ));
-    jdf_generate_spec_set(sa, spaces, side, 0xf);
-    string_arena_free(sa_arena);
-    string_arena_free(sa_type);
-    string_arena_free(sa_count);
-    string_arena_free(sa_displ);
 }
 
 /* A control carries nothing: no arena, no datatype, a count of 0 */
@@ -6369,8 +6324,6 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                 jdf_generate_spec_declare(sa_datatype, "      ");
                 if( NULL != dl->accessor ) {
                     jdf_generate_accessor_call(sa_datatype, "      ", dl, &info);
-                } else if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                    jdf_generate_auto_spec(sa_datatype, "      ", "data", dl->datatype_remote, &info);
                 } else {
                     jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
                                            JDF_SPEC_ARENA_ALWAYS | JDF_SPEC_OPAQUE_IF_UNDEFINED, &info);
@@ -7842,16 +7795,13 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                 jdf_generate_control_spec(sa_datatype, "      ", "data");
             } else if( NULL != dl->accessor ) {
                 /* Done above */
-            } else if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                /* Only on input dependencies, i.e. when iterating over the predecessors */
-                jdf_generate_auto_spec(sa_datatype, "      ", "data", dl->datatype_remote, &info);
             } else {
                 /* The datatype is the one of [type_remote], or the one of the data copy when
                  * it is undefined (none if there is no copy: this is the case of
                  * iterate_successors -> get_datatype to recv the data; we are running over
                  * "fake predecessor task" and the goal is to check the successor datatype).
                  * Sent as the copy's own datatype, with the default count, a copy received
-                 * with [type = AUTO] holds several elements of it. An explicit count is
+                 * with AUTO holds several elements of it. An explicit count is
                  * sent as written. */
                 assert( dl->datatype_remote.count != NULL );
                 jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
@@ -7861,7 +7811,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             jdf_generate_spec_apply(sa_datatype, "      ", "&data.local",
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL",
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
-            if( (JDF_FLOW_TYPE_CTL & fl->flow_flags) || ((NULL == dl->accessor) && jdf_datatype_is_auto(dl->datatype_remote)) ) {
+            if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
                 jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
                                         "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
             } else {
