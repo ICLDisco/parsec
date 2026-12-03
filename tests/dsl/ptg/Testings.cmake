@@ -35,7 +35,7 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_shape:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_shape -d=4096 -- --mca runtime_comm_short_limit 0)
 endif( MPI_C_FOUND )
 
-# [type = AUTO] only matters when data crosses processes. The single
+# AUTO only matters when data crosses processes. The single
 # process flavor checks the generated code still runs when everything is local.
 if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_auto ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto)
@@ -67,6 +67,14 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_auto_pad ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_pad)
   parsec_addtest_cmd(dsl/ptg/receive_auto_pad:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_pad)
   parsec_addtest_cmd(dsl/ptg/receive_auto_pad:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_pad -- --mca runtime_comm_short_limit 0)
+  # AUTO at a displacement (the buffer holds the displacement, then the data), forwarded from
+  # where it landed; a negative displacement is refused naming the dependency
+  parsec_addtest_cmd(dsl/ptg/receive_auto_displ ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_displ:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_displ:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_displ -- --mca runtime_comm_short_limit 0)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_displ:negative:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_displ -m=1)
+  set_tests_properties(dsl/ptg/receive_auto_displ:negative:mp PROPERTIES
+    PASS_REGULAR_EXPRESSION "task class R, flow A, dependency [0-9]+: the shape receives the data with AUTO.*at a displacement of -8 bytes")
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_fwd)
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd)
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd -- --mca runtime_comm_short_limit 0)
@@ -89,6 +97,37 @@ if( MPI_C_FOUND )
     parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 2)
     parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:rdv:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 2 --mca runtime_comm_short_limit 0)
   endif( PARSEC_DIST_COLLECTIVES )
+  # A shape that leaves out what the runtime knows from the incoming data: the AUTO arena
+  # alone (bytes), a datatype alone (the count that makes the payload, in the DEFAULT arena),
+  # nothing (the DEFAULT arena and its datatype), AUTO with a datatype, nothing on a RW flow;
+  # on one process, and on two for the receives that come in over the network.
+  foreach(mode 0 1 2 4 5)
+    parsec_addtest_cmd(dsl/ptg/receive_defaults:${mode} ${SHM_TEST_CMD_LIST} dsl/ptg/receive_defaults -m=${mode})
+    parsec_addtest_cmd(dsl/ptg/receive_defaults:${mode}:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_defaults -m=${mode})
+    parsec_addtest_cmd(dsl/ptg/receive_defaults:${mode}:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_defaults -m=${mode} -- --mca runtime_comm_short_limit 0)
+  endforeach()
+  # a datatype alone on a payload that is not whole elements of it: abort naming the dependency
+  parsec_addtest_cmd(dsl/ptg/receive_defaults:3:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_defaults -m=3)
+  set_tests_properties(dsl/ptg/receive_defaults:3:mp PROPERTIES
+    PASS_REGULAR_EXPRESSION "task class RECV, flow A, dependency [0-9]+: the count of the receive is left to the runtime, but the [0-9]+ bytes that come in are not a whole number")
+  # A shape that reaches AUTO where it is not valid, without the compiler seeing it in
+  # its text: the generated code aborts naming the dependency (an output dependency, an input
+  # from a data collection, a NEW), and the receive of a RW flow, which takes two processes.
+  # The first test of the series is the control, the same taskpool and no shape for AUTO.
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:control ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_refused -m=4)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:output ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_refused -m=0)
+  set_tests_properties(dsl/ptg/receive_auto_refused:output PROPERTIES
+    PASS_REGULAR_EXPRESSION "dependency [0-9]+ of flow A of task class SRC receives the data with AUTO.*only valid on an input dependency")
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:desc ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_refused -m=1)
+  set_tests_properties(dsl/ptg/receive_auto_refused:desc PROPERTIES
+    PASS_REGULAR_EXPRESSION "dependency [0-9]+ of flow A of task class SRC receives the data with AUTO.*only valid on a dependency from another task")
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:new ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_refused -m=3)
+  set_tests_properties(dsl/ptg/receive_auto_refused:new PROPERTIES
+    PASS_REGULAR_EXPRESSION "dependency [0-9]+ of flow B of task class NEWT receives the data with AUTO.*only valid on a dependency from another task")
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:control:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_refused -m=4)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_refused:rw:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_refused -m=2)
+  set_tests_properties(dsl/ptg/receive_auto_refused:rw:mp PROPERTIES
+    PASS_REGULAR_EXPRESSION "dependency [0-9]+ of flow A of task class DST receives the data with AUTO.*only valid on a READ flow")
   # two successors on one process receive one payload with the same datatype
   # and count, at different displacements
   parsec_addtest_cmd(dsl/ptg/receive_displ ${SHM_TEST_CMD_LIST} dsl/ptg/receive_displ)

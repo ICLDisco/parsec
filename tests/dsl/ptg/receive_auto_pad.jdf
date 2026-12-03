@@ -4,13 +4,13 @@ extern "C" %{
  */
 
 /**
- * A padded receive and [type = AUTO] receives of the same payload.
+ * A padded receive and AUTO receives of the same payload.
  *
  * SEND(k) sends nbytes(k) bytes (a whole number of doubles) to four tasks on
  * the same process:
  *  - PAD:   a fixed receive of doubles padded to MAX_BYTES, more than sent;
- *  - AUTO:  [type = AUTO], as bytes;
- *  - AUTOD: [type = AUTO layout = parsec_datatype_double_t];
+ *  - AUTO:  AUTO, as bytes;
+ *  - AUTOD: AUTO (layout parsec_datatype_double_t);
  *  - EXACT: a fixed receive of exactly the doubles sent.
  * ORDER sets the order of the successors in the producer: SEND lists PAD,
  * AUTOD, AUTO, EXACT; SENDR lists AUTOD, PAD, EXACT, AUTO. The successors do
@@ -33,6 +33,7 @@ extern "C" %{
 #include "parsec/data_internal.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 
 static int32_t g_errors = 0;
 static int32_t g_remote = 0;
@@ -150,7 +151,7 @@ remote = %{ return rank_of_k(descA, k - 1) != rank_of_k(descA, k); %}
 
 : descA(k, 0)
 
-READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ type = AUTO ]
+READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
 
 BODY
 {
@@ -165,7 +166,7 @@ remote = %{ return rank_of_k(descA, k - 1) != rank_of_k(descA, k); %}
 
 : descA(k, 0)
 
-READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ type = AUTO  layout = parsec_datatype_double_t ]
+READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
 
 BODY
 {

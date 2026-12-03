@@ -5130,27 +5130,6 @@ jdf_generate_arena_string_from_datatype(string_arena_t *sa,
 }
 
 /*
- * [type = AUTO]: the receive is sized after the incoming payload, from the
- * runtime arena of buffers sized at runtime, as elements of the layout (bytes
- * by default). The datatype and the count come from the dependency context
- * (parsec_dep_auto_datatype / parsec_dep_auto_count).
- */
-static void
-jdf_generate_auto_remote_datatype(jdf_datatransfer_type_t datatype, expr_info_t *info,
-                                  string_arena_t *sa_arena, string_arena_t *sa_type,
-                                  string_arena_t *sa_count, string_arena_t *sa_displ)
-{
-    const char *ctx = (NULL != info->dep_ctx) ? info->dep_ctx : "&parsec_dep_context_none";
-    char *layout = (NULL == datatype.layout) ? strdup("parsec_datatype_int8_t")
-                                             : strdup(dump_expr((void**)datatype.layout, info));
-    string_arena_add_string(sa_arena, "PARSEC_ARENA_AUTO");
-    string_arena_add_string(sa_type, "parsec_dep_auto_datatype(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_count, "parsec_dep_auto_count(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_displ, "0");
-    free(layout);
-}
-
-/*
  * The description of a dependency is built in a parsec_dep_spec_t: one
  * parsec_dep_type_spec_t for the side that holds the data (type_remote, or
  * type_data for a data collection) and one for the side of the task (type).
@@ -5230,30 +5209,6 @@ jdf_generate_type_spec(string_arena_t *sa, const char *spaces, const char *side,
     string_arena_free(sa_adt);
 }
 
-/* [type = AUTO]: the four fields come from the context of the dependency */
-static void
-jdf_generate_auto_spec(string_arena_t *sa, const char *spaces, const char *side,
-                       jdf_datatransfer_type_t datatype, expr_info_t *info)
-{
-    string_arena_t *sa_arena = string_arena_new(64), *sa_type = string_arena_new(256);
-    string_arena_t *sa_count = string_arena_new(256), *sa_displ = string_arena_new(64);
-
-    jdf_generate_auto_remote_datatype(datatype, info, sa_arena, sa_type, sa_count, sa_displ);
-    string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.arena = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.datatype = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.count = %s;\n"
-                                "%s" JDF_DEP_SPEC ".%s.displ = %s;\n",
-                            spaces, side, string_arena_get_string(sa_arena),
-                            spaces, side, string_arena_get_string(sa_type),
-                            spaces, side, string_arena_get_string(sa_count),
-                            spaces, side, string_arena_get_string(sa_displ));
-    jdf_generate_spec_set(sa, spaces, side, 0xf);
-    string_arena_free(sa_arena);
-    string_arena_free(sa_type);
-    string_arena_free(sa_count);
-    string_arena_free(sa_displ);
-}
-
 /* A control carries nothing: no arena, no datatype, a count of 0 */
 static void
 jdf_generate_control_spec(string_arena_t *sa, const char *spaces, const char *side)
@@ -5281,6 +5236,87 @@ jdf_generate_shape_call(string_arena_t *sa, const char *spaces, const jdf_dep_t 
                             (NULL != info->dep_ctx) ? info->dep_ctx : "&parsec_dep_context_none");
 }
 
+/* The sides of the spec that a site of the generated code uses */
+#define JDF_SHAPE_TASK_SIDE  0x1
+#define JDF_SHAPE_DATA_SIDE  0x2
+
+/* The shape of a dependency may receive the data with AUTO (PARSEC_ARENA_AUTO): in a
+ * buffer sized after the incoming payload, handed to the task as received. That is only valid on
+ * the data side of an input dependency from another task, on a READ flow: there is no incoming
+ * payload anywhere else, and a task that writes the buffer could need more than it holds. The
+ * shape is C code that can reach AUTO in many ways (a function, a macro, the fields of the
+ * spec by hand), so the compiler cannot tell: the sites where AUTO is not valid check what the
+ * shape did, and name the dependency when it is AUTO.
+ * The sides are the ones the site uses, why says what is wrong with AUTO there. */
+static void
+jdf_generate_auto_check(string_arena_t *sa, const char *spaces, const jdf_dataflow_t *flow,
+                        const jdf_dep_t *dl, unsigned sides, const char *why)
+{
+    const char *side_name[2] = { "task", "data" };
+    string_arena_t *cond = string_arena_new(128);
+
+    if( 0 == sides ) {
+        string_arena_free(cond);
+        return;
+    }
+    for(int side = 0; side < 2; side++) {
+        if( !(sides & (1U << side)) ) continue;
+        string_arena_add_string(cond, "%s((" JDF_DEP_SPEC ".%s.set & PARSEC_DEP_TYPE_ARENA) && (PARSEC_ARENA_AUTO == " JDF_DEP_SPEC ".%s.arena))",
+                                (0 == strlen(string_arena_get_string(cond))) ? "" : " || ",
+                                side_name[side], side_name[side]);
+    }
+    string_arena_add_string(sa, "%sif( PARSEC_UNLIKELY(%s) ) {\n"
+                                "%s  parsec_fatal(\"%s, line %d: the shape of dependency %d of flow %s of task class %s receives"
+                                " the data with AUTO (PARSEC_ARENA_AUTO), which is %s\");\n"
+                                "%s}\n",
+                            spaces, string_arena_get_string(cond),
+                            spaces, jdf_basename, dl->shape->jdf_c_code.lineno, dl->dep_index, flow->varname,
+                            dl->shape->jdf_c_code.function_context->fname, why,
+                            spaces);
+    string_arena_free(cond);
+}
+
+/* Is it an input from another task (not from a data collection, NEW or NULL)? Its receive
+ * knows the size of what comes in. */
+static int
+jdf_dep_is_task_input(const jdf_dep_t *dl)
+{
+    return (dl->dep_flags & JDF_DEP_FLOW_IN) &&
+           (NULL != dl->guard->calltrue->var) &&
+           ((NULL == dl->guard->callfalse) || (NULL != dl->guard->callfalse->var));
+}
+
+/* The receive of an input from another task, whose shape leaves out what the runtime knows
+ * from what comes in (parsec_dep_wire_receive): the arena of the taskpool, the datatype, the
+ * count. The name of the dependency is for the receive that cannot work out its count. */
+static void
+jdf_generate_wire_receive(string_arena_t *sa, const char *spaces, const jdf_dataflow_t *flow,
+                          const jdf_dep_t *dl)
+{
+    string_arena_add_string(sa, "%sparsec_dep_wire_receive(&data->wire, &" JDF_DEP_SPEC ".data, PARSEC_%s_DEFAULT_ADT,"
+                                " &__parsec_dep_ctx,\n"
+                                "%s                         \"%s, line %d: task class %s, flow %s, dependency %d\");\n",
+                            spaces, jdf_basename,
+                            spaces, jdf_basename, dl->shape->jdf_c_code.lineno,
+                            dl->shape->jdf_c_code.function_context->fname, flow->varname, dl->dep_index);
+}
+
+/* Why AUTO is not valid on the data side of the receive of an input dependency, NULL if it is */
+static const char *
+jdf_auto_receive_refusal(const jdf_dataflow_t *flow, const jdf_dep_t *dl)
+{
+    if( !(dl->dep_flags & JDF_DEP_FLOW_IN) ) {
+        return "only valid on an input dependency (the receiver sizes the reception)";
+    }
+    if( !jdf_dep_is_task_input(dl) ) {
+        return "only valid on a dependency from another task, not from a data collection, NEW or NULL";
+    }
+    if( flow->flow_flags & JDF_FLOW_TYPE_WRITE ) {
+        return "only valid on a READ flow: the received buffer holds the incoming data and no more";
+    }
+    return NULL;
+}
+
 /* A new data, whose arena, datatype and count are the ones the shape of the dependency
  * gives to the task. There is no copy yet: what it does not give is a datatype of none,
  * and a count of 1. */
@@ -5292,6 +5328,7 @@ jdf_generate_shape_new_copy(const char *spaces, const jdf_dataflow_t *flow,
 
     jdf_generate_spec_declare(sa, spaces);
     jdf_generate_shape_call(sa, spaces, dl, info);
+    jdf_generate_auto_check(sa, spaces, flow, dl, JDF_SHAPE_TASK_SIDE, "only valid on a dependency from another task, not from a data collection, NEW or NULL");
     coutput("%s{\n"
             "%s",
             spaces, string_arena_get_string(sa));
@@ -5388,6 +5425,8 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
         /* The shape sets what it wants of both sides: the layout in the data collection
          * is data, the one the task is handed task. What it leaves out is not reshaped. */
         jdf_generate_shape_call(sa_datatype, indent, dl, &info);
+        jdf_generate_auto_check(sa_datatype, indent, flow, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                "only valid on a dependency from another task, not from a data collection, NEW or NULL");
     } else if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst))
             &&(DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) )){
         /* Don't do reshape: nothing is set, the sides default to no datatype and no arena */
@@ -5438,7 +5477,7 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
                                          const jdf_function_entry_t* f, const jdf_dataflow_t *flow,
                                          const jdf_dep_t *dl, const char *spaces)
 {
-    (void)jdf; (void)f; (void)flow;
+    (void)jdf; (void)f;
     string_arena_t *sa, *sa2;
     expr_info_t info = EMPTY_EXPR_INFO;
     string_arena_t *sa_datatype;
@@ -5475,6 +5514,7 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
     jdf_generate_spec_declare(sa_datatype, indent);
     if( NULL != dl->shape ) {
         jdf_generate_shape_call(sa_datatype, indent, dl, &info);
+        jdf_generate_auto_check(sa_datatype, indent, flow, dl, JDF_SHAPE_TASK_SIDE, "only valid on the data side of the spec: the task side is what the task is handed, not what is received");
     } else {
         jdf_generate_type_spec(sa_datatype, indent, "task", dl->datatype_local, JDF_SPEC_ARENA_IF_DEFINED, &info);
     }
@@ -6067,6 +6107,8 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
         if( NULL != dl->shape ) {
             /* The shape describes the data the task writes (task) and the tile it is written to (data) */
             jdf_generate_shape_call(sa_spec, indent, dl, &info);
+            jdf_generate_auto_check(sa_spec, indent, flow, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                    "only valid on an input dependency (the receiver sizes the reception)");
         } else {
             assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype_remote)) );
 
@@ -6376,15 +6418,23 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                 string_arena_add_string(sa_datatype, "    {\n");
                 jdf_generate_spec_declare(sa_datatype, "      ");
                 if( NULL != dl->shape ) {
+                    const char *refusal = jdf_auto_receive_refusal(fl, dl);
                     jdf_generate_shape_call(sa_datatype, "      ", dl, &info);
-                } else if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                    jdf_generate_auto_spec(sa_datatype, "      ", "data", dl->datatype_remote, &info);
+                    if( NULL != refusal ) {
+                        jdf_generate_auto_check(sa_datatype, "      ", fl, dl, JDF_SHAPE_DATA_SIDE, refusal);
+                    }
                 } else {
                     jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
                                            JDF_SPEC_ARENA_ALWAYS | JDF_SPEC_OPAQUE_IF_UNDEFINED, &info);
                 }
-                jdf_generate_wire_apply(sa_datatype, "      ", "&data->wire",
-                                        "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+                if( (NULL != dl->shape) && jdf_dep_is_task_input(dl) ) {
+                    /* The receive of an input from another task: what the shape leaves out
+                     * is left to the runtime, which knows what comes in */
+                    jdf_generate_wire_receive(sa_datatype, "      ", fl, dl);
+                } else {
+                    jdf_generate_wire_apply(sa_datatype, "      ", "&data->wire",
+                                            "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+                }
                 string_arena_add_string(sa_datatype, "    }\n");
 
                 last_datatype_idx = dl->dep_datatype_index;
@@ -7826,8 +7876,13 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
                 jdf_generate_control_spec(sa_datatype, "      ", "task");
             } else if( NULL != dl->shape ) {
-                /* The shape describes both sides: the local type and what is sent. */
+                /* The shape describes both sides: the local type and what is sent. The
+                 * predecessors of an input only look for the ranks, nothing there is received. */
                 jdf_generate_shape_call(sa_datatype, "      ", dl, &info);
+                if( flow_type & JDF_DEP_FLOW_OUT ) {
+                    jdf_generate_auto_check(sa_datatype, "      ", fl, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                            "only valid on an input dependency (the receiver sizes the reception)");
+                }
             } else {
                 /* Always select the arena from the dependency. There's no relation
                  * between datatype and arena, therefore, there's no possible way to select
@@ -7850,16 +7905,13 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                 jdf_generate_control_spec(sa_datatype, "      ", "data");
             } else if( NULL != dl->shape ) {
                 /* Done above */
-            } else if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                /* Only on input dependencies, i.e. when iterating over the predecessors */
-                jdf_generate_auto_spec(sa_datatype, "      ", "data", dl->datatype_remote, &info);
             } else {
                 /* The datatype is the one of [type_remote], or the one of the data copy when
                  * it is undefined (none if there is no copy: this is the case of
                  * iterate_successors -> get_datatype to recv the data; we are running over
                  * "fake predecessor task" and the goal is to check the successor datatype).
                  * Sent as the copy's own datatype, with the default count, a copy received
-                 * with [type = AUTO] holds several elements of it. An explicit count is
+                 * with AUTO holds several elements of it. An explicit count is
                  * sent as written. */
                 assert( dl->datatype_remote.count != NULL );
                 jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
@@ -7869,7 +7921,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             jdf_generate_spec_apply(sa_datatype, "      ", "&data.local",
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL",
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
-            if( (JDF_FLOW_TYPE_CTL & fl->flow_flags) || ((NULL == dl->shape) && jdf_datatype_is_auto(dl->datatype_remote)) ) {
+            if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
                 jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
                                         "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
             } else {

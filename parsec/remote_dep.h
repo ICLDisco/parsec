@@ -253,14 +253,20 @@ extern parsec_execution_stream_t parsec_comm_es;
 PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout);
 
 /**
- * [type = AUTO]: the datatype and the count a dependency receives, from the
- * size of the incoming data in its context. The data is received as elements
- * of layout when it is a whole number of them (measured as the sender packs
- * them), as bytes otherwise; a size of 0 (no data, or no context) gives no
- * datatype and a count of 0, a control.
+ * The count of elements of datatype that the incoming data of a dependency holds, from its size in
+ * the context of the dependency, measured as the sender packs them. A receive that does not say
+ * how many it expects gets this count (parsec_dep_wire_receive). The size must be a whole number
+ * of elements of the datatype, and not 0: otherwise the receive aborts, with what that names the
+ * dependency.
  */
-PARSEC_DECLSPEC parsec_datatype_t parsec_dep_auto_datatype(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
-PARSEC_DECLSPEC uint64_t          parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
+/**
+ * A receive with AUTO at a negative displacement would put the data before the buffer it is
+ * received in: abort, with what that names the dependency.
+ */
+PARSEC_DECLSPEC void parsec_dep_refuse_auto_displ(const char *what, int64_t displ);
+
+PARSEC_DECLSPEC uint64_t parsec_dep_receive_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t datatype,
+                                                  const char *what);
 
 /**
  * What a dependency says about the memory of one side of the data, and which
@@ -332,27 +338,25 @@ static inline void parsec_dep_type_set_adt(parsec_dep_type_spec_t *side, const s
 }
 
 /**
- * Receive the incoming data, whatever its size: from the size of the data in
- * the context of the dependency (parsec_dep_auto_datatype and
- * parsec_dep_auto_count), as elements of layout when it is a whole number of
- * them, as bytes otherwise, into a buffer that holds exactly that
- * (PARSEC_ARENA_AUTO). The four fields of the side are set.
- */
-PARSEC_DECLSPEC void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, const parsec_dep_context_t *dep_ctx,
-                              parsec_datatype_t layout);
-
-/**
  * What a field the dependency did not set becomes.
  *  - NONE: no datatype, a count of 1, no displacement. A side that is not
  *    reshaped.
  *  - COPY: the datatype of the data copy (none without a copy), a count of 1.
- *  - COPY_ALL: as COPY, but a count that was not set either is the number of
- *    elements the copy holds, so that a copy received with [type = AUTO] is
- *    sent whole: such a copy holds its data as span / extent elements of its
- *    datatype, so that data forwarded from a READ flow arrives whole. Any other
- *    copy gets a count of 1. It only applies when the datatype comes from the
- *    copy: a count next to a datatype of its own is taken as it is, and an
- *    explicit count, 1 included, is sent as written.
+ *  - COPY_ALL: as COPY, but a dependency that sets neither the count nor the
+ *    displacement forwards what the copy holds, so that a copy received with
+ *    AUTO is sent whole: such a copy holds its data as (span - displacement it
+ *    was received at) / extent elements of its datatype, starting at that
+ *    displacement. Any other copy gets a count of 1 and a displacement of 0.
+ *    It only applies when the datatype comes from the copy: a count next to a
+ *    datatype of its own is taken as it is.
+ *
+ * The count and the displacement are not defaulted independently. A dependency
+ * that sets a count, 1 included, describes the layout it sends: that count is
+ * sent as written, from the displacement it sets or, if it sets none, from 0,
+ * the start of the copy. The displacement a copy was received at is private
+ * to the receive (the task may have written around the data, and the sender of
+ * the forward does not see it in the dependency): a forward that wants to start
+ * anywhere else than at the start of the copy has to say so with a displacement.
  */
 typedef enum {
     PARSEC_DEP_DEFAULT_NONE,
@@ -380,6 +384,7 @@ static inline void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, 
                                             parsec_datatype_t *datatype, uint64_t *count, int64_t *displ)
 {
     int datatype_from_copy = 0;
+    int64_t received_displ = 0;
 
     if( spec->set & PARSEC_DEP_TYPE_DATATYPE ) {
         *datatype = spec->datatype;
@@ -400,14 +405,23 @@ static inline void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, 
              * there, and the host copy that came from the AUTO arena may be gone, or
              * rebuilt from another arena, by the time a GPU task forwards the data. */
             ptrdiff_t lb = 0, extent = 0;
+            /* span covers the displacement the data was received at, followed by the data:
+             * what arrived is the rest. */
+            const size_t arrived = (copy->original->span > copy->original->auto_displ) ?
+                                   (copy->original->span - copy->original->auto_displ) : 0;
             if( (PARSEC_SUCCESS == parsec_type_extent(copy->dtt, &lb, &extent)) && (extent > 0) &&
-                (copy->original->span > (size_t)extent) ) {
-                *count = copy->original->span / (size_t)extent;
+                (arrived > (size_t)extent) ) {
+                *count = arrived / (size_t)extent;
             }
+            /* ...and, the count being derived from what arrived, it is sent from where it
+             * arrived, unless the dependency sets a displacement. This is not extended to
+             * a dependency that sets a count: that one has described its layout, and a
+             * displacement it does not set is 0. */
+            received_displ = (int64_t)copy->original->auto_displ;
         }
     }
 
-    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : 0;
+    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : received_displ;
 }
 
 /**
@@ -440,6 +454,9 @@ static inline void parsec_dep_type_apply(parsec_dep_type_description_t *descript
  * Store what a dependency says of the data on the wire: the layout and the
  * arena it declares, completed with the default for what it did not set, from
  * the copy. What is forwarded starts as the layout.
+ *
+ * The receive of an input from another task (parsec_dep_wire_receive) has its own
+ * defaults, from the data that comes in.
  */
 static inline void parsec_dep_wire_apply(parsec_dep_wire_description_t *wire,
                                          const parsec_dep_type_spec_t *spec, parsec_dep_default_t policy,
@@ -453,6 +470,56 @@ static inline void parsec_dep_wire_apply(parsec_dep_wire_description_t *wire,
     wire->arena = (spec->set & PARSEC_DEP_TYPE_ARENA) ? spec->arena : NULL;
     parsec_dep_type_complete(spec, policy, copy,
                              &wire->layout.datatype, &wire->layout.count, &wire->layout.displ);
+    wire->forward = wire->layout;
+}
+
+/**
+ * Store what an input dependency from another task receives. What the shape did not set is
+ * left to the runtime, which knows what comes in (dep_ctx):
+ *  - the arena is the DEFAULT arena of the taskpool (default_adt). It is PARSEC_ARENA_AUTO only
+ *    when the shape says so: the buffer then holds what arrives and no more;
+ *  - the datatype is the one of default_adt (the bytes, as int8, in an AUTO arena: no datatype
+ *    when nothing arrives);
+ *  - the count is the number of elements of that datatype that arrive (parsec_dep_receive_count),
+ *    1 when the sender did not say what arrives, 0 (a control) in an AUTO arena when nothing arrives;
+ *  - the displacement is 0.
+ * what names the dependency, for the receive that cannot work out its count.
+ */
+static inline void parsec_dep_wire_receive(parsec_dep_wire_description_t *wire,
+                                           const parsec_dep_type_spec_t *spec,
+                                           const struct parsec_arena_datatype_s *default_adt,
+                                           const parsec_dep_context_t *dep_ctx, const char *what)
+    __parsec_attribute_always_inline__;
+
+static inline void parsec_dep_wire_receive(parsec_dep_wire_description_t *wire,
+                                           const parsec_dep_type_spec_t *spec,
+                                           const struct parsec_arena_datatype_s *default_adt,
+                                           const parsec_dep_context_t *dep_ctx, const char *what)
+{
+    const int is_auto = (spec->set & PARSEC_DEP_TYPE_ARENA) && (PARSEC_ARENA_AUTO == spec->arena);
+
+    wire->arena = (spec->set & PARSEC_DEP_TYPE_ARENA) ? spec->arena : default_adt->arena;
+
+    if( spec->set & PARSEC_DEP_TYPE_DATATYPE ) {
+        wire->layout.datatype = spec->datatype;
+    } else if( is_auto ) {
+        wire->layout.datatype = (0 == dep_ctx->incoming_bytes) ? PARSEC_DATATYPE_NULL : parsec_datatype_int8_t;
+    } else {
+        wire->layout.datatype = default_adt->opaque_dtt;
+    }
+
+    if( spec->set & PARSEC_DEP_TYPE_COUNT ) {
+        wire->layout.count = spec->count;
+    } else if( 0 == dep_ctx->incoming_bytes ) {
+        wire->layout.count = is_auto ? 0 : 1;
+    } else {
+        wire->layout.count = parsec_dep_receive_count(dep_ctx, wire->layout.datatype, what);
+    }
+
+    wire->layout.displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : 0;
+    if( PARSEC_UNLIKELY(is_auto && (wire->layout.displ < 0)) ) {
+        parsec_dep_refuse_auto_displ(what, wire->layout.displ);
+    }
     wire->forward = wire->layout;
 }
 extern int parsec_param_comm_thread_multiple;
