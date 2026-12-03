@@ -319,6 +319,8 @@ typedef struct jdf_datatransfer_type {
     struct jdf_expr              *count;   /**< number of elements of layout type to transfer */
     struct jdf_expr              *displ;   /**< displacement in number of bytes from the pointer associated with
                                             *< the dependency */
+    int                           has_count; /**< count was written; otherwise it is the default constant 1 */
+    int                           has_displ; /**< displ was written; otherwise it is the default constant 0 */
 } jdf_datatransfer_type_t;
 
 struct jdf_dep {

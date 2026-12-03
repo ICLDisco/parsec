@@ -80,7 +80,7 @@ BEGIN_C_DECLS
  */
 int parsec_type_size(parsec_datatype_t type,
                      int *size);
-int parsec_type_extent(parsec_datatype_t type, ptrdiff_t *lb, ptrdiff_t *extent);
+PARSEC_DECLSPEC int parsec_type_extent(parsec_datatype_t type, ptrdiff_t *lb, ptrdiff_t *extent);
 /**
  * Bounds of the bytes one element of a datatype actually touches, which a
  * resized type can put outside [lb, lb + extent): count elements starting at

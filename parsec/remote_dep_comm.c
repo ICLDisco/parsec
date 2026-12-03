@@ -693,12 +693,12 @@ static int remote_dep_inline_reshape(parsec_execution_stream_t *es,
         return PARSEC_ERR_NOT_FOUND;
     }
     if( source != src ) {
-        parsec_dep_description_retarget(&described, src, source);
+        parsec_dep_description_retarget(&described.from, src, source);
     }
 
     rc = parsec_ce.reshape(&parsec_ce, es,
-                           dst, described.dst_displ, described.dst_datatype, described.dst_count,
-                           source, described.src_displ, described.src_datatype, described.src_count);
+                           dst, described.to.displ, described.to.datatype, described.to.count,
+                           source, described.from.displ, described.from.datatype, described.from.count);
 
     parsec_device_data_copy_unpin_reader(source);
     if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
@@ -722,9 +722,9 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 
     PARSEC_DEBUG_VERBOSE(20, parsec_comm_output_stream,
                          "create MEMCPY request from %p to %p count %d",
-                         PARSEC_DATA_COPY_GET_PTR(src) + data->local.src_displ,
-                         PARSEC_DATA_COPY_GET_PTR(dst) + data->local.dst_displ,
-                         data->local.src_count);
+                         PARSEC_DATA_COPY_GET_PTR(src) + data->local.from.displ,
+                         PARSEC_DATA_COPY_GET_PTR(dst) + data->local.to.displ,
+                         data->local.from.count);
     dep_cmd_item_t* item = (dep_cmd_item_t*)calloc(1, sizeof(dep_cmd_item_t));
     PARSEC_OBJ_CONSTRUCT(item, parsec_list_item_t);
     item->action = DEP_MEMCPY;
@@ -741,16 +741,16 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 }
 
 /**
- * Number of arena elements needed to receive (dst_count, dst_datatype) at
- * dst_displ.
+ * Number of arena elements needed to receive (layout.count, layout.datatype) at
+ * layout.displ.
  *
  * A typed receive counts arena elements, and takes more when the receive
- * placed at dst_displ ends past them (measured with the true extent, so a
+ * placed at layout.displ ends past them (measured with the true extent, so a
  * resized type is covered). A byte-stream receive does not: the
  * mixed-datatype fallback in remote_dep_comm_retrieve_datatype() receives
- * dst_count bytes of PARSEC_DATATYPE_PACKED, and the eager path in
+ * layout.count bytes of PARSEC_DATATYPE_PACKED, and the eager path in
  * remote_dep_comm_recv_activate() unpacks a payload that is not a whole
- * number of receive elements as int8. Allocating dst_count arena elements for
+ * number of receive elements as int8. Allocating layout.count arena elements for
  * those would cost elem_size times the payload (gigabytes for a short
  * payload into a tile), so convert the byte count into arena elements.
  *
@@ -762,79 +762,80 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
  * with a non-zero count can only come from the packed fallback.
  */
 static inline uint64_t
-remote_dep_arena_count(const parsec_dep_type_description_t* data)
+remote_dep_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t* layout)
 {
     uint64_t bytes, displ;
 
-    assert(NULL != data->arena);
-    if( (0 == data->arena->elem_size) || (0 == data->dst_count) ) {
-        return data->dst_count;
+    assert(NULL != arena);
+    if( (0 == arena->elem_size) || (0 == layout->count) ) {
+        return layout->count;
     }
-    displ = (uint64_t)((data->dst_displ > 0) ? data->dst_displ : 0);
-    if( (PARSEC_DATATYPE_PACKED != data->dst_datatype) &&
-        (parsec_datatype_int8_t != data->dst_datatype) &&
-        (parsec_datatype_uint8_t != data->dst_datatype) ) {
+    displ = (uint64_t)((layout->displ > 0) ? layout->displ : 0);
+    if( (PARSEC_DATATYPE_PACKED != layout->datatype) &&
+        (parsec_datatype_int8_t != layout->datatype) &&
+        (parsec_datatype_uint8_t != layout->datatype) ) {
         /* A typed receive: the arena elements that hold what the datatype
          * spans (its extent, then its true extent), not its count. */
-        return parsec_dep_type_arena_count(data);
+        return parsec_dep_type_arena_count(arena, layout);
     }
-    bytes = data->dst_count + displ;
-    return (bytes + data->arena->elem_size - 1) / data->arena->elem_size;
+    bytes = layout->count + displ;
+    return (bytes + arena->elem_size - 1) / arena->elem_size;
 }
 
 /**
  * Allocate the buffer a remote dependency is received into.
  *
- * @param[in] data the declared receive. It sizes the buffer: local
+ * @param[in] arena the arena the buffer is allocated from.
+ * @param[in] layout the declared receive. It sizes the buffer: local
  *            successors read the copy as this type, and the packed fallback
  *            is unpacked from it at its full packed size, however little the
  *            sender put on the wire.
- * @param[in] wire the receive actually unpacked into the buffer when it
- *            differs from data (the eager path takes a short or odd-sized
+ * @param[in] received the receive actually unpacked into the buffer when it
+ *            differs from layout (the eager path takes a short or odd-sized
  *            payload as fewer elements, or as bytes), or NULL. The buffer
  *            holds it too, and the copy takes its datatype.
  * @param[in] preferred_device where to allocate, if possible.
  * @param[out] pinned 1 if the copy holds a reader the caller must hand back
  */
 static inline parsec_data_copy_t*
-remote_dep_copy_allocate(parsec_dep_type_description_t* data,
-                         const parsec_dep_type_description_t* wire,
+remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t* layout,
+                         const parsec_dep_layout_t* received,
                          int preferred_device, int *pinned)
 {
     parsec_data_copy_t* dc;
-    parsec_datatype_t dtt = data->dst_datatype;
-    uint64_t arena_count, wire_count;
+    parsec_datatype_t dtt = layout->datatype;
+    uint64_t arena_count, received_count;
     *pinned = 0;
-    if( NULL == data->arena ) {
-        assert(0 == data->dst_count);
+    if( NULL == arena ) {
+        assert(0 == layout->count);
         return NULL;
     }
-    arena_count = remote_dep_arena_count(data);
-    if( NULL != wire ) {
-        wire_count = remote_dep_arena_count(wire);
-        if( wire_count > arena_count ) arena_count = wire_count;
-        dtt = wire->dst_datatype;
+    arena_count = remote_dep_arena_count(arena, layout);
+    if( NULL != received ) {
+        received_count = remote_dep_arena_count(arena, received);
+        if( received_count > arena_count ) arena_count = received_count;
+        dtt = received->datatype;
     }
     /* Go and allocate on the preferred device. If that fails, fall back and allocate a
      * copy on the main memory (device 0), and parsec will transfer the data as needed
      * for all tasks executing on acclerators.
      */
-    dc = parsec_arena_get_new_copy(data->arena, arena_count, preferred_device, dtt);
+    dc = parsec_arena_get_new_copy(arena, arena_count, preferred_device, dtt);
     if( NULL == dc ) {
         return NULL;
     }
-    if( PARSEC_DATATYPE_PACKED == data->dst_datatype ) {
+    if( PARSEC_DATATYPE_PACKED == layout->datatype ) {
         /* Packed bytes are not elements of the arena they are stored in: the
          * data is the bytes, which is how the unpack tells the successors the
          * size of what they receive (parsec_set_up_reshape_promise). */
-        dc->original->span = data->dst_count;
-    } else if( PARSEC_ARENA_AUTO == data->arena ) {
+        dc->original->span = layout->count;
+    } else if( PARSEC_ARENA_AUTO == arena ) {
         /* [type = AUTO]: the arena counts in grains, the data spans what it
          * receives (count elements of their extent) */
         ptrdiff_t lb = 0, extent = 0;
-        if( (PARSEC_SUCCESS == parsec_type_extent(data->dst_datatype, &lb, &extent)) && (extent > 0) ) {
-            dc->original->span = data->dst_count * (size_t)extent;
-            dc->original->auto_sized = 1;  /* sizes a forward of it: parsec_dep_copy_count */
+        if( (PARSEC_SUCCESS == parsec_type_extent(layout->datatype, &lb, &extent)) && (extent > 0) ) {
+            dc->original->span = layout->count * (size_t)extent;
+            dc->original->auto_sized = 1;  /* sizes a forward of it: parsec_dep_type_complete */
         }
     }
     /* The network writes straight into this buffer, so it is being read from
@@ -851,7 +852,7 @@ remote_dep_copy_allocate(parsec_dep_type_description_t* data,
                              preferred_device, dc->device_index);
     }
     PARSEC_DEBUG_VERBOSE(5, parsec_comm_output_stream, "RDEP:\tMalloc new temporary tile [dev %d] copy %p size %" PRIu64 " arena count = %" PRIu64 " receive count = %" PRIu64 " span %zu displ = %" PRIi64 " %p",
-                         dc->device_index, dc, data->arena->elem_size, arena_count, data->dst_count, dc->original->span, data->dst_displ, data->arena);
+                         dc->device_index, dc, arena->elem_size, arena_count, layout->count, dc->original->span, layout->displ, arena);
     return dc;
 }
 
@@ -868,7 +869,7 @@ reshape_copy_allocate(parsec_dep_type_description_t* data)
     parsec_data_copy_t* dc;
     int pinned;
 
-    dc = remote_dep_copy_allocate(data, NULL, 0  /* default device */, &pinned);
+    dc = remote_dep_copy_allocate(data->arena, &data->to, NULL, 0  /* default device */, &pinned);
     /* No message reads this one: it is filled and only then published to the
      * future, so nothing can observe it mid-fill. Whoever takes it over pins it
      * again, and a pin nobody hands back would keep the copy from ever being
@@ -921,22 +922,22 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     uintptr_t type_id_src = 0;
     uintptr_t type_id_dst = 0;
     int src_pack_size=0, dst_pack_size=0;
-    if(dt->local->src_datatype != PARSEC_DATATYPE_NULL) {
-        type_id_src = (uintptr_t)dt->local->src_datatype;
+    if(dt->local->from.datatype != PARSEC_DATATYPE_NULL) {
+        type_id_src = (uintptr_t)dt->local->from.datatype;
         if( NULL != parsec_ce.pack_size ) {
-            parsec_ce.pack_size(&parsec_ce, dt->local->src_count, dt->local->src_datatype, &src_pack_size);
+            parsec_ce.pack_size(&parsec_ce, dt->local->from.count, dt->local->from.datatype, &src_pack_size);
         }
     }
-    if(dt->local->dst_datatype != PARSEC_DATATYPE_NULL) {
-        type_id_dst = (uintptr_t)dt->local->dst_datatype;
+    if(dt->local->to.datatype != PARSEC_DATATYPE_NULL) {
+        type_id_dst = (uintptr_t)dt->local->to.datatype;
         if( NULL != parsec_ce.pack_size ) {
-            parsec_ce.pack_size(&parsec_ce, dt->local->dst_count, dt->local->dst_datatype, &dst_pack_size);
+            parsec_ce.pack_size(&parsec_ce, dt->local->to.count, dt->local->to.datatype, &dst_pack_size);
         }
     }
     /* Unpacking fewer bytes than the receiver declares is a padded receive
      * (see parsec_set_up_reshape_promise), not a mismatch */
     if( (src_pack_size != dst_pack_size) &&
-        !((PARSEC_DATATYPE_PACKED == dt->local->src_datatype) && (src_pack_size < dst_pack_size)) ) {
+        !((PARSEC_DATATYPE_PACKED == dt->local->from.datatype) && (src_pack_size < dst_pack_size)) ) {
         parsec_warning("parsec_local_reshape: reshape requested between dtt with different packed size fut %p dtt [0x%" PRIxPTR " = sz(%d) -> 0x%" PRIxPTR " = sz(%d)]",
                          future,
                          type_id_src, src_pack_size,
@@ -1019,8 +1020,8 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
     uint32_t flow_mask                       = (1U << dep->flow->flow_index) | 0x80000000;  /* in flow */
 
     /* what the successors seen so far receive */
-    parsec_dep_type_description_t old_remote = output->data.remote;
-    parsec_datatype_t old_dtt = old_remote.dst_datatype;
+    parsec_dep_wire_description_t old_wire = output->data.wire;
+    parsec_datatype_t old_dtt = old_wire.layout.datatype;
 
     /* A successor with no accelerator incarnation reads this data in main
      * memory whatever its affinity says, and once one of them has asked for it
@@ -1040,7 +1041,7 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
      * output->data.incoming_bytes, set by remote_dep_get_datatypes(). */
     fct->get_datatype(eu, newcontext, oldcontext, &flow_mask, &output->data);
 #if defined(PARSEC_DEBUG_NOISIER)
-    if( (0 != output->data.incoming_bytes) && (0 != output->data.remote.dst_count) ) {
+    if( (0 != output->data.incoming_bytes) && (0 != output->data.wire.layout.count) ) {
         /* A successor may read only the head of the payload, whatever datatype
          * it reads it with (a multi-size broadcast sends every receiver the
          * longest version). A receiver that declares more than the sender
@@ -1050,15 +1051,15 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
          * can also be a mistake in the dependency. Report it at debug level only: a warning per receive
          * is costly and noisy for the intended use. */
         int dsize = 0;
-        if( (PARSEC_SUCCESS == parsec_ce.pack_size(&parsec_ce, output->data.remote.dst_count,
-                                                   output->data.remote.dst_datatype, &dsize)) &&
+        if( (PARSEC_SUCCESS == parsec_ce.pack_size(&parsec_ce, output->data.wire.layout.count,
+                                                   output->data.wire.layout.datatype, &dsize)) &&
             (dsize > 0) && ((size_t)dsize > output->data.incoming_bytes) ) {
             char tmp[MAX_TASK_STRLEN];
             PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream,
                                  "RDEP: %s declares %d bytes (%" PRIu64 " elements) on flow %s, but the sender packed only %zu bytes:"
                                  " the receive buffer is larger than the data",
                                  parsec_task_snprintf(tmp, MAX_TASK_STRLEN, newcontext), dsize,
-                                 output->data.remote.dst_count, dep->flow->name, output->data.incoming_bytes);
+                                 output->data.wire.layout.count, dep->flow->name, output->data.incoming_bytes);
         }
     }
 #endif  /* defined(PARSEC_DEBUG_NOISIER) */
@@ -1093,17 +1094,17 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
     deps->incoming_mask |= (1U << dep->dep_datatype_index);
     deps->root           = src_rank;
 
-    if(output->data.remote.dst_count == 0) {
+    if(output->data.wire.layout.count == 0) {
         /* control dep */
         return PARSEC_ITERATE_STOP;
     }
-    if(PARSEC_DATATYPE_NULL == output->data.remote.dst_datatype) {
+    if(PARSEC_DATATYPE_NULL == output->data.wire.layout.datatype) {
         parsec_fatal("Retrieving the datatype for flow %s of task class %s [dep_datatype_index %x] "
                      "found count=%d, but the datatype is NULL. Forgetting to set the "
                      "arena_datatypes in a PTG taskpool is usually the root cause.",
                      (NULL != dep->flow->name) ? dep->flow->name : "<unnamed>",
                      newcontext->task_class->name, dep->dep_datatype_index,
-                     output->data.remote.dst_count);
+                     output->data.wire.layout.count);
     }
     if(old_dtt != PARSEC_DATATYPE_NULL) {
         /* multiple input deps from the same predecessor exists. Be careful on what format
@@ -1116,27 +1117,27 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
          * span what their arena gives: successors that differ there cannot
          * share one copy either, whatever their datatypes. Nor can successors
          * that want the data at different places in their buffer. */
-        if( (old_dtt != output->data.remote.dst_datatype) ||
-            ((PARSEC_ARENA_AUTO == old_remote.arena) != (PARSEC_ARENA_AUTO == output->data.remote.arena)) ||
-            (old_remote.dst_displ != output->data.remote.dst_displ) ) {
+        if( (old_dtt != output->data.wire.layout.datatype) ||
+            ((PARSEC_ARENA_AUTO == old_wire.arena) != (PARSEC_ARENA_AUTO == output->data.wire.arena)) ||
+            (old_wire.layout.displ != output->data.wire.layout.displ) ) {
 #if defined(PARSEC_DEBUG_NOISIER)
             PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream,
                 "RDEP: retrieve dtt for %s [dep_datatype_index %x] DTT: old 0x%" PRIxPTR " new 0x%" PRIxPTR " --> PACKED",
                 newcontext->task_class->name, dep->dep_datatype_index,
-                (uintptr_t)old_dtt, (uintptr_t)output->data.remote.dst_datatype);
+                (uintptr_t)old_dtt, (uintptr_t)output->data.wire.layout.datatype);
 #endif
             int dsize;
             if( 0 != output->data.incoming_bytes ) {
                 /* the sender told us how many bytes it packed */
                 dsize = (int)output->data.incoming_bytes;
             } else {
-                parsec_ce.pack_size(&parsec_ce, output->data.remote.dst_count, output->data.remote.dst_datatype, &dsize);
+                parsec_ce.pack_size(&parsec_ce, output->data.wire.layout.count, output->data.wire.layout.datatype, &dsize);
             }
-            output->data.remote.src_count = output->data.remote.dst_count = dsize;
-            output->data.remote.src_datatype = output->data.remote.dst_datatype = PARSEC_DATATYPE_PACKED;
+            output->data.wire.forward.count = output->data.wire.layout.count = dsize;
+            output->data.wire.forward.datatype = output->data.wire.layout.datatype = PARSEC_DATATYPE_PACKED;
             /* The packed bytes start the buffer: each successor's displacement
              * is where its unpack puts them (parsec_set_up_reshape_promise). */
-            output->data.remote.src_displ = output->data.remote.dst_displ = 0;
+            output->data.wire.forward.displ = output->data.wire.layout.displ = 0;
             /* Packed bytes are unpacked into a copy in main memory whoever
              * reads them (see reshape_copy_allocate), so that is where they
              * have to land. Settling it for the whole dependency here also
@@ -1145,11 +1146,11 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
             output->data.preferred_device = -1;
             return PARSEC_ITERATE_STOP;
         }
-        if( old_remote.dst_count > output->data.remote.dst_count ) {
+        if( old_wire.layout.count > output->data.wire.layout.count ) {
             /* Same datatype, fewer elements: this successor reads the head of
              * what the previous ones receive. Keep receiving all of it, as it
              * was going to be, whatever the order the successors come in. */
-            output->data.remote = old_remote;
+            output->data.wire = old_wire;
         }
     }
 #if defined(PARSEC_DEBUG_NOISIER)
@@ -1157,7 +1158,7 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
         PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream,
                 "RDEP: retrieve dtt for %s [dep_datatype_index %x] DTT: old 0x%" PRIxPTR " new 0x%" PRIxPTR " --> CONTINUE",
                 newcontext->task_class->name, dep->dep_datatype_index,
-                (uintptr_t)old_dtt, (uintptr_t)output->data.remote.dst_datatype);
+                (uintptr_t)old_dtt, (uintptr_t)output->data.wire.layout.datatype);
     }
 #endif
     /* Predict where the incoming temporary should be located, by using the data_affinity.
@@ -1203,9 +1204,9 @@ remote_dep_type_contiguous_in_order(parsec_datatype_t dtt, uint64_t count)
  * Describe the message that actually arrived, so a broadcast hop can forward
  * that and nothing else.
  *
- * dst_datatype and dst_count stay the declared receive: the buffer is sized
- * from them and local successors read the copy as that type. src_datatype and
- * src_count become the message to forward. A payload as long as the declared
+ * layout stays the declared receive: the buffer is sized from it and local
+ * successors read the copy as that type. forward becomes the message to
+ * forward (it is layout until this adapts it). A payload as long as the declared
  * receive, or longer, is not adapted: by rendezvous a longer one is illegal
  * MPI, and the eager path (remote_dep_comm_recv_activate()) truncates it to
  * the declared receive.
@@ -1227,38 +1228,38 @@ remote_dep_type_contiguous_in_order(parsec_datatype_t dtt, uint64_t count)
  *   the receive filled exactly its first elements, and a child that declared
  *   the same type receives them as a prefix of its own receive.
  * - Otherwise the typemap scattered the payload over the buffer, no
- *   (datatype, count) pair describes just those bytes, and src is left as
+ *   (datatype, count) pair describes just those bytes, and forward is left as
  *   the full declared receive.
  *
  * Left as it was: a payload that ends inside an element of a type that is not
  * contiguous in order is laid out differently by eager and by rendezvous, and
  * ranks that declared different types can still pair int8 with a typed receive.
- * Forwards read the buffer at dst_displ, where the payload landed.
+ * Forwards read the buffer at forward.displ, where the payload landed.
  */
 static inline void
-remote_dep_adapt_to_received(parsec_dep_type_description_t* data, uint64_t received_bytes)
+remote_dep_adapt_to_received(parsec_dep_wire_description_t* wire, uint64_t received_bytes)
 {
     int elem_pack = 0;
     uint64_t declared_bytes;
 
-    if( 0 == received_bytes || 0 == data->dst_count ) return;  /* control flow */
+    if( 0 == received_bytes || 0 == wire->layout.count ) return;  /* control flow */
     /* Without MPI this is also PACKED, which no size query knows: keep the
      * full forward. */
-    if( PARSEC_DATATYPE_NULL == data->dst_datatype ) return;
-    if( (PARSEC_SUCCESS != parsec_ce.pack_size(&parsec_ce, 1, data->dst_datatype, &elem_pack))
+    if( PARSEC_DATATYPE_NULL == wire->layout.datatype ) return;
+    if( (PARSEC_SUCCESS != parsec_ce.pack_size(&parsec_ce, 1, wire->layout.datatype, &elem_pack))
         || (elem_pack <= 0) ) return;
 
-    declared_bytes = (uint64_t)elem_pack * data->dst_count;
+    declared_bytes = (uint64_t)elem_pack * wire->layout.count;
     if( received_bytes >= declared_bytes ) return;
 
-    if( remote_dep_type_contiguous_in_order(data->dst_datatype, data->dst_count) ) {
-        data->src_datatype = parsec_datatype_int8_t;
-        data->src_count    = received_bytes;
+    if( remote_dep_type_contiguous_in_order(wire->layout.datatype, wire->layout.count) ) {
+        wire->forward.datatype = parsec_datatype_int8_t;
+        wire->forward.count    = received_bytes;
         return;
     }
     if( 0 == (received_bytes % (uint64_t)elem_pack) ) {
-        data->src_datatype = data->dst_datatype;
-        data->src_count    = received_bytes / (uint64_t)elem_pack;
+        wire->forward.datatype = wire->layout.datatype;
+        wire->forward.count    = received_bytes / (uint64_t)elem_pack;
     }
 }
 
@@ -1336,7 +1337,7 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
             }
             PARSEC_DEBUG_VERBOSE(20, parsec_comm_output_stream, "RDEP:\tRetrieve datatype with mask 0x%x (remote_dep_get_datatypes)", (1U<<k));
             origin->msg.task_class_id = dtd_task->super.task_class->task_class_id;
-            origin->output[k].data.remote.src_datatype = origin->output[k].data.remote.dst_datatype = PARSEC_DATATYPE_NULL;
+            origin->output[k].data.wire.forward.datatype = origin->output[k].data.wire.layout.datatype = PARSEC_DATATYPE_NULL;
             origin->output[k].data.incoming_bytes = 0;
             /* Default incoming temporaries to main memory. Some paths in the
              * iterator below return early, notably the packed fallback for
@@ -1385,7 +1386,7 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
          * the iterator finds a local non-control dependency.
          * remote_dep_comm_retrieve_datatype() records that by adding the dependency
          * bit to incoming_mask, while a control dependency is identified by a zero
-         * dst_count. Only then can idx advance to the next payload size.
+         * layout.count. Only then can idx advance to the next payload size.
          */
         for(k = idx = 0; origin->msg.output_mask>>k; k++) {
             remote_dep_datakey_t incoming_mask;
@@ -1399,8 +1400,8 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
                 if( 0 != local_mask ) break;  /* we have our local mask, go get the datatype */
             }
 
-            origin->output[k].data.remote.src_datatype = origin->output[k].data.remote.dst_datatype = PARSEC_DATATYPE_NULL;
-            origin->output[k].data.remote.src_count = origin->output[k].data.remote.dst_count = 0;
+            origin->output[k].data.wire.forward.datatype = origin->output[k].data.wire.layout.datatype = PARSEC_DATATYPE_NULL;
+            origin->output[k].data.wire.forward.count = origin->output[k].data.wire.layout.count = 0;
             /* Default incoming temporaries to main memory. Some paths in the
              * iterator below return early, notably the packed fallback for
              * mixed receive datatypes, and must not inherit a stale placement
@@ -1421,14 +1422,14 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
                                                 remote_dep_comm_retrieve_datatype,
                                                 origin);
             if( (origin->incoming_mask & ~incoming_mask & (1U<<k)) &&
-                (0 != origin->output[k].data.remote.dst_count) ) {
+                (0 != origin->output[k].data.wire.layout.count) ) {
                 assert(idx < data_sizes[0]);
-                remote_dep_adapt_to_received(&origin->output[k].data.remote, received_bytes);
-                /* The data lands at dst_displ: forward from there. */
-                origin->output[k].data.remote.src_displ = origin->output[k].data.remote.dst_displ;
+                remote_dep_adapt_to_received(&origin->output[k].data.wire, received_bytes);
+                /* The data lands at layout.displ: forward from there. */
+                origin->output[k].data.wire.forward.displ = origin->output[k].data.wire.layout.displ;
                 idx++;
             } else {
-                origin->output[k].data.remote.src_count = 0;
+                origin->output[k].data.wire.forward.count = 0;
                 origin->output[k].data.incoming_bytes = 0;
             }
         }
@@ -2006,7 +2007,7 @@ static int remote_dep_comm_pack_dep(int peer,
         if( !(deps->output[k].rank_bits[peer_bank] & peer_mask) ) continue;
 
         parsec_dep_data_description_t *data_desc = &deps->output[k].data;
-        parsec_dep_type_description_t *type_desc = &data_desc->remote;
+        parsec_dep_wire_description_t *type_desc = &data_desc->wire;
         /* Remove CTL from the message we expect to send */
 #if defined(PARSEC_PROF_DRY_DEP)
         parsec_set_CTL_dep(data_desc);
@@ -2016,15 +2017,15 @@ static int remote_dep_comm_pack_dep(int peer,
             continue;
         }
 #if defined(PARSEC_DEBUG) || defined(PARSEC_DEBUG_NOISIER)
-        if(PARSEC_DATATYPE_NULL == type_desc->src_datatype) {
+        if(PARSEC_DATATYPE_NULL == type_desc->forward.datatype) {
             parsec_fatal("Output %d of %s has not defined a datatype: check that the data collection does"
                          " define a datatype for each data it provides",
                          k, tmp);
         }
 #endif
-        assert(type_desc->src_count > 0);
+        assert(type_desc->forward.count > 0);
         /* Embed data (up to short size) with the activate msg */
-        parsec_ce.pack_size( &parsec_ce, type_desc->src_count, type_desc->src_datatype, &dsize);
+        parsec_ce.pack_size( &parsec_ce, type_desc->forward.count, type_desc->forward.datatype, &dsize);
         data_sizes[data_idx++] = dsize;
 #ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
         /* If we want to reshape before sending, we don't do short messages. */
@@ -2033,8 +2034,8 @@ static int remote_dep_comm_pack_dep(int peer,
         if( parsec_param_short_limit ) {
 #endif
             if((length - (*position)) >= dsize) {
-                parsec_ce.pack(&parsec_ce, ((char*)PARSEC_DATA_COPY_GET_PTR(data_desc->data)) + type_desc->src_displ,
-                               type_desc->src_count, type_desc->src_datatype,
+                parsec_ce.pack(&parsec_ce, ((char*)PARSEC_DATA_COPY_GET_PTR(data_desc->data)) + type_desc->forward.displ,
+                               type_desc->forward.count, type_desc->forward.datatype,
                                packed_buffer, length, position);
                 PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream, " EGR\t%s\tparam %d\tshort piggyback in the activate msg (%d/%d)",
                                      tmp, k, *position, length);
@@ -2078,9 +2079,9 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
     dep_cmd_t* cmd = &item->cmd;
     PARSEC_DEBUG_VERBOSE(20, parsec_comm_output_stream,
                          "COPY LOCAL DATA from %p[%p] to %p[%p] count %d",
-                         (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.source     ) + cmd->memcpy.layout.src_displ, cmd->memcpy.layout.src_datatype,
-                         (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.destination) + cmd->memcpy.layout.dst_displ, cmd->memcpy.layout.dst_datatype,
-                         cmd->memcpy.layout.dst_count);
+                         (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.source     ) + cmd->memcpy.layout.from.displ, cmd->memcpy.layout.from.datatype,
+                         (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.destination) + cmd->memcpy.layout.to.displ, cmd->memcpy.layout.to.datatype,
+                         cmd->memcpy.layout.to.count);
 
     /* Both copies are read and written directly here, so hold them for the
      * duration rather than for the lifetime of the command. The source is read
@@ -2104,12 +2105,12 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
         source = cmd->memcpy.source;
     } else if( source != cmd->memcpy.source ) {
         PARSEC_DATA_COPY_RETAIN(source);
-        parsec_dep_description_retarget(&cmd->memcpy.layout, cmd->memcpy.source, source);
+        parsec_dep_description_retarget(&cmd->memcpy.layout.from, cmd->memcpy.source, source);
     }
 
     int rc = parsec_ce.reshape(&parsec_ce, es,
-                               cmd->memcpy.destination, cmd->memcpy.layout.dst_displ, cmd->memcpy.layout.dst_datatype, cmd->memcpy.layout.dst_count,
-                               source, cmd->memcpy.layout.src_displ, cmd->memcpy.layout.src_datatype, cmd->memcpy.layout.src_count);
+                               cmd->memcpy.destination, cmd->memcpy.layout.to.displ, cmd->memcpy.layout.to.datatype, cmd->memcpy.layout.to.count,
+                               source, cmd->memcpy.layout.from.displ, cmd->memcpy.layout.from.datatype, cmd->memcpy.layout.from.count);
 
     if( pinned_dst ) parsec_device_data_copy_unpin_reader(cmd->memcpy.destination);
     if( pinned_src ) {
@@ -2145,7 +2146,7 @@ static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
     PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
                          "th%d RESHAPE_PROMISE COMPLETED COMM-THREAD to [%p:%p -> %p:%p] for %s fut %p",
                          es->th_id, item->cmd.memcpy_reshape.dt->data, item->cmd.memcpy_reshape.dt->data->dtt,
-                         cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->local->dst_datatype, task_string, item->cmd.memcpy_reshape.future);
+                         cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->local->to.datatype, task_string, item->cmd.memcpy_reshape.future);
 
     /* Source datacopy needs to be retained again, it will only be release
      * once all successors have consumed the future, in case it is needed
@@ -2394,11 +2395,11 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
 
         PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "RDEP:\t[idx %d mask(0x%x / 0x%x)] %p, %p", k, (1U<<k), task->output_mask,
                 deps->output[k].data.data, PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data));
-        /* Send from src_displ, where the eager path packs from */
+        /* Send from forward.displ, where the eager path packs from */
         dataptr = (char*)PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data) +
-                  deps->output[k].data.remote.src_displ;
-        dtt     = deps->output[k].data.remote.src_datatype;
-        nbdtt   = deps->output[k].data.remote.src_count;
+                  deps->output[k].data.wire.forward.displ;
+        dtt     = deps->output[k].data.wire.forward.datatype;
+        nbdtt   = deps->output[k].data.wire.forward.count;
         (void) nbdtt;
 
         task->output_mask ^= (1U<<k);
@@ -2448,8 +2449,8 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
         remote_dep_log_payload("SEND", es->virtual_process->parsec_context->my_rank,
                                item->cmd.activate.peer, &deps->msg,
                                deps->output[k].data.data,
-                               deps->output[k].data.remote.src_displ, k,
-                               dtt, deps->output[k].data.remote.src_count);
+                               deps->output[k].data.wire.forward.displ, k,
+                               dtt, deps->output[k].data.wire.forward.count);
 #endif
 
         /* the remote side should send us 8 bytes as the callback data to be passed back to them */
@@ -2574,7 +2575,7 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
         if(!(deps->incoming_mask & (1U<<k))) continue;
 
         parsec_dep_data_description_t *data_desc = &deps->output[k].data;
-        parsec_dep_type_description_t *type_desc = &data_desc->remote;
+        parsec_dep_wire_description_t *type_desc = &data_desc->wire;
         /* Check for CTL and data that do not carry payload */
         if( parsec_is_CTL_dep(data_desc) ) {
             PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream, "RDEP:\tHERE\t%d\tGet NONE\t% -8s\tk=%d\twith datakey %lx at <NA> type CONTROL",
@@ -2592,24 +2593,24 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
              * bytes. type_desc stays the declared receive: the buffer must
              * hold it, as local successors read the copy as that type, and a
              * rendezvous of this data posts it. */
-            parsec_dep_type_description_t wire = *type_desc;
+            parsec_dep_layout_t received = type_desc->layout;
             dsize = 0;
-            parsec_ce.pack_size( &parsec_ce, 1, wire.dst_datatype, &dsize);  /* for a single type */
-            if( (dsize > 0) && ((wire.dst_count * dsize) != data_sizes[ds_idx]) ) {
+            parsec_ce.pack_size( &parsec_ce, 1, received.datatype, &dsize);  /* for a single type */
+            if( (dsize > 0) && ((received.count * dsize) != data_sizes[ds_idx]) ) {
                 uint64_t count_in_msg = data_sizes[ds_idx] / dsize;
-                if( (dsize * wire.dst_count) > data_sizes[ds_idx] ) {
+                if( (dsize * received.count) > data_sizes[ds_idx] ) {
                     if( data_sizes[ds_idx] % dsize ) {
-                        wire.dst_datatype = parsec_datatype_int8_t;
+                        received.datatype = parsec_datatype_int8_t;
                         count_in_msg = data_sizes[ds_idx];
                     }
                 } else {
-                    count_in_msg = wire.dst_count;
+                    count_in_msg = received.count;
                     if( data_sizes[ds_idx] % dsize ) {
-                        wire.dst_datatype = parsec_datatype_int8_t;
-                        count_in_msg = dsize * wire.dst_count;
+                        received.datatype = parsec_datatype_int8_t;
+                        count_in_msg = dsize * received.count;
                     }
                 }
-                wire.dst_count = count_in_msg;  /* update the count */
+                received.count = count_in_msg;  /* update the count */
                 PARSEC_DEBUG_VERBOSE(0, parsec_comm_output_stream,
                                      " EGR\t%s\tparam %d\treceive does not match the expected type and count (leftover %d)."
                                      " Convert to byte and receive as much as possible.\n",
@@ -2622,17 +2623,17 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
                 if(NULL == data_desc->data) {
                     /* if we have to unpack the data onto this new copy we might want to allocated it on the CPU */
                     int pinned;
-                    data_desc->data = remote_dep_copy_allocate(type_desc, &wire, 0, &pinned);
+                    data_desc->data = remote_dep_copy_allocate(type_desc->arena, &type_desc->layout, &received, 0, &pinned);
                     if( pinned ) deps->pinned_mask |= (1U << k);
                 }
 #ifndef PARSEC_PROF_DRY_DEP
                 PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream,
                                      " EGR\t%s\tparam %d\tshort from the activate msg (exp/rcv/avail) (%d/%d/%d)",
-                                     tmp, k, (int)(type_desc->dst_count * dsize), data_sizes[ds_idx], length - *position);
+                                     tmp, k, (int)(type_desc->layout.count * dsize), data_sizes[ds_idx], length - *position);
                 int save_position = *position;  /* save the position */
                 parsec_ce.unpack(&parsec_ce, packed_buffer, *position + data_sizes[ds_idx], position,
-                                 (char*)PARSEC_DATA_COPY_GET_PTR(data_desc->data) + wire.dst_displ,
-                                 wire.dst_count, wire.dst_datatype);
+                                 (char*)PARSEC_DATA_COPY_GET_PTR(data_desc->data) + received.displ,
+                                 received.count, received.datatype);
                 *position = save_position + data_sizes[ds_idx];  /* jump the entire short data */
 #endif  /* PARSEC_PROF_DRY_DEP */
                 /* Forward what arrived: the shorter message
@@ -2640,18 +2641,17 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
                  * bytes as they were unpacked. An empty payload would be
                  * forwarded empty, but no sender produces one:
                  * remote_dep_comm_pack_dep() requires a non-zero count. */
-                parsec_dep_type_description_t fwd = *type_desc;
-                fwd.src_datatype = fwd.dst_datatype;
-                fwd.src_count    = fwd.dst_count;
+                parsec_dep_wire_description_t fwd = *type_desc;
+                fwd.forward = fwd.layout;
                 remote_dep_adapt_to_received(&fwd, data_sizes[ds_idx]);
-                if( (fwd.src_datatype != fwd.dst_datatype) || (fwd.src_count != fwd.dst_count) ) {
-                    type_desc->src_datatype = fwd.src_datatype;
-                    type_desc->src_count    = fwd.src_count;
+                if( (fwd.forward.datatype != fwd.layout.datatype) || (fwd.forward.count != fwd.layout.count) ) {
+                    type_desc->forward.datatype = fwd.forward.datatype;
+                    type_desc->forward.count    = fwd.forward.count;
                 } else {
-                    type_desc->src_datatype = wire.dst_datatype;
-                    type_desc->src_count    = wire.dst_count;
+                    type_desc->forward.datatype = received.datatype;
+                    type_desc->forward.count    = received.count;
                 }
-                type_desc->src_displ = wire.dst_displ;
+                type_desc->forward.displ = received.displ;
                 complete_mask |= (1U<<k);
                 continue;
             }
@@ -2888,14 +2888,14 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
                                !parsec_device_peer_mesh_incomplete) ?
                               preferred_device : 0;
             int pinned;
-            deps->output[k].data.data = remote_dep_copy_allocate(&deps->output[k].data.remote, NULL, best_device, &pinned);
+            deps->output[k].data.data = remote_dep_copy_allocate(deps->output[k].data.wire.arena, &deps->output[k].data.wire.layout, NULL, best_device, &pinned);
             if( pinned ) deps->pinned_mask |= (1U << k);
         }
         /* Mark the data under transfer */
         deps->output[k].data.data->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
         deps->output[k].data.data->flags |= PARSEC_DATA_FLAG_TRANSIT;
-        dtt = deps->output[k].data.remote.dst_datatype;
-        nbdtt = deps->output[k].data.remote.dst_count;
+        dtt = deps->output[k].data.wire.layout.datatype;
+        nbdtt = deps->output[k].data.wire.layout.count;
         /* A forwarding parent (deps->from is not the root) sends what
          * remote_dep_adapt_to_received() described from its own receive. When
          * this rank's description of the same payload is int8 (a payload
@@ -2910,14 +2910,14 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
          * Only remote_dep_adapt_to_received() makes src int8 while dst is
          * another type. */
         if( (deps->from != deps->root) &&
-            (deps->output[k].data.remote.src_datatype == parsec_datatype_int8_t) &&
+            (deps->output[k].data.wire.forward.datatype == parsec_datatype_int8_t) &&
             (dtt != parsec_datatype_int8_t) ) {
             int elem_pack = 0;
             if( (PARSEC_SUCCESS == parsec_ce.pack_size(&parsec_ce, 1, dtt, &elem_pack)) &&
                 (elem_pack > 0) &&
-                ((uint64_t)elem_pack * deps->output[k].data.remote.dst_count <= (uint64_t)INT_MAX) ) {
+                ((uint64_t)elem_pack * deps->output[k].data.wire.layout.count <= (uint64_t)INT_MAX) ) {
                 dtt = parsec_datatype_int8_t;
-                nbdtt = (int)((uint64_t)elem_pack * deps->output[k].data.remote.dst_count);
+                nbdtt = (int)((uint64_t)elem_pack * deps->output[k].data.wire.layout.count);
             }
         }
 
@@ -2927,9 +2927,9 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
          */
         parsec_ce_mem_reg_handle_t receiver_memory_handle;
         size_t receiver_memory_handle_size;
-        /* Receive at dst_displ, where the eager path unpacks to */
+        /* Receive at layout.displ, where the eager path unpacks to */
         void *recvptr = (char*)PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data) +
-                        deps->output[k].data.remote.dst_displ;
+                        deps->output[k].data.wire.layout.displ;
 
         if(parsec_ce.capabilites.supports_noncontiguous_datatype) {
             parsec_ce.mem_register(recvptr, PARSEC_MEM_TYPE_NONCONTIGUOUS,
@@ -2957,7 +2957,7 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
                              from, tmp, k, task->deps,
                              PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data),
                              (uintptr_t)dtt, _size, nbdtt,
-                             deps->output[k].data.remote.dst_displ, k, receiver_memory_handle);
+                             deps->output[k].data.wire.layout.displ, k, receiver_memory_handle);
 #endif
 
         callback_data->memory_handle = receiver_memory_handle;
@@ -3046,9 +3046,9 @@ remote_dep_comm_get_end_cb(parsec_comm_engine_t *ce,
     remote_dep_log_payload("RECV", deps->from, deps->taskpool->context->my_rank,
                            &deps->msg,
                            deps->output[callback_data->k].data.data,
-                           deps->output[callback_data->k].data.remote.dst_displ, callback_data->k,
-                           deps->output[callback_data->k].data.remote.src_datatype,
-                           deps->output[callback_data->k].data.remote.src_count);
+                           deps->output[callback_data->k].data.wire.layout.displ, callback_data->k,
+                           deps->output[callback_data->k].data.wire.forward.datatype,
+                           deps->output[callback_data->k].data.wire.forward.count);
 #endif
 
     remote_dep_comm_get_end(es, callback_data->k, deps);

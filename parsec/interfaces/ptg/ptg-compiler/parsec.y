@@ -248,6 +248,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
      * The number of types to transfer.
      */
     expr = jdf_find_property( d->guard->properties, count, &property );
+    datatype->has_count = (NULL != expr);
     if( NULL == expr ) {
         expr          = new(jdf_expr_t);
         expr->op      = JDF_CST;
@@ -259,6 +260,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
      * The displacement from the beginning of the type.
      */
     expr = jdf_find_property( d->guard->properties, displ, &property );
+    datatype->has_displ = (NULL != expr);
     if( NULL == expr ) {
         expr          = new(jdf_expr_t);
         expr->op      = JDF_CST;
