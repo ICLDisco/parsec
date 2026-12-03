@@ -132,11 +132,17 @@ parsec_hbbuffer_push_all_by_priority(parsec_hbbuffer_t *b,
             }
 
             /* This cannot segfault as long as the freelist holding candidate
-             * is not emptied (which should not happen now). However, this solution
+             * is not emptied. However, this solution
              * is subject to a form of ABA that might lead it to expel an element
              * whose priority was higher. But this is considered as a case rare enough
              * to ignore for now.
              * Alternative is to lock the elements, which is not a good idea
+             *
+             * Known limitation: a freelist can be emptied while the workers are
+             * still scanning, when a taskpool releases the memory of its tasks
+             * (the DTD task classes do) and a worker was descheduled between
+             * reading the slot and reading the priority: see the note in
+             * parsec_hbbuffer_pop_best().
              */
             if( A_LOWER_PRIORITY_THAN_B(candidate, best_context, parsec_execution_context_priority_comparator) ) {
                 best_index = i;
@@ -243,6 +249,19 @@ parsec_hbbuffer_pop_best(parsec_hbbuffer_t *b, off_t priority_offset)
             if( NULL == (candidate = (parsec_list_item_t *)b->items[idx]) )
                 continue;
 
+            /* Known limitation: candidate is not ours yet, and the priority is
+             * read from it. If this thread is descheduled right here, another
+             * one can take candidate, run it, and its taskpool can complete and
+             * release the memory of its tasks before the read below. The value
+             * is then garbage, which only costs scheduling quality: the CAS
+             * below still checks that the slot holds best_elt. But the read
+             * itself is of freed memory, which AddressSanitizer reports (in
+             * dsl/dtd/new_copy under heavy oversubscription, about once in
+             * 20000 runs), and which would fault if the allocator had given
+             * the page back. Closing it needs either the priority kept next to
+             * the slot, or the memory of the tasks kept until every worker has
+             * left its scan; neither is done.
+             */
             if( (NULL == best_elt) || A_HIGHER_PRIORITY_THAN_B(candidate, best_elt, priority_offset) ) {
                 best_elt  = candidate;
                 best_idx  = idx;
