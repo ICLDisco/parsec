@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "parsec/parsec_internal.h"
 #include "parsec/data_internal.h"
@@ -176,6 +179,92 @@ static void test_triangle(void)
     parsec_type_free(&resized);
 }
 
+/* A structure of two members, each a block of elements of a type. */
+static parsec_datatype_t make_struct(parsec_datatype_t first, int first_count, ptrdiff_t first_displacement,
+                                     parsec_datatype_t second, int second_count, ptrdiff_t second_displacement)
+{
+    parsec_datatype_t result = PARSEC_DATATYPE_NULL;
+    int counts[2] = { first_count, second_count };
+    ptrdiff_t displacements[2] = { first_displacement, second_displacement };
+    parsec_datatype_t types[2] = { first, second };
+
+    if( PARSEC_SUCCESS != parsec_type_create_struct(2, counts, displacements, types, &result) ) {
+        return PARSEC_DATATYPE_NULL;
+    }
+    return result;
+}
+
+static void check_extent(parsec_datatype_t type, ptrdiff_t expected_lower_bound,
+                         ptrdiff_t expected_extent, const char *what)
+{
+    ptrdiff_t lower_bound = 0, extent = 0;
+
+    if( PARSEC_DATATYPE_NULL == type ) {
+        check(0, what);
+        return;
+    }
+    if( (PARSEC_SUCCESS != parsec_type_extent(type, &lower_bound, &extent)) ||
+        (expected_lower_bound != lower_bound) || (expected_extent != extent) ) {
+        fprintf(stderr, "FAILED: %s: lower bound %td and extent %td, expected %td and %td\n",
+                what, lower_bound, extent, expected_lower_bound, expected_extent);
+        failures++;
+    }
+    parsec_type_free(&type);
+}
+
+/* The extent of a structure, as MPI computes it: the end of the last member
+ * moved up to a multiple of the alignment of the most restrictive member,
+ * unless some member was resized, in which case its bounds are the bounds. The
+ * expected values are what Open MPI answers. */
+static void test_struct_extents(void)
+{
+    const parsec_datatype_t i8 = parsec_datatype_int8_t, i32 = parsec_datatype_int32_t,
+                            f64 = parsec_datatype_double_t;
+    parsec_datatype_t inner, inner_small, resized, vector, wide;
+
+    check_extent(make_struct(f64, 1, 0, i32, 1, 8), 0, 16, "{double@0, int@8} is padded to 16");
+    check_extent(make_struct(i32, 1, 0, i8, 1, 4), 0, 8, "{int@0, char@4} is padded to 8");
+    check_extent(make_struct(i8, 1, 0, i8, 1, 1), 0, 2, "{char@0, char@1} needs no padding");
+    check_extent(make_struct(i8, 1, 0, i32, 1, 4), 0, 8, "{char@0, int@4}");
+    check_extent(make_struct(i32, 1, 2, i8, 1, 8), 2, 8, "{int@2, char@8} the extent, not the end, is a multiple");
+    check_extent(make_struct(i32, 2, 0, i8, 1, 9), 0, 12, "{2 ints@0, char@9}");
+    check_extent(make_struct(parsec_datatype_complex_t, 1, 0, i8, 1, 8), 0, 12, "{float complex@0, char@8}");
+    check_extent(make_struct(parsec_datatype_double_complex_t, 1, 0, i8, 1, 16), 0, 24,
+                 "{double complex@0, char@16}");
+    check_extent(make_struct(f64, 0, 0, i8, 1, 8), 8, 1, "a member repeated zero times takes no part");
+
+    /* The padding of a member is part of its extent, and its alignment is inherited. */
+    inner = make_struct(f64, 1, 0, i32, 1, 8);
+    check_extent(make_struct(i8, 1, 0, inner, 1, 16), 0, 32, "{char@0, {double,int}@16}");
+    inner_small = make_struct(i32, 1, 0, i8, 1, 4);
+    check_extent(make_struct(inner_small, 1, 0, i8, 1, 8), 0, 12, "{{int,char}@0, char@8}");
+    {
+        parsec_datatype_t three = PARSEC_DATATYPE_NULL;
+        check(PARSEC_SUCCESS == parsec_type_create_contiguous(3, inner_small, &three), "contiguous of structs");
+        check_extent(three, 0, 24, "three {int, char} follow each other 8 bytes apart");
+    }
+    parsec_type_free(&inner_small);
+    check(PARSEC_SUCCESS == parsec_type_create_vector(2, 1, 2, f64, &vector), "vector");
+    check_extent(make_struct(vector, 1, 0, i8, 1, 32), 0, 40, "a vector brings the alignment of its elements");
+    parsec_type_free(&vector);
+
+    /* Every constructor pads, not only the structure. */
+    check(PARSEC_SUCCESS == parsec_type_create_hvector(2, 1, 5, i32, &wide), "hvector");
+    check_extent(wide, 0, 12, "hvector of two ints 5 bytes apart is padded to 12");
+
+    /* Bounds set by hand win over the data and over the alignment. */
+    check(PARSEC_SUCCESS == parsec_type_create_resized(i8, 0, 24, &resized), "resized");
+    check_extent(make_struct(resized, 1, 0, i8, 1, 24), 0, 24, "a resized member sets the bounds of the structure");
+    parsec_type_free(&resized);
+    check(PARSEC_SUCCESS == parsec_type_create_resized(i8, -4, 8, &resized), "resized");
+    check_extent(make_struct(resized, 1, 0, i32, 1, 100), -4, 8, "a resized member with a lower bound");
+    parsec_type_free(&resized);
+    check(PARSEC_SUCCESS == parsec_type_create_resized(inner, 0, 12, &resized), "resized");
+    check_extent(make_struct(resized, 1, 0, i8, 1, 12), 0, 12, "bounds set by hand are kept by an enclosing structure");
+    parsec_type_free(&resized);
+    parsec_type_free(&inner);
+}
+
 static void test_truncation(void)
 {
     parsec_datatype_t small = PARSEC_DATATYPE_NULL, large = PARSEC_DATATYPE_NULL;
@@ -187,8 +276,21 @@ static void test_truncation(void)
     fill_tile(target, -1);
 
 #if !defined(PARSEC_HAVE_MPI)
-    /* MPI turns a truncated receive into an abort of the whole job. */
-    check(0 != reshape(small, 1, target, large, 1, source), "a source too large for the destination is refused");
+    /* As MPI does with a truncated receive, the local engine ends the process.
+     * Do it in a child, so that the failure can be observed. */
+    fflush(NULL);
+    {
+        pid_t child = fork();
+        if( 0 == child ) {
+            reshape(small, 1, target, large, 1, source);
+            _exit(0);  /* not reached */
+        } else if( child > 0 ) {
+            int status = 0;
+            check((child == waitpid(child, &status, 0)) &&
+                  ((WIFEXITED(status) && (0 != WEXITSTATUS(status))) || WIFSIGNALED(status)),
+                  "a source too large for the destination ends the process");
+        }
+    }
 #endif  /* !defined(PARSEC_HAVE_MPI) */
     check(0 == reshape(large, 1, target, small, 1, source), "a source that fits is accepted");
     check((0 == target[0]) && (3 == target[3]) && (-1 == target[4]), "it fills the front of the destination");
@@ -255,6 +357,7 @@ int main(int argc, char *argv[])
     test_sizes();
     test_gather_scatter();
     test_triangle();
+    test_struct_extents();
     test_truncation();
     test_pack_unpack();
 

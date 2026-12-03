@@ -64,6 +64,8 @@ typedef struct parsec_comm_local_layout_s {
     int                                size;         /**< bytes of data in one element */
     ptrdiff_t                          lower_bound;
     ptrdiff_t                          extent;       /**< distance between two elements */
+    int                                alignment;    /**< bytes the most restrictive member needs, 0 if no data */
+    int                                resized;      /**< bounds were set by hand, not computed from the data */
     parsec_comm_local_segment_t        single;       /**< backs the segment of a predefined type */
 } parsec_comm_local_layout_t;
 

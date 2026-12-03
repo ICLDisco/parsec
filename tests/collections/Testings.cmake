@@ -101,6 +101,8 @@ if( MPI_C_FOUND )
 endif( MPI_C_FOUND)
 
 parsec_addtest_cmd(collections/reshape/avoidable ${SHM_TEST_CMD_LIST} collections/reshape/avoidable_reshape -N 100 -t 2 -c 10)
+parsec_addtest_cmd(collections/reshape/writeback ${SHM_TEST_CMD_LIST} collections/reshape/writeback_reshape -N 8 -t 4 -c 2)
+parsec_addtest_cmd(collections/reshape/writeback:mt ${SHM_TEST_CMD_LIST} collections/reshape/writeback_reshape -N 8 -t 4 -c 2 -m 1)
 
 if( MPI_C_FOUND )
   parsec_addtest_cmd(collections/matrix/band ${MPI_TEST_CMD_LIST} 8 collections/two_dim_band/testing_band -N 3200 -T 160 -P 4 -s 5 -S 10 -p 2 -f 2 -F 10 -b 2)

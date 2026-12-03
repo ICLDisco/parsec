@@ -22,3 +22,7 @@ parsec_addtest_executable(C avoidable_reshape SOURCES testing_avoidable_reshape.
 target_link_libraries(avoidable_reshape PRIVATE tests_runtime_common)
 target_ptg_sources(avoidable_reshape PRIVATE ${JDF_SOURCES})
 
+
+parsec_addtest_executable(C writeback_reshape SOURCES testing_writeback.c common.c)
+target_link_libraries(writeback_reshape PRIVATE tests_runtime_common)
+target_ptg_sources(writeback_reshape PRIVATE "writeback_untyped.jdf;writeback_typed_read.jdf;writeback_typed_succ.jdf;")
