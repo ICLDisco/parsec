@@ -36,8 +36,10 @@ if( PARSEC_HAVE_MPI )
 endif( PARSEC_HAVE_MPI )
 
 parsec_addtest_executable(C dtd_test_new_tile SOURCES dtd_test_new_tile.c)
+parsec_addtest_executable(C dtd_test_new_copy SOURCES dtd_test_new_copy.c)
 if( PARSEC_HAVE_CUDA )
   target_sources(dtd_test_new_tile PRIVATE dtd_test_new_tile_cuda_kernels.cu)
+  target_sources(dtd_test_new_copy PRIVATE dtd_test_new_copy_cuda_kernels.cu)
 
   parsec_addtest_executable(C dtd_test_cuda_task_insert SOURCES dtd_test_cuda_task_insert.c)
   parsec_addtest_executable(C dtd_test_cuda_again_async SOURCES dtd_test_cuda_again_async.c)

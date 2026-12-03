@@ -386,21 +386,20 @@ parsec_arena_get_new_copy(parsec_arena_t *arena,
     dev0_copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
     dev0_copy->version = 0;  /* start from somewhere */
     if( 0 == device ) {
-        /* Device 0 (CPU) copy is special: it belongs to the user in the current design,
-         * so we must not release the original here.
-         */
-        return dev0_copy;
+        copy = dev0_copy;
+    } else {
+        copy = parsec_arena_internal_copy_new(arena, dev0_copy->original, count, device, dtt);
+        if( NULL == copy ) {
+            copy = dev0_copy;  /* return the main memory data copy */
+        }
     }
-
-    copy = parsec_arena_internal_copy_new(arena, dev0_copy->original, count, device, dtt);
-    if( NULL == copy ) {
-        copy = dev0_copy;  /* return the main memory data copy */
-    }
-    /* This data is going to be released once all copies are released
-     * It does not exist without at least a copy, and we don't give the
-     * pointer to the user, so we must remove our retain from it
+    /* The data exists only through its copies: drop the reference taken when
+     * it was created. The copy we hand back keeps one reference of its own,
+     * so the caller's release leaves it alive until every user has let go
+     * and parsec_data_release_self_contained_data() returns the memory.
      */
     PARSEC_OBJ_RELEASE(dev0_copy->original);
+    PARSEC_DATA_COPY_RETAIN(copy);
     return copy;
 }
 

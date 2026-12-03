@@ -761,16 +761,6 @@ remote_dep_copy_allocate(parsec_dep_type_description_t* data,
     if( NULL == dc ) {
         return NULL;
     }
-    if( 0 == preferred_device ) {
-        /* Device-0 arena copies normally keep an extra data_t reference because
-         * they may be visible to user code. Remote-dependency receive buffers
-         * are self-contained temporaries, so drop that owner reference and let
-         * the copies control the lifetime of the data_t.
-         */
-        assert(0 == dc->device_index);
-        PARSEC_OBJ_RELEASE(dc->original);
-    }
-    PARSEC_DATA_COPY_RETAIN(dc);
     /* The network writes straight into this buffer, so it is being read from
      * the device's point of view for as long as the message is outstanding. */
     if( parsec_device_data_copy_pin_reader(dc) ) {

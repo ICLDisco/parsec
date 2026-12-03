@@ -200,6 +200,23 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                     PARSEC_OUTPUT == op_type_on_current_flow ) {
                     if(action_mask & PARSEC_ACTION_RELEASE_LOCAL_DEPS) {
                         if(release_ownership_of_data(current_task, current_dep)) { /* trying to release ownership */
+                            /* Any other task stays on as the last writer of its tile, so that the
+                             * next task using the tile can find it. Nothing uses a tile after its
+                             * flush: drop the reference held for a successor that will never come,
+                             * so the task goes away once it completes and takes its references on
+                             * the tile and on its copy with it.
+                             *
+                             * That holds for the flush task on the rank that owns the tile, the
+                             * last of the pair (or the only one). The first of a pair runs on the
+                             * rank of the last writer, and the second is inserted right behind
+                             * it: the first may complete before that insertion has found it as
+                             * the last writer of the tile, and it must still be there for it.
+                             */
+                            if( (PARSEC_DTD_FLUSH_TC_ID == current_task->super.task_class->task_class_id) &&
+                                parsec_dtd_task_is_local(current_task) &&
+                                (current_task->rank == tile->rank) ) {
+                                parsec_dtd_release_local_task( current_task );
+                            }
                             continue;  /* no descendant for this data */
                         } else {
                             current_desc = (DESC_OF(current_task, current_dep))->task;

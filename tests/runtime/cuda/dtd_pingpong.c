@@ -269,7 +269,7 @@ int main(int argc, char **argv)
 
     /* Rank 0 keeps the tile alive for checking, the others can flush it out */
     if(0 == rank) {
-        PARSEC_OBJ_RETAIN(tile);
+        parsec_dtd_tile_retain(tile);
     }
     parsec_dtd_data_flush(dtd_tp, tile);
 
@@ -286,7 +286,7 @@ int main(int argc, char **argv)
                 nb_errors++;
             }
         }
-        PARSEC_OBJ_RELEASE(tile);
+        parsec_dtd_tile_release(tile);
     }
 
     parsec_dtd_task_class_release(dtd_tp, ping_tc);
