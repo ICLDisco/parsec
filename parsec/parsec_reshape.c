@@ -48,8 +48,8 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     parsec_dep_type_description_t *local = dt->local;
     parsec_data_copy_t *reshape_data;
 
-    if( (NULL == parsec_ce.reshape) || (NULL == local->arena) ) {
-        parsec_fatal("Data reshaping requires a communication engine that can copy between layouts");
+    if( NULL == local->arena ) {
+        parsec_fatal("Data reshaping requires an arena to allocate the reshaped copy from");
     }
     reshape_data = parsec_arena_get_new_copy(local->arena, local->dst_count, 0 /* default device */,
                                              local->dst_datatype);
@@ -78,10 +78,9 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 {
     (void)tp;
     assert( dst );
-    if( (NULL == parsec_ce.reshape) ||
-        (0 != parsec_ce.reshape(&parsec_ce, es,
-                                dst, data->local.dst_displ, data->local.dst_datatype, data->local.dst_count,
-                                src, data->local.src_displ, data->local.src_datatype, data->local.src_count)) ) {
+    if( 0 != parsec_ce.reshape(&parsec_ce, es,
+                               dst, data->local.dst_displ, data->local.dst_datatype, data->local.dst_count,
+                               src, data->local.src_displ, data->local.src_datatype, data->local.src_count) ) {
         parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
     }
 }
