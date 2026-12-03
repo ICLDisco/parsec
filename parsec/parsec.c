@@ -817,9 +817,10 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
 #if !defined(DISTRIBUTED)
     /* No remote dependencies in this build, but the process still needs the
      * engine that serves it on its own: it owns the datatypes and the copies
-     * between two layouts. */
+     * between two layouts. Everything that follows relies on it being there. */
     if( NULL == parsec_comm_engine_init(context) ) {
-        parsec_warning("No communication engine could be selected: datatypes and data reshaping are unavailable");
+        parsec_fatal("No communication engine could be selected: this build needs the local one"
+                     " (was it excluded with the mca parameter comm?)");
     }
 #endif  /* !defined(DISTRIBUTED) */
 
