@@ -106,7 +106,10 @@ typedef struct parsec_dtd_graph_tile_state_s {
     parsec_dtd_tile_t *tile;
     int32_t            last_writer;       /* task index, GRAPH_NO_TASK if none yet */
     uint8_t            last_writer_flow;
-    int32_t            nb_readers;        /* readers since the last writer */
+    parsec_dtd_tile_atomic_write_t atomic_write;  /* the run state the regular insertion keeps on a tile:
+                                                   * only last_access and rank are used here */
+    int32_t            nb_readers;        /* readers since the last writer: the tasks that read the
+                                           * tile, and those of a run of ATOMIC_WRITE accesses */
     int32_t            capacity_readers;
     int32_t           *readers;           /* their task indexes */
 } parsec_dtd_graph_tile_state_t;
@@ -286,6 +289,7 @@ graph_tile_state(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *tile)
         parsec_fatal("DTD graph: out of memory tracking a tile\n");
     }
     state->tile = tile;
+    parsec_dtd_tile_atomic_write_init(&state->atomic_write);
     state->last_writer = GRAPH_NO_TASK;
     state->last_writer_flow = GRAPH_NO_FLOW;
     graph->tile_states[slot] = state;
@@ -348,6 +352,34 @@ parsec_dtd_graph_begin_capture(parsec_taskpool_t *taskpool)
     return PARSEC_SUCCESS;
 }
 
+/* The fences of the runs of PARSEC_ATOMIC_WRITE accesses (the empty prologue and epilogue tasks) are
+ * recorded like in a regular insertion, with the same rule and from the same kind of state, so that a
+ * recorded run is ordered as an inserted one: the members of a run depend on what came before it and
+ * are not ordered among themselves, and whatever follows the run depends on its epilogue, which waits
+ * for all of them. The fences must be recorded before the task that needs them. */
+static void
+graph_insert_atomic_write_fences(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_graph_t *graph,
+                                 parsec_dtd_task_t *task)
+{
+    const parsec_task_class_t *task_class = task->super.task_class;
+
+    if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)task_class) ) {
+        return;  /* a fence needs no fence */
+    }
+    for( int flow_index = 0; flow_index < task_class->nb_flows; flow_index++ ) {
+        parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
+        if( !graph_flow_is_tracked(flow) || FLUSHED == flow->tile->flushed ) {
+            continue;  /* the second one is reported with the task */
+        }
+        parsec_dtd_graph_tile_state_t *state = graph_tile_state(graph, flow->tile);
+        /* A label is meant for the task of the user, not for a fence. */
+        const int64_t pending_label = graph->pending_label;
+        graph->pending_label = GRAPH_NO_LABEL;
+        parsec_dtd_atomic_write_order_with(dtd_tp, task, flow->tile, flow->op_type, &state->atomic_write);
+        graph->pending_label = pending_label;
+    }
+}
+
 void
 parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *task)
 {
@@ -360,12 +392,21 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     /* Only CPU bodies are supported for now: the device layer keeps its own
      * accounting on the data copies of a task. */
     for( int chore = 0; NULL != task_class->incarnations[chore].hook; chore++ ) {
-        if( (task->super.chore_mask & (1U << chore)) &&
-            PARSEC_DEV_IS_GPU(task_class->incarnations[chore].type) ) {
+        if( !(task->super.chore_mask & (1U << chore)) ||
+            !PARSEC_DEV_IS_GPU(task_class->incarnations[chore].type) ) {
+            continue;
+        }
+        if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)task_class) ) {
+            /* The GPU chore of an epilogue only pushes the data out of the device that ran the
+             * run. Nothing runs on a device here, the CPU chore does the job. */
+            task->super.chore_mask &= ~(1U << chore);
+        } else {
             parsec_fatal("DTD graph: task class '%s' has a device chore, only CPU tasks can be captured\n",
                          task_class->name);
         }
     }
+
+    graph_insert_atomic_write_fences(dtd_tp, graph, task);
 
     const int32_t task_index = graph->nb_tasks;
     if( task_index + 1 > graph->capacity_tasks ) {
@@ -396,9 +437,6 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
         parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
         if( NULL == flow->tile ) {
             continue;
-        }
-        if( PARSEC_ATOMIC_WRITE == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
-            parsec_fatal("DTD graph: PARSEC_ATOMIC_WRITE flows cannot be captured\n");
         }
         if( FLUSHED == flow->tile->flushed ) {
             parsec_fatal("DTD graph: task '%s' uses a tile that has already been flushed\n",
@@ -431,7 +469,7 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
             state->last_writer = task_index;
             state->last_writer_flow = (uint8_t)flow_index;
             state->nb_readers = 0;
-        } else {
+        } else {  /* a reader, or a member of a run of ATOMIC_WRITE accesses */
             if( GRAPH_NO_TASK != state->last_writer ) {
                 graph_add_edge(graph, state->last_writer, state->last_writer_flow,
                                task_index, (uint8_t)flow_index, 1);
@@ -440,6 +478,10 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
                                                    state->nb_readers + 1, sizeof(int32_t));
             state->readers[state->nb_readers++] = task_index;
         }
+        /* What the regular insertion tracks for the runs, as the access is now the last one. */
+        state->atomic_write.rank = (PARSEC_ATOMIC_WRITE == (flow->op_type & PARSEC_GET_OP_TYPE)) ?
+                                   task->rank : -1;
+        state->atomic_write.last_access = flow->op_type & PARSEC_GET_OP_TYPE;
     }
 }
 

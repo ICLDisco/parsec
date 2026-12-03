@@ -18,6 +18,9 @@
  *   again          bodies that decline once per launch (PARSEC_HOOK_RETURN_AGAIN)
  *   tile_lifetime  tiles are left in a usable state by destroying a graph
  *   leftover_graph the taskpool destroys the graphs the user forgot
+ *   atomic_write   runs of PARSEC_ATOMIC_WRITE accesses between readers and writers:
+ *                  values against a sequential reference, the empty tasks that delimit a
+ *                  run, renaming of the tile, and members that really run concurrently
  */
 
 #include "parsec/runtime.h"
@@ -1594,6 +1597,377 @@ scenario_leftover_graph(parsec_context_t *context)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: runs of PARSEC_ATOMIC_WRITE accesses                            */
+/* ------------------------------------------------------------------------- */
+
+#define ATOMIC_NB_TILES    4
+#define ATOMIC_NB_OPERATIONS 2000
+#define ATOMIC_NB_LAUNCHES 4
+#define ATOMIC_NOT_OBSERVED 0xdeadbeefu
+
+typedef enum {
+    ATOMIC_OP_UPDATE,   /* INOUT, order sensitive */
+    ATOMIC_OP_SET,      /* OUTPUT */
+    ATOMIC_OP_OBSERVE,  /* INPUT: records what it sees */
+    ATOMIC_OP_ADD       /* ATOMIC_WRITE: atomic addition, any order gives the same sum */
+} atomic_operation_kind_t;
+
+typedef struct {
+    atomic_operation_kind_t kind;
+    int                     tile;
+    int                     salt;
+} atomic_operation_t;
+
+static atomic_operation_t atomic_operations[ATOMIC_NB_OPERATIONS];
+static uint32_t           atomic_observed[ATOMIC_NB_OPERATIONS];
+static uint32_t           atomic_expected[ATOMIC_NB_OPERATIONS];
+static int                atomic_slot_of[ATOMIC_NB_OPERATIONS];
+
+static int
+body_set_value(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *written;
+    int salt;
+    parsec_dtd_unpack_args(this_task, &written, &salt);
+    *written = (uint32_t)salt * 7u + 1u;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_observe(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *seen;
+    int slot;
+    parsec_dtd_unpack_args(this_task, &seen, &slot);
+    atomic_observed[slot] = *seen;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_atomic_add(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *shared;
+    int salt;
+    parsec_dtd_unpack_args(this_task, &shared, &salt);
+    (void)parsec_atomic_fetch_add_int32((volatile int32_t *)shared, salt);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static void
+atomic_generate_operations(unsigned int seed)
+{
+    unsigned int state = seed;
+#define NEXT_RANDOM() (state = state * 1103515245u + 12345u, (state >> 8))
+    for( int index = 0; index < ATOMIC_NB_OPERATIONS; index++ ) {
+        atomic_operation_t *operation = &atomic_operations[index];
+        const unsigned int draw = NEXT_RANDOM() % 100;
+        /* Mostly atomic writes and readers, so that runs of both are long
+         * and switch often; a few order sensitive writes in between. */
+        operation->kind = (draw < 12) ? ATOMIC_OP_UPDATE :
+                          (draw < 20) ? ATOMIC_OP_SET :
+                          (draw < 50) ? ATOMIC_OP_OBSERVE : ATOMIC_OP_ADD;
+        operation->tile = (int)(NEXT_RANDOM() % ATOMIC_NB_TILES);
+        operation->salt = (int)(NEXT_RANDOM() % 1000);
+        atomic_slot_of[index] = index;
+    }
+#undef NEXT_RANDOM
+}
+
+static void
+atomic_compute_reference(uint32_t *reference)
+{
+    for( int tile_index = 0; tile_index < ATOMIC_NB_TILES; tile_index++ ) {
+        reference[tile_index] = initial_value(tile_index);
+    }
+    for( int index = 0; index < ATOMIC_NB_OPERATIONS; index++ ) {
+        const atomic_operation_t *operation = &atomic_operations[index];
+        uint32_t *value = &reference[operation->tile];
+        switch( operation->kind ) {
+        case ATOMIC_OP_UPDATE:  *value = apply_inc(*value, operation->salt); break;
+        case ATOMIC_OP_SET:     *value = (uint32_t)operation->salt * 7u + 1u; break;
+        case ATOMIC_OP_OBSERVE: atomic_expected[index] = *value; break;
+        case ATOMIC_OP_ADD:     *value += (uint32_t)operation->salt; break;
+        }
+    }
+}
+
+static void
+atomic_reset(fixture_t *fixture)
+{
+    for( int tile_index = 0; tile_index < fixture->nb_tiles; tile_index++ ) {
+        *tile_storage(fixture, tile_index) = initial_value(tile_index);
+    }
+    for( int index = 0; index < ATOMIC_NB_OPERATIONS; index++ ) {
+        atomic_observed[index] = ATOMIC_NOT_OBSERVED;
+    }
+}
+
+static void
+atomic_insert_operations(fixture_t *fixture)
+{
+    parsec_taskpool_t *taskpool = fixture->taskpool;
+    const int arena = fixture->arena;
+    for( int index = 0; index < ATOMIC_NB_OPERATIONS; index++ ) {
+        atomic_operation_t *operation = &atomic_operations[index];
+        parsec_dtd_tile_t *tile = tile_of(fixture, operation->tile);
+        switch( operation->kind ) {
+        case ATOMIC_OP_UPDATE:
+            parsec_dtd_insert_task(taskpool, body_inc, 0, PARSEC_DEV_CPU, "Update",
+                                   PASSED_BY_REF, tile, PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                                   sizeof(int), &operation->salt, PARSEC_VALUE,
+                                   PARSEC_DTD_ARG_END);
+            break;
+        case ATOMIC_OP_SET:
+            parsec_dtd_insert_task(taskpool, body_set_value, 0, PARSEC_DEV_CPU, "Set",
+                                   PASSED_BY_REF, tile, PARSEC_OUTPUT | arena | PARSEC_AFFINITY,
+                                   sizeof(int), &operation->salt, PARSEC_VALUE,
+                                   PARSEC_DTD_ARG_END);
+            break;
+        case ATOMIC_OP_OBSERVE:
+            parsec_dtd_insert_task(taskpool, body_observe, 0, PARSEC_DEV_CPU, "Observe",
+                                   PASSED_BY_REF, tile, PARSEC_INPUT | arena,
+                                   sizeof(int), &atomic_slot_of[index], PARSEC_VALUE,
+                                   PARSEC_DTD_ARG_END);
+            break;
+        case ATOMIC_OP_ADD:
+            parsec_dtd_insert_task(taskpool, body_atomic_add, 0, PARSEC_DEV_CPU, "AtomicAdd",
+                                   PASSED_BY_REF, tile, PARSEC_ATOMIC_WRITE | arena | PARSEC_AFFINITY,
+                                   sizeof(int), &operation->salt, PARSEC_VALUE,
+                                   PARSEC_DTD_ARG_END);
+            break;
+        }
+    }
+}
+
+static int
+atomic_count_mismatches(fixture_t *fixture, const uint32_t *reference, const char *what)
+{
+    int mismatches = 0;
+    for( int tile_index = 0; tile_index < ATOMIC_NB_TILES; tile_index++ ) {
+        const uint32_t value = *tile_storage(fixture, tile_index);
+        if( value != reference[tile_index] ) {
+            if( mismatches < 5 ) {
+                parsec_output(0, "[atomic_write] %s: tile %d holds %u, expected %u\n",
+                              what, tile_index, value, reference[tile_index]);
+            }
+            mismatches++;
+        }
+    }
+    for( int index = 0; index < ATOMIC_NB_OPERATIONS; index++ ) {
+        if( ATOMIC_OP_OBSERVE != atomic_operations[index].kind ) {
+            continue;
+        }
+        if( atomic_observed[index] != atomic_expected[index] ) {
+            if( mismatches < 5 ) {
+                parsec_output(0, "[atomic_write] %s: observer %d (tile %d) saw %u, expected %u\n",
+                              what, index, atomic_operations[index].tile,
+                              atomic_observed[index], atomic_expected[index]);
+            }
+            mismatches++;
+        }
+    }
+    return mismatches;
+}
+
+/* The sequence is checked against its sequential outcome, for the regular
+ * insertion and for several launches of the recorded graph. An observer that
+ * is not ordered against a run, or a run that is not ordered against an
+ * order sensitive write, shows in the values. */
+static int
+scenario_atomic_write_differential(parsec_context_t *context)
+{
+    static const char *name = "atomic_write";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, ATOMIC_NB_TILES);
+
+    atomic_generate_operations(20260611u);
+    uint32_t reference[ATOMIC_NB_TILES];
+    atomic_compute_reference(reference);
+
+    atomic_reset(&fixture);
+    atomic_insert_operations(&fixture);
+    parsec_dtd_data_flush_all(fixture.taskpool, fixture.collection);
+    wait_for_taskpool(&fixture);
+    failures += atomic_count_mismatches(&fixture, reference, "insertion");
+
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    atomic_insert_operations(&fixture);
+    parsec_dtd_data_flush_all(fixture.taskpool, fixture.collection);
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+    parsec_output(0, "[%s] graph: %d tasks (%d operations), %d dependencies\n", name,
+                  parsec_dtd_graph_nb_tasks(graph), ATOMIC_NB_OPERATIONS, parsec_dtd_graph_nb_edges(graph));
+
+    for( int launch = 0; launch < ATOMIC_NB_LAUNCHES; launch++ ) {
+        atomic_reset(&fixture);
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+        char what[64];
+        snprintf(what, sizeof(what), "launch %d", launch);
+        failures += atomic_count_mismatches(&fixture, reference, what);
+    }
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy of an idle graph succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* What the recorder adds around a run, and that the tiles of those added
+ * tasks are renamed with the others. */
+static int
+scenario_atomic_write_structure(parsec_context_t *context)
+{
+    static const char *name = "atomic_write_structure";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, 2);
+    const int arena = fixture.arena;
+
+    /* reader, three members of a run, writer: a prologue before the run
+     * (the reader must be done before anybody writes) and an epilogue after it. */
+    static int salts[3] = { 1, 2, 3 };
+    static int final_salt = 5;
+    static int observed_slot[1] = { 0 };
+
+    parsec_dtd_tile_t *original_tile = tile_of(&fixture, 0);
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    parsec_dtd_insert_task(fixture.taskpool, body_observe, 0, PARSEC_DEV_CPU, "Observe",
+                           PASSED_BY_REF, original_tile, PARSEC_INPUT | arena,
+                           sizeof(int), &observed_slot[0], PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);
+    for( int member = 0; member < 3; member++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_atomic_add, 0, PARSEC_DEV_CPU, "AtomicAdd",
+                               PASSED_BY_REF, original_tile, PARSEC_ATOMIC_WRITE | arena | PARSEC_AFFINITY,
+                               sizeof(int), &salts[member], PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_insert_task(fixture.taskpool, body_inc, 0, PARSEC_DEV_CPU, "Update",
+                           PASSED_BY_REF, original_tile, PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                           sizeof(int), &final_salt, PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    /* 1 reader + prologue + 3 members + epilogue + 1 writer.
+     * Edges: reader to the prologue; the prologue to the three members (the data);
+     * the three members and the prologue to the epilogue; the epilogue to the writer. */
+    failures += expect(7 == parsec_dtd_graph_nb_tasks(graph), name, "two empty tasks delimit the run");
+    failures += expect(9 == parsec_dtd_graph_nb_edges(graph), name, "the run is ordered by 9 dependencies");
+
+    for( int round = 0; round < 2; round++ ) {
+        const int tile_index = round;  /* the second round runs on the other tile */
+        if( 1 == round ) {
+            parsec_dtd_tile_t *from[1] = { original_tile };
+            parsec_dtd_tile_t *to[1]   = { tile_of(&fixture, 1) };
+            rc = parsec_dtd_graph_rebind_tiles(graph, 1, from, to);
+            failures += expect(PARSEC_SUCCESS == rc, name, "the tile of a run can be renamed");
+        }
+        *tile_storage(&fixture, 0) = initial_value(0);
+        *tile_storage(&fixture, 1) = initial_value(1);
+        atomic_observed[0] = ATOMIC_NOT_OBSERVED;
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+
+        const uint32_t start = initial_value(tile_index);
+        const uint32_t expected_final = apply_inc(start + 1u + 2u + 3u, final_salt);
+        failures += expect(start == atomic_observed[0], name, "the reader sees the value before the run");
+        failures += expect(expected_final == *tile_storage(&fixture, tile_index), name,
+                           "the writer after the run sees every member");
+        failures += expect(initial_value(1 - tile_index) == *tile_storage(&fixture, 1 - tile_index), name,
+                           "the other tile is untouched");
+    }
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy of an idle graph succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+static volatile int32_t rendezvous_arrived = 0;
+static volatile int     rendezvous_timed_out = 0;
+
+static int
+body_rendezvous(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es; (void)this_task;
+    (void)parsec_atomic_fetch_inc_int32(&rendezvous_arrived);
+    /* Returns only when both members are running at the same time. */
+    for( int spin = 0; rendezvous_arrived < 2; spin++ ) {
+        if( spin > 50000 ) {  /* about 5 s: never hang the test suite */
+            rendezvous_timed_out = 1;
+            break;
+        }
+        usleep(100);
+    }
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+/* Members of a run are not ordered among themselves: a graph that chained
+ * them would be correct on every check of the values, and slower. Two members
+ * that wait for each other can only finish if they run at the same time. */
+static int
+scenario_atomic_write_overlap(parsec_context_t *context)
+{
+    static const char *name = "atomic_write_overlap";
+    int failures = 0, rc;
+
+    int nb_streams = 0;
+    for( int vp = 0; vp < context->nb_vp; vp++ ) {
+        nb_streams += context->virtual_processes[vp]->nb_cores;
+    }
+    if( nb_streams < 2 ) {
+        parsec_output(0, "[%s] skipped: needs two execution streams\n", name);
+        return 0;
+    }
+
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1);
+    const int arena = fixture.arena;
+    static int salt = 1;
+
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    parsec_dtd_insert_task(fixture.taskpool, body_inc, 0, PARSEC_DEV_CPU, "Update",
+                           PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                           sizeof(int), &salt, PARSEC_VALUE,
+                           PARSEC_DTD_ARG_END);
+    for( int member = 0; member < 2; member++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_rendezvous, 0, PARSEC_DEV_CPU, "Rendezvous",
+                               PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_ATOMIC_WRITE | arena | PARSEC_AFFINITY,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+
+    for( int launch = 0; launch < 2; launch++ ) {
+        rendezvous_arrived = 0;
+        rendezvous_timed_out = 0;
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+        failures += expect(2 == rendezvous_arrived, name, "both members ran");
+        failures += expect(!rendezvous_timed_out, name, "the members of a run execute concurrently");
+    }
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy of an idle graph succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
 
 int main(int argc, char **argv)
 {
@@ -1632,6 +2006,9 @@ int main(int argc, char **argv)
     failures += scenario_again(parsec);
     failures += scenario_tile_lifetime(parsec);
     failures += scenario_leftover_graph(parsec);
+    failures += scenario_atomic_write_differential(parsec);
+    failures += scenario_atomic_write_structure(parsec);
+    failures += scenario_atomic_write_overlap(parsec);
 
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
