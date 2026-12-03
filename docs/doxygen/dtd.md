@@ -305,24 +305,33 @@ arena index given to `NAME_task_class_new()`.
 `tests/dsl/dtd/dtd_bench_arg_passing.c` measures empty tasks with 1 to 10
 `PARSEC_VALUE` int arguments and no data flows, inserted and run on one core, so
 what is left is the cost of describing, packing and unpacking the argument list.
-200,000 tasks per measurement, 30 repetitions, least-squares slope over 1 to 10
-arguments, in ns per argument:
+200,000 tasks per measurement, 30 repetitions, one core of an Intel Xeon
+Platinum 8480C, GCC 11.4, Release build (`-O3`). The table gives the
+least-squares slope over 1 to 10 arguments, in ns per argument, with its
+standard error:
 
 | Variant | Insert | Execute | Total |
 | ------- | -----: | ------: | ----: |
-| `parsec_dtd_insert_task`, `parsec_dtd_unpack_args` | 16.1 | 8.75 | 24.9 |
-| hand-written task class, `parsec_dtd_unpack_args` | 15.2 | 8.35 | 23.6 |
-| generated, copied into locals | 18.0 | 3.00 | 21.0 |
-| generated, read in place | 16.7 | 2.49 | 19.2 |
+| `parsec_dtd_insert_task`, `parsec_dtd_unpack_args` | 14.5 ± 0.1 | 7.1 ± 0.9 | 21.6 |
+| hand-written task class, `parsec_dtd_unpack_args` | 14.6 ± 0.3 | 6.9 ± 0.9 | 21.5 |
+| generated, copied into locals | 14.6 ± 0.3 | 1.0 ± 0.2 | 15.5 |
+| generated, read in place | 14.5 ± 0.3 | 1.1 ± 0.2 | 15.6 |
 
-Insertion costs the same in all four, within the noise of the measurement
-(about 1.3 ns per argument). Execution drops from about 8.5 to about 2.5-3 ns
+Insertion costs the same in all four. Execution drops from about 7 to about 1 ns
 per argument: `parsec_dtd_unpack_args()` walks a per-task descriptor array,
 branches on the kind of each parameter and calls `memcpy` with a runtime length,
 none of which depends on anything but the class. Copying into locals costs the
 same as reading in place, since once the compiler knows the layout the copy is
 free, so the choice of style is about readability only. The fixed cost per task,
-about 205 ns, is the same for all four.
+about 475 ns for insertion and execution together, is the same for all four.
+
+The execution curves of the two `parsec_dtd_unpack_args()` variants zig-zag with
+the number of arguments, because the task size changes and a given run gets
+better or worse allocation luck at particular sizes. All four variants are
+measured inside the same process and in rotating order, so that luck is common
+to them, but it does move the absolute numbers between runs. Read the slope, not
+a single point. Run the benchmark with a task count and a repetition count
+(`dtd_bench_arg_passing 200000 30`) to reproduce the table.
 
 CPU and CUDA Incarnations
 -------------------------
