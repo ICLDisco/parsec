@@ -2208,8 +2208,8 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
 {
     parsec_arena_datatype_t *adt;
     (void)es; (void)parent_task;
-    data->remote.from.count = data->remote.to.count = 1;
-    data->remote.from.displ = data->remote.to.displ = 0;
+    data->wire.forward.count = data->wire.layout.count = 1;
+    data->wire.forward.displ = data->wire.layout.displ = 0;
     data->data_future = NULL;
     data->local.arena = NULL;
     data->local.from.datatype = data->local.to.datatype = PARSEC_DATATYPE_NULL;
@@ -2225,18 +2225,18 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
                              "but this arena datatype is not registered in the context\n",
                              i, arena_index);
             }
-            data->remote.arena = adt->arena;
-            data->remote.from.datatype = data->remote.to.datatype = adt->opaque_dtt;
+            data->wire.arena = adt->arena;
+            data->wire.forward.datatype = data->wire.layout.datatype = adt->opaque_dtt;
             (*flow_mask) &= ~(1U << i);
             return PARSEC_HOOK_RETURN_NEXT;
         }
     }
 
-    data->remote.arena = NULL;
+    data->wire.arena = NULL;
     data->data = NULL;
-    data->remote.from.datatype = data->remote.to.datatype = PARSEC_DATATYPE_NULL;
-    data->remote.from.count = data->remote.to.count = 0;
-    data->remote.from.displ = data->remote.to.displ = 0;
+    data->wire.forward.datatype = data->wire.layout.datatype = PARSEC_DATATYPE_NULL;
+    data->wire.forward.count = data->wire.layout.count = 0;
+    data->wire.forward.displ = data->wire.layout.displ = 0;
 
     (*flow_mask) = 0;           /* nothing left */
 

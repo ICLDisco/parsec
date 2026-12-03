@@ -122,28 +122,38 @@ void parsec_dep_type_apply(parsec_dep_type_description_t *description,
                              &description->to.datatype, &description->to.count, &description->to.displ);
 }
 
-size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote)
+void parsec_dep_wire_apply(parsec_dep_wire_description_t *wire,
+                           const parsec_dep_type_spec_t *spec, parsec_dep_default_t policy,
+                           const parsec_data_copy_t *copy)
+{
+    wire->arena = (spec->set & PARSEC_DEP_TYPE_ARENA) ? spec->arena : NULL;
+    parsec_dep_type_complete(spec, policy, copy,
+                             &wire->layout.datatype, &wire->layout.count, &wire->layout.displ);
+    wire->forward = wire->layout;
+}
+
+size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout)
 {
     ptrdiff_t lb = 0, extent = 0, true_lb = 0, true_extent = 0;
     size_t bytes, count;
 
-    if( (NULL == remote->arena) || (0 == remote->to.count) ||
-        (PARSEC_SUCCESS != parsec_type_extent(remote->to.datatype, &lb, &extent)) ||
-        (extent <= 0) || (remote->to.displ < 0) ) {
-        return remote->to.count;
+    if( (NULL == arena) || (0 == layout->count) ||
+        (PARSEC_SUCCESS != parsec_type_extent(layout->datatype, &lb, &extent)) ||
+        (extent <= 0) || (layout->displ < 0) ) {
+        return layout->count;
     }
     if( lb < 0 ) lb = 0;  /* data before the buffer is not ours to size */
     /* element i of the datatype spans [lb + i * extent, lb + (i + 1) * extent) */
-    bytes = (size_t)remote->to.displ + (size_t)lb + remote->to.count * (size_t)extent;
+    bytes = (size_t)layout->displ + (size_t)lb + layout->count * (size_t)extent;
     /* but its data spans [i * extent + true_lb, i * extent + true_lb + true_extent),
      * which goes further for a datatype resized below its data */
-    if( (PARSEC_SUCCESS == parsec_type_true_extent(remote->to.datatype, &true_lb, &true_extent)) &&
+    if( (PARSEC_SUCCESS == parsec_type_true_extent(layout->datatype, &true_lb, &true_extent)) &&
         (true_extent > 0) && (true_lb + true_extent > 0) ) {
-        size_t end = (size_t)remote->to.displ + (remote->to.count - 1) * (size_t)extent +
+        size_t end = (size_t)layout->displ + (layout->count - 1) * (size_t)extent +
                      (size_t)(true_lb + true_extent);
         if( end > bytes ) bytes = end;
     }
-    count = (bytes + remote->arena->elem_size - 1) / remote->arena->elem_size;
+    count = (bytes + arena->elem_size - 1) / arena->elem_size;
     return (0 == count) ? 1 : count;
 }
 
@@ -233,7 +243,7 @@ remote_dep_dec_flying_messages(parsec_taskpool_t *handle)
 
 /* Mark that ncompleted of the remote deps are finished, and return the remote dep to
  * the free items queue if it is now done */
-void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
+void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
                                      const parsec_data_copy_t *from,
                                      const parsec_data_copy_t *to)
 {
@@ -243,9 +253,9 @@ void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
      * for, so it only carries over to the one we got while the two agree on a
      * layout; otherwise the substitute has to be described by its own. */
     if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    desc->from.datatype = to->dtt;
-    desc->from.count    = 1;
-    desc->from.displ    = 0;
+    layout->datatype = to->dtt;
+    layout->count    = 1;
+    layout->displ    = 0;
 }
 
 int
@@ -356,10 +366,10 @@ inline void remote_deps_free(parsec_remote_deps_t* deps)
         deps->output[k].data.local.from.displ = deps->output[k].data.local.to.displ = 0xFFFFFFFF;
         deps->output[k].data.local.from.datatype = deps->output[k].data.local.to.datatype = PARSEC_DATATYPE_NULL;
         deps->output[k].data.local.from.count = deps->output[k].data.local.to.count = -1;
-        deps->output[k].data.remote.arena  = NULL;
-        deps->output[k].data.remote.from.displ = deps->output[k].data.remote.to.displ = 0xFFFFFFFF;
-        deps->output[k].data.remote.from.datatype = deps->output[k].data.remote.to.datatype = PARSEC_DATATYPE_NULL;
-        deps->output[k].data.remote.from.count = deps->output[k].data.remote.to.count = -1;
+        deps->output[k].data.wire.arena  = NULL;
+        deps->output[k].data.wire.forward.displ = deps->output[k].data.wire.layout.displ = 0xFFFFFFFF;
+        deps->output[k].data.wire.forward.datatype = deps->output[k].data.wire.layout.datatype = PARSEC_DATATYPE_NULL;
+        deps->output[k].data.wire.forward.count = deps->output[k].data.wire.layout.count = -1;
 #endif
     }
     PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream, "remote_deps_free: %p mask %x", deps, deps->outgoing_mask);
@@ -618,10 +628,10 @@ int parsec_remote_dep_propagate(parsec_execution_stream_t* es,
          * tell whether the ranks of the broadcast described the flow with the
          * same type signature, and expect them to. */
         for(int k = 0; propagation_mask >> k; k++) {
-            parsec_dep_type_description_t *remote = &deps->output[k].data.remote;
+            parsec_dep_wire_description_t *wire = &deps->output[k].data.wire;
 
             if( !((1U << k) & propagation_mask) || (NULL == deps->output[k].data.data) ) continue;
-            remote->from = remote->to;
+            wire->forward = wire->layout;
         }
     } else {
         /* If I am not the root of the collective I must rebuild the same
@@ -711,7 +721,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
         if( (remote_deps->outgoing_mask & (1U<<i)) && (NULL != output->data.data) ) {
             /* if propagated and not a CONTROL */
             /* This assert is not correct anymore, we don't need an arena to send to a remote
-             * assert(NULL != output->data.remote.arena);*/
+             * assert(NULL != output->data.wire.arena);*/
             assert( !parsec_is_CTL_dep(&output->data) );
             PARSEC_DATA_COPY_RETAIN(output->data.data);
             /* The engine is about to read this memory itself, from its own
@@ -741,7 +751,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                 } else {
                     if( readable != output->data.data ) {
                         PARSEC_DATA_COPY_RETAIN(readable);
-                        parsec_dep_description_retarget(&output->data.remote,
+                        parsec_dep_description_retarget(&output->data.wire.forward,
                                                         output->data.data, readable);
                         PARSEC_DATA_COPY_RELEASE(output->data.data);
                         output->data.data = readable;

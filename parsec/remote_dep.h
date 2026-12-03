@@ -87,10 +87,27 @@ typedef struct parsec_dep_layout_s {
     int64_t                    displ;
 } parsec_dep_layout_t;
 
+/**
+ * The reshape of a data copy for a successor: the copy is read with from and
+ * the reshaped one, allocated from arena, is written with to.
+ */
 struct parsec_dep_type_description_s {
     struct parsec_arena_s     *arena;
     parsec_dep_layout_t        from;
     parsec_dep_layout_t        to;
+};
+
+/**
+ * The data of a dependency on the wire. The dependency declares layout: where
+ * the data is received (in a buffer allocated from arena), or, on the rank that
+ * produced it, what is sent. forward is what this rank sends on, which is not
+ * set by the dependency but by the runtime: it is layout, until a receive
+ * shows that less arrived than declared, and then it is what arrived.
+ */
+struct parsec_dep_wire_description_s {
+    struct parsec_arena_s     *arena;
+    parsec_dep_layout_t        layout;
+    parsec_dep_layout_t        forward;
 };
 
 /**
@@ -105,7 +122,7 @@ struct parsec_dep_type_description_s {
 struct parsec_dep_data_description_s {
     struct parsec_data_copy_s *data;
     struct parsec_dep_type_description_s local;
-    struct parsec_dep_type_description_s remote;
+    struct parsec_dep_wire_description_s wire;
 
     /* Input of get_datatype(), which does not change it: the size, in bytes,
      * of the data crossing the dependency, as the sender packs it (0 when
@@ -206,14 +223,14 @@ extern parsec_execution_stream_t parsec_comm_es;
 
 
 /**
- * The number of elements of remote->arena that hold what the description
- * receives (to.displ, then to.count elements of to.datatype). An arena
- * counts in elements of its own size, while the description counts in
- * elements of its datatype: the two only agree when the datatype spans exactly
- * one arena element. A tile arena holds a short receive in one element, an
- * arena of small elements holds it in as many as it takes.
+ * The number of elements of arena that hold what a layout receives
+ * (displ, then count elements of datatype). An arena counts in elements of
+ * its own size, while the layout counts in elements of its datatype: the two
+ * only agree when the datatype spans exactly one arena element. A tile arena
+ * holds a short receive in one element, an arena of small elements holds it
+ * in as many as it takes.
  */
-PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote);
+PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout);
 
 /**
  * [type = AUTO]: the datatype and the count a dependency receives, from the
@@ -284,17 +301,25 @@ typedef enum {
 } parsec_dep_default_t;
 
 /**
- * Store a dependency into a description: from is the source triple
- * (from.datatype, from.count, from.displ), to the destination one, and the arena
- * is the one of to (none when it did not set one). Each side completes what
- * it did not set with its default, from its copy. The same side may be given
- * for both.
+ * Store the reshape a dependency asks for: from is the layout the copy is read
+ * with, to the layout the reshaped copy is written with, and the arena is the
+ * one of to (none when it did not set one). Each side completes what it did
+ * not set with its default, from its copy. The same side may be given for both.
  */
 PARSEC_DECLSPEC void parsec_dep_type_apply(parsec_dep_type_description_t *description,
                            const parsec_dep_type_spec_t *from, parsec_dep_default_t from_default,
                            const parsec_data_copy_t *from_copy,
                            const parsec_dep_type_spec_t *to, parsec_dep_default_t to_default,
                            const parsec_data_copy_t *to_copy);
+
+/**
+ * Store what a dependency says of the data on the wire: the layout and the
+ * arena it declares, completed with the default for what it did not set, from
+ * the copy. What is forwarded starts as the layout.
+ */
+PARSEC_DECLSPEC void parsec_dep_wire_apply(parsec_dep_wire_description_t *wire,
+                           const parsec_dep_type_spec_t *spec, parsec_dep_default_t policy,
+                           const parsec_data_copy_t *copy);
 extern int parsec_param_comm_thread_multiple;
 
 #ifdef DISTRIBUTED
@@ -397,23 +422,24 @@ int remote_dep_bcast_group_size(int nb_outputs);
 
 /**
  * Re-describe a transfer that will read @p to where it was going to read
- * @p from. Both hold the same value, so the description carries over
- * unchanged while they agree on a layout, and is rebuilt from the
- * substitute's own when they do not.
+ * @p from. @p layout is the one that describes what is read (the source side
+ * of a local copy, or what a rank sends on). Both copies hold the same value,
+ * so the layout carries over unchanged while they agree on a layout, and is
+ * rebuilt from the substitute's own when they do not.
  */
-void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
+PARSEC_DECLSPEC void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
                                      const struct parsec_data_copy_s *from,
                                      const struct parsec_data_copy_s *to);
 
 /* check if this data description represents a CTL dependency */
 #define parsec_is_CTL_dep(PDEP_DATA_DESC)\
     ((NULL == (PDEP_DATA_DESC)->data) \
-     && (PARSEC_DATATYPE_NULL == (PDEP_DATA_DESC)->remote.from.datatype) \
-     && (0 == (PDEP_DATA_DESC)->remote.from.count))
+     && (PARSEC_DATATYPE_NULL == (PDEP_DATA_DESC)->wire.forward.datatype) \
+     && (0 == (PDEP_DATA_DESC)->wire.forward.count))
 
 /* set this data description to CTL dependency */
 #define parsec_set_CTL_dep(PDEP_DATA_DESC)\
-    { (PDEP_DATA_DESC)->data = NULL; (PDEP_DATA_DESC)->remote.from.datatype = PARSEC_DATATYPE_NULL; (PDEP_DATA_DESC)->remote.from.count=0; }
+    { (PDEP_DATA_DESC)->data = NULL; (PDEP_DATA_DESC)->wire.forward.datatype = PARSEC_DATATYPE_NULL; (PDEP_DATA_DESC)->wire.forward.count=0; }
 
 
 /** @} */

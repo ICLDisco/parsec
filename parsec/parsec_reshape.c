@@ -488,10 +488,12 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             if ( PARSEC_HOOK_RETURN_DONE == fct->get_datatype(es, newcontext, oldcontext, &flow_mask, &aux_data)){
                 parsec_fatal("Unable to find unpacking datatype.");
             }
-            data->local = aux_data.remote;
+            data->local.arena = aux_data.wire.arena;
+            data->local.to    = aux_data.wire.layout;
+            data->local.from  = aux_data.wire.forward;
             data->local.from.datatype = PARSEC_DATATYPE_PACKED;
             data->local.from.displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
-            dsize = parsec_reshape_packed_size(aux_data.remote.to.count, aux_data.remote.to.datatype);
+            dsize = parsec_reshape_packed_size(aux_data.wire.layout.count, aux_data.wire.layout.datatype);
             /* A successor may declare more than the producer sent (a padded
              * receive). Its buffer keeps the declared size, but only what the
              * packed copy holds can be unpacked into it: all the bytes held,

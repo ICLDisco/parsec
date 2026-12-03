@@ -244,11 +244,11 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                                                 FLOW_OF(current_task, current_dep)->arena_index);
             if( NULL != adt ) {
                 // Not all programs need to define types for each flow: they might not create a communication.
-                data.remote.arena = adt->arena;
-                data.remote.from.datatype = data.remote.to.datatype = adt->opaque_dtt;
+                data.wire.arena = adt->arena;
+                data.wire.forward.datatype = data.wire.layout.datatype = adt->opaque_dtt;
             }
-            data.remote.from.count = data.remote.to.count = 1;
-            data.remote.from.displ = data.remote.to.displ = 0;
+            data.wire.forward.count = data.wire.layout.count = 1;
+            data.wire.forward.displ = data.wire.layout.displ = 0;
 
             data.data_future = NULL;
             data.local.arena  = NULL;

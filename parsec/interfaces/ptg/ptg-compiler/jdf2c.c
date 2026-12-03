@@ -5262,6 +5262,15 @@ jdf_generate_control_spec(string_arena_t *sa, const char *spaces, const char *si
     jdf_generate_spec_set(sa, spaces, side, 0x4);
 }
 
+/* Store one side of the spec as what is on the wire */
+static void
+jdf_generate_wire_apply(string_arena_t *sa, const char *spaces, const char *wire,
+                        const char *side, const char *policy, const char *copy)
+{
+    string_arena_add_string(sa, "%sparsec_dep_wire_apply(%s, &" JDF_DEP_SPEC ".%s, %s, %s);\n",
+                            spaces, wire, side, policy, copy);
+}
+
 /* Store the spec into a description: from is the source triple, to the destination one */
 static void
 jdf_generate_spec_apply(string_arena_t *sa, const char *spaces, const char *description,
@@ -6262,7 +6271,7 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
             UTIL_DUMP_LIST(sa, f->locals, next,
                            dump_local_assignments, &ai, "", "  ", "\n", "\n"));
 
-    coutput("  data->local.arena = data->remote.arena = NULL;\n"
+    coutput("  data->local.arena = data->wire.arena = NULL;\n"
             "  data->local.from.datatype  = data->local.to.datatype = PARSEC_DATATYPE_NULL;\n"
             "  data->local.from.count     = data->local.to.count = 0;\n"
             "  data->local.from.displ     = data->local.to.displ = 0;\n"
@@ -6306,8 +6315,7 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                     jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
                                            JDF_SPEC_ARENA_ALWAYS | JDF_SPEC_OPAQUE_IF_UNDEFINED, &info);
                 }
-                jdf_generate_spec_apply(sa_datatype, "      ", "&data->remote",
-                                        "data", "PARSEC_DEP_DEFAULT_NONE", "NULL",
+                jdf_generate_wire_apply(sa_datatype, "      ", "&data->wire",
                                         "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
                 string_arena_add_string(sa_datatype, "    }\n");
 
@@ -6364,9 +6372,9 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
         coutput(" no_mask_match:\n");
 
     coutput("  data->data                             = NULL;\n"
-            "  data->remote.from.datatype = data->remote.to.datatype = PARSEC_DATATYPE_NULL;\n"
-            "  data->remote.from.count    = data->remote.to.count = 0;\n"
-            "  data->remote.from.displ    = data->remote.to.displ = 0;\n"
+            "  data->wire.forward.datatype = data->wire.layout.datatype = PARSEC_DATATYPE_NULL;\n"
+            "  data->wire.forward.count    = data->wire.layout.count = 0;\n"
+            "  data->wire.forward.displ    = data->wire.layout.displ = 0;\n"
             "  data->data_future  = NULL;\n"
             "  (*flow_mask) = 0;  /* nothing left */\n"
             "%s"
@@ -7789,12 +7797,10 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL",
                                     "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
             if( (JDF_FLOW_TYPE_CTL & fl->flow_flags) || jdf_datatype_is_auto(dl->datatype_remote) ) {
-                jdf_generate_spec_apply(sa_datatype, "      ", "&data.remote",
-                                        "data", "PARSEC_DEP_DEFAULT_NONE", "NULL",
+                jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
                                         "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
             } else {
-                jdf_generate_spec_apply(sa_datatype, "      ", "&data.remote",
-                                        "data", "PARSEC_DEP_DEFAULT_COPY_ALL", "data.data",
+                jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
                                         "data", "PARSEC_DEP_DEFAULT_COPY_ALL", "data.data");
             }
             string_arena_add_string(sa_datatype, "    }\n"
