@@ -1096,6 +1096,11 @@ remote_dep_type_contiguous_in_order(parsec_datatype_t dtt, uint64_t count)
  * - Otherwise the typemap scattered the payload over the buffer, no
  *   (datatype, count) pair describes just those bytes, and src is left as
  *   the full declared receive.
+ *
+ * Left as it was: a payload that ends inside an element of a type that is not
+ * contiguous in order is laid out differently by eager and by rendezvous, and
+ * ranks that declared different types can still pair int8 with a typed receive.
+ * Forwards read the buffer at dst_displ, where the payload landed.
  */
 static inline void
 remote_dep_adapt_to_received(parsec_dep_type_description_t* data, uint64_t received_bytes)
@@ -1284,6 +1289,8 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
                 (0 != origin->output[k].data.remote.dst_count) ) {
                 assert(idx < data_sizes[0]);
                 remote_dep_adapt_to_received(&origin->output[k].data.remote, received_bytes);
+                /* The data lands at dst_displ: forward from there. */
+                origin->output[k].data.remote.src_displ = origin->output[k].data.remote.dst_displ;
                 idx++;
             } else {
                 origin->output[k].data.remote.src_count = 0;
@@ -2560,7 +2567,10 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
          * order or that the payload fills. The root sends its own type, which
          * this rank cannot know, so a receive straight from the root keeps the
          * declared type as it always did. A span that does not fit an int
-         * count also keeps the declared receive. */
+         * count also keeps the declared receive.
+         *
+         * Only remote_dep_adapt_to_received() makes src int8 while dst is
+         * another type. */
         if( (deps->from != deps->root) &&
             (deps->output[k].data.remote.src_datatype == parsec_datatype_int8_t) &&
             (dtt != parsec_datatype_int8_t) ) {
