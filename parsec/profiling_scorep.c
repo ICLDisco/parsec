@@ -110,7 +110,8 @@ static int scorep_init(int process_id)
         NULL == SCOREP_User_RegionEnter ||
         NULL == SCOREP_User_RegionEnd ) {
         parsec_warning("PaRSEC Profiling -- Score-P: profile_scorep is set but the application is not linked with the"
-                       " Score-P user adapter (scorep --user). Score-P profiling is disabled.");
+                       " Score-P user adapter (scorep --user, see the PaRSEC profiling documentation if the application"
+                       " does not use the Score-P user API itself). Score-P profiling is disabled.");
         return PARSEC_ERR_NOT_SUPPORTED;
     }
     PARSEC_TLS_KEY_CREATE(parsec_scorep_tls_stack);

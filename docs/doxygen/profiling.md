@@ -261,22 +261,33 @@ cmake -S <src> -B <build> \
   -DPARSEC_PROF_TRACE_SCOREP=ON
 ```
 
-PaRSEC only needs the Score-P headers at build time: the user adapter
-functions are weak symbols in libparsec, so libparsec and applications
-that are not linked with Score-P build and run as usual. The Score-P
-measurement system is provided by the application, which must be linked
-with the Score-P user adapter and, for multi-threaded runs, with pthread
-support:
+PaRSEC only needs the Score-P headers at build time: libparsec does not
+link Score-P and references the user adapter functions as weak symbols,
+so libparsec and applications that are not linked with Score-P build and
+run as usual. The Score-P measurement system is provided by the
+application, which must be linked with the Score-P user adapter and, for
+multi-threaded runs, with pthread support:
 
 ```
 scorep --user --thread=pthread --mpp=mpi mpicc -o app app.o -lparsec
 ```
 
-If Score-P was built as static libraries, the linker has no reason to
-pull the user adapter functions into the application, add
-`-Wl,-u,SCOREP_User_RegionInit -Wl,-u,SCOREP_User_RegionEnter
--Wl,-u,SCOREP_User_RegionEnd -Wl,-u,SCOREP_User_RegionSetGroup` (with
-a leading `_` on the symbol names on macOS) to the link line.
+This works with a shared or a static libparsec. The weak references of
+libparsec are bound to the user adapter only if the adapter is part of
+the process, and a weak reference does not make the linker keep it. If
+the application does not call the Score-P user API itself (the
+`SCOREP_USER_*` macros):
+
+- with shared Score-P libraries, on toolchains that link with
+  `--as-needed` by default (for example, GCC on Debian and Ubuntu), add
+  `--no-as-needed` to the `scorep` command line;
+- with static Score-P libraries, add `-Wl,-u,SCOREP_User_RegionInit
+  -Wl,-u,SCOREP_User_RegionEnter -Wl,-u,SCOREP_User_RegionEnd
+  -Wl,-u,SCOREP_User_RegionSetGroup` to the link line (with a leading
+  `_` on the symbol names on macOS).
+
+On macOS, the linker keeps all the libraries given on the link line, so
+neither is needed with shared Score-P libraries.
 
 Collect Score-P measurements by enabling the Score-P mirror and the PINS
 task profiler:

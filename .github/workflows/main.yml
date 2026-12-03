@@ -77,11 +77,12 @@ jobs:
         name: CMake-error-log
         path: CMakeFiles/CMakeError.log
 
-  # Compile all the profiling substrates (binary, OTF2, NVTX, Score-P), the
-  # jobs above only build the binary format.
+  # Compile all the profiling substrates (binary, OTF2, NVTX, Score-P) and run
+  # the profiling tests that use them, the jobs above only build the binary
+  # format.
   profiling_substrates:
     timeout-minutes: 45
-    name: "Debug Shared=ON Profile=all-substrates cpu (build only)"
+    name: "Debug Shared=ON Profile=all-substrates cpu"
     runs-on: [ "cpu", self-hosted ]
     env:
       BUILD_TYPE:  Debug
@@ -120,3 +121,9 @@ jobs:
       run: |
            source $SETUP
            cmake --build .
+
+    - name: Test
+      working-directory: build
+      run: |
+           source $SETUP
+           ctest --output-on-failure -R 'profiling/(multi_format|scorep)'

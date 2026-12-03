@@ -77,8 +77,13 @@ typedef struct {
     parsec_profiling_attribute_t *attr_info;
 } parsec_profiling_region_t;
 
-static parsec_profiling_region_t *regions = NULL;
-static int nbregions                      = 0;
+/* Regions indexed by the dictionary key. The table is two-level and chunks
+ * are never reallocated, so that tracing threads can read it while new keys
+ * are registered. */
+#define PARSEC_OTF2_REGIONS_CHUNK      256
+#define PARSEC_OTF2_REGIONS_MAX_CHUNKS 128  /* the dictionary has at most 1<<15 keys */
+
+static parsec_profiling_region_t *regions[PARSEC_OTF2_REGIONS_MAX_CHUNKS];
 static int next_region                    = 0;
 static int next_attr_id                   = 0;
 
@@ -163,8 +168,6 @@ static int otf2_init( int _process_id )
 {
     (void)_process_id; /* OTF2 renames the processes according to their rank */
 
-    nbregions = 128;
-    regions = (parsec_profiling_region_t*)calloc(nbregions, sizeof(parsec_profiling_region_t));
     next_region = 0;
 
     (void)MPI_Initialized( &parsec_profiling_mpi_on );
@@ -367,6 +370,22 @@ static void otf2_free_region(parsec_profiling_region_t *region)
     memset(region, 0, sizeof(parsec_profiling_region_t));
 }
 
+/* The region, or NULL if its chunk was never allocated */
+static parsec_profiling_region_t *otf2_region(int region)
+{
+    parsec_profiling_region_t *chunk;
+    int c = region / PARSEC_OTF2_REGIONS_CHUNK;
+
+    if( region < 0 || c >= PARSEC_OTF2_REGIONS_MAX_CHUNKS ) {
+        return NULL;
+    }
+    chunk = regions[c];
+    if( NULL == chunk ) {
+        return NULL;
+    }
+    return &chunk[region % PARSEC_OTF2_REGIONS_CHUNK];
+}
+
 static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
 {
     int rc;
@@ -377,26 +396,34 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
     char *convertor_code = NULL;
     const char *key_name = entry->name;
     const char *orig_convertor_code = entry->convertor;
+    parsec_profiling_region_t *reg, *other;
+    int chunk = region / PARSEC_OTF2_REGIONS_CHUNK;
 
-    if( region >= nbregions ) {
-        int old = nbregions;
-        while( region >= nbregions ) {
-            nbregions += 128;
-        }
-        regions = realloc(regions, sizeof(parsec_profiling_region_t) * nbregions);
-        memset(&regions[old], 0, sizeof(parsec_profiling_region_t) * (nbregions - old));
+    if( region < 0 || chunk >= PARSEC_OTF2_REGIONS_MAX_CHUNKS ) {
+        parsec_warning("PaRSEC Profiling System: OTF2 -- dictionary key %d is out of range, its events are ignored", region);
+        return;
     }
+    /* Keys are registered with the dictionary lock held */
+    if( NULL == regions[chunk] ) {
+        regions[chunk] = (parsec_profiling_region_t*)calloc(PARSEC_OTF2_REGIONS_CHUNK,
+                                                            sizeof(parsec_profiling_region_t));
+        if( NULL == regions[chunk] ) {
+            parsec_warning("PaRSEC Profiling System: OTF2 -- out of memory, the events of '%s' are ignored", entry->name);
+            return;
+        }
+    }
+    reg = &regions[chunk][region % PARSEC_OTF2_REGIONS_CHUNK];
     if( region >= next_region ) {
         next_region = region + 1;
     }
-    otf2_free_region(&regions[region]);
+    otf2_free_region(reg);
 
-    regions[region].name = strdup(key_name);
-    regions[region].alternative_name = strdup(key_name);
-    regions[region].description = strdup("");
-    regions[region].info_length = entry->info_length;
-    regions[region].attr_info = NULL;
-    regions[region].otf2_nb_attributes = 0;
+    reg->name = strdup(key_name);
+    reg->alternative_name = strdup(key_name);
+    reg->description = strdup("");
+    reg->info_length = entry->info_length;
+    reg->attr_info = NULL;
+    reg->otf2_nb_attributes = 0;
 
     if( NULL == orig_convertor_code || '\0' == orig_convertor_code[0] ) {
         /* skip converter code parsing */
@@ -405,10 +432,10 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
 
     convertor_code = strdup(orig_convertor_code);
     c = convertor_code;
-    regions[region].otf2_nb_attributes = 1;
+    reg->otf2_nb_attributes = 1;
     for(c = convertor_code; *c != '\0'; c++)
         if( *c == ';' )
-            regions[region].otf2_nb_attributes++;
+            reg->otf2_nb_attributes++;
 
     while( *c != '\0') {
         while( *c != '{' ) {
@@ -417,7 +444,7 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
         c++;
         for(t = 0; t < nb_native_otf2_types; t++) {
             if( strcmp(c, otf2_convertor[t].type_name) == 0 ) {
-                regions[region].otf2_nb_attributes++;
+                reg->otf2_nb_attributes++;
                 break;
             }
         }
@@ -425,7 +452,7 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
             parsec_warning("parsec_profiling: in description of informations for dictionary entry '%s', unspecified type '%s' used in convertor code\n"
                            "  All informations for this key are going to be ignored.\n",
                            key_name, c, convertor_code);
-            regions[region].otf2_nb_attributes = 0;
+            reg->otf2_nb_attributes = 0;
             goto malformed_convertor_code;
         }
         while( *c != ';' ) {
@@ -435,18 +462,22 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
         }
     }
 
-    regions[region].attr_info = (parsec_profiling_attribute_t*)calloc(regions[region].otf2_nb_attributes,
-                                                                      sizeof(parsec_profiling_attribute_t));
+    reg->attr_info = (parsec_profiling_attribute_t*)calloc(reg->otf2_nb_attributes,
+                                                           sizeof(parsec_profiling_attribute_t));
+    if( NULL == reg->attr_info ) {
+        reg->otf2_nb_attributes = 0;
+        goto malformed_convertor_code;
+    }
     c = convertor_code;
     name = c;
-    regions[region].otf2_nb_attributes = 0;
+    reg->otf2_nb_attributes = 0;
     while( *c != '\0') {
         while( *c != '{' ) {
             if( *c == ';' || *c == '\0' ) {
                 parsec_warning("parsec_profiling: in description of informations for dictionary entry '%s', an invalid convertor code is used (at character %d of '%s')\n"
                                "  All informations for this key are going to be ignored.\n",
                                key_name, (int)((uintptr_t)c - (uintptr_t)convertor_code), convertor_code);
-                regions[region].otf2_nb_attributes = 0;
+                reg->otf2_nb_attributes = 0;
                 goto malformed_convertor_code;
             }
             c++;
@@ -458,7 +489,7 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
                 parsec_warning("parsec_profiling: in description of informations for dictionary entry '%s', an invalid convertor code is used (at character %d of '%s')\n"
                                "  All informations for this key are going to be ignored.\n",
                                key_name, (int)((uintptr_t)c - (uintptr_t)convertor_code), orig_convertor_code);
-                regions[region].otf2_nb_attributes = 0;
+                reg->otf2_nb_attributes = 0;
                 goto malformed_convertor_code;
             }
             c++;
@@ -479,20 +510,21 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
              * check if this attribute has been defined already for another region
              */
             for (int r = 0; r < next_region; ++r) {
-                if( r == region || NULL == regions[r].attr_info ) {
+                other = otf2_region(r);
+                if( r == region || NULL == other || NULL == other->attr_info ) {
                     continue;
                 }
-                for (int i = 0; i < regions[r].otf2_nb_attributes; ++i) {
-                    if (NULL != regions[r].attr_info[i].name &&
-                        0 == strcmp(regions[r].attr_info[i].name, name)) {
-                        if (otf2_type != regions[r].attr_info[i].type) {
+                for (int i = 0; i < other->otf2_nb_attributes; ++i) {
+                    if (NULL != other->attr_info[i].name &&
+                        0 == strcmp(other->attr_info[i].name, name)) {
+                        if (otf2_type != other->attr_info[i].type) {
                             parsec_warning("parsec_profiling: found different types for attribute %s in dictionary entries %s and %s\n"
                                            "Your trace might not be visualized correctly in some tools",
-                                           name, regions[region].name, regions[r].name);
+                                           name, reg->name, other->name);
                         } else {
-                            regions[region].attr_info[regions[region].otf2_nb_attributes].type = otf2_type;
-                            regions[region].attr_info[regions[region].otf2_nb_attributes].name = strdup(name);
-                            regions[region].attr_info[regions[region].otf2_nb_attributes].id   = regions[r].attr_info[i].id;
+                            reg->attr_info[reg->otf2_nb_attributes].type = otf2_type;
+                            reg->attr_info[reg->otf2_nb_attributes].name = strdup(name);
+                            reg->attr_info[reg->otf2_nb_attributes].id   = other->attr_info[i].id;
                             attr_found = true;
                         }
                         break;
@@ -503,9 +535,9 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
 
             if (!attr_found) {
 
-                regions[region].attr_info[regions[region].otf2_nb_attributes].type = otf2_type;
-                regions[region].attr_info[regions[region].otf2_nb_attributes].name = strdup(name);
-                regions[region].attr_info[regions[region].otf2_nb_attributes].id   = next_attr_id++;
+                reg->attr_info[reg->otf2_nb_attributes].type = otf2_type;
+                reg->attr_info[reg->otf2_nb_attributes].name = strdup(name);
+                reg->attr_info[reg->otf2_nb_attributes].id   = next_attr_id++;
 
                 if( NULL != global_def_writer ) {
                     strid = next_otf2_global_strid();
@@ -516,7 +548,7 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
                         parsec_warning("PaRSEC Profiling System: OTF2 Error -- %s (%s)", OTF2_Error_GetName(rc), OTF2_Error_GetDescription(rc));
                     }
                     rc = OTF2_GlobalDefWriter_WriteAttribute(global_def_writer,
-                                                             regions[region].attr_info[regions[region].otf2_nb_attributes].id,
+                                                             reg->attr_info[reg->otf2_nb_attributes].id,
                                                              strid,
                                                              emptystrid,
                                                              otf2_convertor[t].type_desc);
@@ -529,13 +561,13 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
             if( strncmp(type, "char[", 5) == 0 ) {
                 /* We don't support fixed-size strings yet, so we just remember to skip the bytes */
                 int nb = atoi(&type[5]);
-                regions[region].attr_info[regions[region].otf2_nb_attributes].type = -nb;
+                reg->attr_info[reg->otf2_nb_attributes].type = -nb;
             } else {
                 parsec_warning("PaRSEC Profiling System: OTF2 Error -- Unrecognized type '%s' -- type size must be specified e.g. int32_t", type);
-                regions[region].attr_info[regions[region].otf2_nb_attributes].type = 0;
+                reg->attr_info[reg->otf2_nb_attributes].type = 0;
             }
         }
-        regions[region].otf2_nb_attributes++;
+        reg->otf2_nb_attributes++;
         if(*c == '\0')
             break;
         if(*c == ';') {
@@ -546,7 +578,7 @@ static void otf2_register_key( int region, const parsec_profiling_key_t *entry )
         parsec_warning("parsec_profiling: in description of informations for dictionary entry '%s', an invalid convertor code is used (at character %d of '%s')\n"
                                "  All informations for this key are going to be ignored.\n",
                                key_name, (int)((uintptr_t)c - (uintptr_t)convertor_code), orig_convertor_code);
-                regions[region].otf2_nb_attributes = 0;
+                reg->otf2_nb_attributes = 0;
                 goto malformed_convertor_code;
     }
 
@@ -554,10 +586,15 @@ malformed_convertor_code:
     free(convertor_code);
 }
 
+/* Like the core dictionary, the regions are released in place: flushing the
+ * dictionary is not thread safe, no thread may trace meanwhile. */
 static void otf2_dictionary_flush( void )
 {
     for( int r = 0; r < next_region; r++ ) {
-        otf2_free_region(&regions[r]);
+        parsec_profiling_region_t *reg = otf2_region(r);
+        if( NULL != reg ) {
+            otf2_free_region(reg);
+        }
     }
     next_region = 0;
 }
@@ -567,6 +604,7 @@ static int otf2_trace(parsec_profiling_stream_t *stream, void *state,
 {
     otf2_stream_t *context = (otf2_stream_t*)state;
     int region = event->key;
+    parsec_profiling_region_t *reg = otf2_region(region);
     int rc = OTF2_SUCCESS;
     OTF2_AttributeList *attribute_list = NULL;
     uint64_t timestamp = event->timestamp;
@@ -581,60 +619,60 @@ static int otf2_trace(parsec_profiling_stream_t *stream, void *state,
     }
 
     if( NULL != event->info_fn &&
-        region < next_region && NULL != regions[region].attr_info ) {
+        NULL != reg && NULL != reg->attr_info ) {
         char *info = alloca(event->info_length);
         event->info_fn(info, event->info_data, event->info_length);
         attribute_list = OTF2_AttributeList_New();
         const char *ptr = info;
-        for(int t = 0; t < regions[region].otf2_nb_attributes; t++) {
-            if( regions[region].attr_info[t].type > 0 ) {
-                switch( regions[region].attr_info[t].type ) {
+        for(int t = 0; t < reg->otf2_nb_attributes; t++) {
+            if( reg->attr_info[t].type > 0 ) {
+                switch( reg->attr_info[t].type ) {
                 case  OTF2_TYPE_UINT8:
-                    rc = OTF2_AttributeList_AddUint8(attribute_list, regions[region].attr_info[t].id, *(uint8_t*)ptr);
+                    rc = OTF2_AttributeList_AddUint8(attribute_list, reg->attr_info[t].id, *(uint8_t*)ptr);
                     ptr += sizeof(uint8_t);
                     break;
                 case OTF2_TYPE_UINT16:
-                    rc = OTF2_AttributeList_AddUint16(attribute_list, regions[region].attr_info[t].id, *(uint16_t*)ptr);
+                    rc = OTF2_AttributeList_AddUint16(attribute_list, reg->attr_info[t].id, *(uint16_t*)ptr);
                     ptr += sizeof(uint16_t);
                     break;
                 case OTF2_TYPE_UINT32:
-                    rc = OTF2_AttributeList_AddUint32(attribute_list, regions[region].attr_info[t].id, *(uint32_t*)ptr);
+                    rc = OTF2_AttributeList_AddUint32(attribute_list, reg->attr_info[t].id, *(uint32_t*)ptr);
                     ptr += sizeof(uint32_t);
                     break;
                 case OTF2_TYPE_UINT64:
-                    rc = OTF2_AttributeList_AddUint64(attribute_list, regions[region].attr_info[t].id, *(uint64_t*)ptr);
+                    rc = OTF2_AttributeList_AddUint64(attribute_list, reg->attr_info[t].id, *(uint64_t*)ptr);
                     ptr += sizeof(uint64_t);
                     break;
                 case OTF2_TYPE_INT8:
-                    rc = OTF2_AttributeList_AddInt8(attribute_list, regions[region].attr_info[t].id, *(int8_t*)ptr);
+                    rc = OTF2_AttributeList_AddInt8(attribute_list, reg->attr_info[t].id, *(int8_t*)ptr);
                     ptr += sizeof(int8_t);
                     break;
                 case OTF2_TYPE_INT16:
-                    rc = OTF2_AttributeList_AddInt16(attribute_list, regions[region].attr_info[t].id, *(int16_t*)ptr);
+                    rc = OTF2_AttributeList_AddInt16(attribute_list, reg->attr_info[t].id, *(int16_t*)ptr);
                     ptr += sizeof(int16_t);
                     break;
                 case OTF2_TYPE_INT32:
-                    rc = OTF2_AttributeList_AddInt32(attribute_list, regions[region].attr_info[t].id, *(int32_t*)ptr);
+                    rc = OTF2_AttributeList_AddInt32(attribute_list, reg->attr_info[t].id, *(int32_t*)ptr);
                     ptr += sizeof(int32_t);
                     break;
                 case OTF2_TYPE_INT64:
-                    rc = OTF2_AttributeList_AddInt64(attribute_list, regions[region].attr_info[t].id, *(int64_t*)ptr);
+                    rc = OTF2_AttributeList_AddInt64(attribute_list, reg->attr_info[t].id, *(int64_t*)ptr);
                     ptr += sizeof(int64_t);
                     break;
                 case OTF2_TYPE_FLOAT:
-                    rc = OTF2_AttributeList_AddFloat(attribute_list, regions[region].attr_info[t].id, *(float*)ptr);
+                    rc = OTF2_AttributeList_AddFloat(attribute_list, reg->attr_info[t].id, *(float*)ptr);
                     ptr += sizeof(float);
                     break;
                 case OTF2_TYPE_DOUBLE:
-                    rc = OTF2_AttributeList_AddDouble(attribute_list, regions[region].attr_info[t].id, *(double*)ptr);
+                    rc = OTF2_AttributeList_AddDouble(attribute_list, reg->attr_info[t].id, *(double*)ptr);
                     ptr += sizeof(double);
                     break;
                 default:
-                    parsec_warning("PaRSEC Profiling System: internal error, type %d unknown", regions[region].attr_info[t].type);
+                    parsec_warning("PaRSEC Profiling System: internal error, type %d unknown", reg->attr_info[t].type);
                     break;
                 }
             } else {
-                ptr += -regions[region].attr_info[t].type; /* Skip negative types: they are used to say how many bytes to skip */
+                ptr += -reg->attr_info[t].type; /* Skip negative types: they are used to say how many bytes to skip */
             }
         }
     }
@@ -855,21 +893,22 @@ static int otf2_dump( void )
 
         /* Define the dictionary */
         for(int r = 0; r < next_region; r++) {
-            if( NULL == regions[r].name ) {
+            parsec_profiling_region_t *reg = otf2_region(r);
+            if( NULL == reg || NULL == reg->name ) {
                 continue;
             }
             int nameid = next_otf2_global_strid();
-            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, nameid, regions[r].name );
+            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, nameid, reg->name );
             if(rc != OTF2_SUCCESS) {
                 parsec_warning("PaRSEC Profiling System: OTF2 Error -- %s (%s)", OTF2_Error_GetName(rc), OTF2_Error_GetDescription(rc));
             }
             int altnameid = next_otf2_global_strid();
-            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, altnameid, regions[r].alternative_name );
+            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, altnameid, reg->alternative_name );
             if(rc != OTF2_SUCCESS) {
                 parsec_warning("PaRSEC Profiling System: OTF2 Error -- %s (%s)", OTF2_Error_GetName(rc), OTF2_Error_GetDescription(rc));
             }
             int descid = next_otf2_global_strid();
-            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, descid, regions[r].description );
+            rc = OTF2_GlobalDefWriter_WriteString( global_def_writer, descid, reg->description );
             if(rc != OTF2_SUCCESS) {
                 parsec_warning("PaRSEC Profiling System: OTF2 Error -- %s (%s)", OTF2_Error_GetName(rc), OTF2_Error_GetDescription(rc));
             }
@@ -1064,9 +1103,10 @@ static int otf2_dump( void )
 static void otf2_fini( void )
 {
     otf2_dictionary_flush();
-    free(regions);
-    regions = NULL;
-    nbregions = 0;
+    for( int c = 0; c < PARSEC_OTF2_REGIONS_MAX_CHUNKS; c++ ) {
+        free(regions[c]);
+        regions[c] = NULL;
+    }
     next_attr_id = 0;
     thread_profiling_id = 0;
     next_strid = 1;
