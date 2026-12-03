@@ -293,6 +293,55 @@ typedef struct parsec_dep_spec_s {
 } parsec_dep_spec_t;
 
 /**
+ * Setters for the shape of a dependency ([shape = %{ ... %}]): each
+ * stores a field of one side of the spec and marks it as set.
+ */
+static inline void parsec_dep_type_set_arena(parsec_dep_type_spec_t *side, struct parsec_arena_s *arena)
+{
+    side->arena = arena;
+    side->set |= PARSEC_DEP_TYPE_ARENA;
+}
+
+static inline void parsec_dep_type_set_datatype(parsec_dep_type_spec_t *side, parsec_datatype_t datatype)
+{
+    side->datatype = datatype;
+    side->set |= PARSEC_DEP_TYPE_DATATYPE;
+}
+
+static inline void parsec_dep_type_set_count(parsec_dep_type_spec_t *side, uint64_t count)
+{
+    side->count = count;
+    side->set |= PARSEC_DEP_TYPE_COUNT;
+}
+
+static inline void parsec_dep_type_set_displ(parsec_dep_type_spec_t *side, int64_t displ)
+{
+    side->displ = displ;
+    side->set |= PARSEC_DEP_TYPE_DISPL;
+}
+
+/**
+ * The arena of an arena datatype (the PARSEC_<jdf>_<NAME>_ADT of a JDF) and the
+ * datatype it was registered with: the arena and the datatype of the old
+ * [type = NAME].
+ */
+static inline void parsec_dep_type_set_adt(parsec_dep_type_spec_t *side, const struct parsec_arena_datatype_s *adt)
+{
+    parsec_dep_type_set_arena(side, adt->arena);
+    parsec_dep_type_set_datatype(side, adt->opaque_dtt);
+}
+
+/**
+ * Receive the incoming data, whatever its size: from the size of the data in
+ * the context of the dependency (parsec_dep_auto_datatype and
+ * parsec_dep_auto_count), as elements of layout when it is a whole number of
+ * them, as bytes otherwise, into a buffer that holds exactly that
+ * (PARSEC_ARENA_AUTO). The four fields of the side are set.
+ */
+PARSEC_DECLSPEC void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, const parsec_dep_context_t *dep_ctx,
+                              parsec_datatype_t layout);
+
+/**
  * What a field the dependency did not set becomes.
  *  - NONE: no datatype, a count of 1, no displacement. A side that is not
  *    reshaped.

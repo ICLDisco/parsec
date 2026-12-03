@@ -80,10 +80,17 @@ typedef uint64_t jdf_warning_mask_t;
 #define JDF_WARN_REMOTE_MEM_REFERENCE    ((jdf_warning_mask_t)(1 <<  2))
 
 #define JDF_WARNINGS_ARE_ERROR           (jdf_warning_mask_t)(1 <<  3)
+#define JDF_WARN_DEPRECATED              ((jdf_warning_mask_t)(1 <<  4))
 
 #define JDF_WARNINGS_DISABLED_BY_DEFAULT (JDF_WARNINGS_ARE_ERROR)
 #define JDF_ALL_WARNINGS                 ((jdf_warning_mask_t)~JDF_WARNINGS_DISABLED_BY_DEFAULT)
 int jdf_sanity_checks( jdf_warning_mask_t mask );
+
+/**
+ * The properties of a dependency that describe its data field by field. They
+ * are replaced by the shape, [shape = %{ ... %}], with which they cannot be used.
+ */
+extern const char *jdf_deprecated_keywords[];  /**< NULL terminated */
 
 #define DEP_MANAGEMENT_DYNAMIC_HASH_TABLE_STRING "dynamic-hash-table"
 #define DEP_MANAGEMENT_DYNAMIC_HASH_TABLE 1
@@ -331,6 +338,11 @@ struct jdf_dep {
     jdf_datatransfer_type_t  datatype_local;      /**< type reshaping */
     jdf_datatransfer_type_t  datatype_remote;     /**< type for packing & sending to a remote */
     jdf_datatransfer_type_t  datatype_data;       /**< type applied to the data collection when reading or writing */
+    uint32_t                 old_keywords;        /**< the deprecated keywords the dependency uses: bit i is
+                                                   *   jdf_deprecated_keywords[i] */
+    struct jdf_expr         *shape;               /**< [shape = %{ ... %}]: inline C code that describes the data of the
+                                                   *   dependency, instead of the type, layout, count and displ properties.
+                                                   *   NULL when these are used. */
     jdf_dep_flags_t          dep_flags;           /**< flags (see JDF_DEP_* above) */
     uint8_t                  dep_index;           /**< the index of the dependency in the context of the function */
     uint8_t                  dep_datatype_index;  /**< the smallest index of all dependencies
@@ -575,6 +587,7 @@ void jdf_expr_mark_dep_context(jdf_expr_t *expr);
 #define PARSEC_RETURN_TYPE_DOUBLE               3
 #define PARSEC_RETURN_TYPE_ARENA_DATATYPE_T     4
 #define PARSEC_INLINE_WITH_TASK                 5
+#define PARSEC_RETURN_TYPE_DEP_SHAPE            6  /**< the shape of a dependency: fills a parsec_dep_spec_t */
 
 static inline char* enum_type_name(int type)
 {

@@ -1,0 +1,85 @@
+extern "C" %{
+/* The same test as remote_read_reshape.jdf, whose dependencies are described by shapes */
+/*
+ * Copyright (c) 2017-2022 The University of Tennessee and The University
+ *                         of Tennessee Research Foundation. All rights
+ *                         reserved.
+ */
+#include "parsec/data_dist/matrix/matrix.h"
+
+    /*************************
+     * Remote reshape on read
+     * When using [type] when reading from the matrix, a new datacopy with the correct
+     * shape is created and passed to successors.
+     * Thus, only the lower part of original tiles is set to 0.
+     *************************/
+
+
+%}
+
+descA  [type = "parsec_tiled_matrix_t*"]
+
+/**************************************************
+ *                       READ_A                   *
+ **************************************************/
+READ_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- descA(m, k)       [ shape = %{
+            parsec_dep_type_set_adt(&spec->data, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT);
+            parsec_dep_type_set_adt(&spec->task, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT);
+          %} ]
+     -> A SET_ZEROS(k, m)
+
+BODY
+{
+}
+END
+
+/**************************************************
+ *                     SET_ZEROS                  *
+ **************************************************/
+SET_ZEROS(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A READ_A(k, m)   [ shape = %{
+            parsec_dep_type_set_adt(&spec->data, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT);
+          %} ]
+     -> A WRITE_A(k, m)
+
+BODY
+{
+    memset( A, 0, sizeof(int)*descA->mb*descA->nb);
+}
+END
+
+/**************************************************
+ *                       WRITE_A                  *
+ **************************************************/
+WRITE_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A SET_ZEROS(m, k) [ shape = %{
+            parsec_dep_type_set_adt(&spec->data, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT);
+          %} ]
+     -> descA(m, k)       [ shape = %{
+            parsec_dep_type_set_datatype(&spec->task, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT->opaque_dtt);
+            parsec_dep_type_set_datatype(&spec->data, PARSEC_shape_remote_read_reshape_LOWER_TILE_ADT->opaque_dtt);
+          %} ]
+BODY
+{
+}
+END
+
