@@ -6016,7 +6016,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 "%s"
                 "%s    }\n"
                 "%s    data.data_future  = NULL;\n"
-                "%s    assert( data.local.src_count > 0 );\n"
+                "%s    assert( data.local.from.count > 0 );\n"
                 "%s    parsec_remote_dep_memcpy(es,\n"
                 "%s                            this_task->taskpool,\n"
                 "%s                            parsec_data_get_copy(data_of_%s(%s), 0),\n"
@@ -6263,9 +6263,9 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                            dump_local_assignments, &ai, "", "  ", "\n", "\n"));
 
     coutput("  data->local.arena = data->remote.arena = NULL;\n"
-            "  data->local.src_datatype  = data->local.dst_datatype = PARSEC_DATATYPE_NULL;\n"
-            "  data->local.src_count     = data->local.dst_count = 0;\n"
-            "  data->local.src_displ     = data->local.dst_displ = 0;\n"
+            "  data->local.from.datatype  = data->local.to.datatype = PARSEC_DATATYPE_NULL;\n"
+            "  data->local.from.count     = data->local.to.count = 0;\n"
+            "  data->local.from.displ     = data->local.to.displ = 0;\n"
             "  data->data_future  = NULL;\n");
     /* First time we generate the IN flows and then we do a second pass and generate the rest of the flows */
     type = JDF_DEP_FLOW_IN;
@@ -6364,9 +6364,9 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
         coutput(" no_mask_match:\n");
 
     coutput("  data->data                             = NULL;\n"
-            "  data->remote.src_datatype = data->remote.dst_datatype = PARSEC_DATATYPE_NULL;\n"
-            "  data->remote.src_count    = data->remote.dst_count = 0;\n"
-            "  data->remote.src_displ    = data->remote.dst_displ = 0;\n"
+            "  data->remote.from.datatype = data->remote.to.datatype = PARSEC_DATATYPE_NULL;\n"
+            "  data->remote.from.count    = data->remote.to.count = 0;\n"
+            "  data->remote.from.displ    = data->remote.to.displ = 0;\n"
             "  data->data_future  = NULL;\n"
             "  (*flow_mask) = 0;  /* nothing left */\n"
             "%s"

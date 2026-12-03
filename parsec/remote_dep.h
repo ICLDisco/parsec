@@ -77,14 +77,20 @@ typedef struct remote_dep_wire_get_s {
     parsec_ce_mem_reg_handle_t remote_memory_handle;
 } remote_dep_wire_get_t;
 
+/**
+ * A memory layout: count elements of datatype, starting displ bytes after the
+ * pointer of the data copy.
+ */
+typedef struct parsec_dep_layout_s {
+    parsec_datatype_t          datatype;
+    uint64_t                   count;
+    int64_t                    displ;
+} parsec_dep_layout_t;
+
 struct parsec_dep_type_description_s {
     struct parsec_arena_s     *arena;
-    parsec_datatype_t          src_datatype;
-    uint64_t                   src_count;
-    int64_t                    src_displ;
-    parsec_datatype_t          dst_datatype;
-    uint64_t                   dst_count;
-    int64_t                    dst_displ;
+    parsec_dep_layout_t        from;
+    parsec_dep_layout_t        to;
 };
 
 /**
@@ -201,7 +207,7 @@ extern parsec_execution_stream_t parsec_comm_es;
 
 /**
  * The number of elements of remote->arena that hold what the description
- * receives (dst_displ, then dst_count elements of dst_datatype). An arena
+ * receives (to.displ, then to.count elements of to.datatype). An arena
  * counts in elements of its own size, while the description counts in
  * elements of its datatype: the two only agree when the datatype spans exactly
  * one arena element. A tile arena holds a short receive in one element, an
@@ -279,7 +285,7 @@ typedef enum {
 
 /**
  * Store a dependency into a description: from is the source triple
- * (src_datatype, src_count, src_displ), to the destination one, and the arena
+ * (from.datatype, from.count, from.displ), to the destination one, and the arena
  * is the one of to (none when it did not set one). Each side completes what
  * it did not set with its default, from its copy. The same side may be given
  * for both.
@@ -402,12 +408,12 @@ void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
 /* check if this data description represents a CTL dependency */
 #define parsec_is_CTL_dep(PDEP_DATA_DESC)\
     ((NULL == (PDEP_DATA_DESC)->data) \
-     && (PARSEC_DATATYPE_NULL == (PDEP_DATA_DESC)->remote.src_datatype) \
-     && (0 == (PDEP_DATA_DESC)->remote.src_count))
+     && (PARSEC_DATATYPE_NULL == (PDEP_DATA_DESC)->remote.from.datatype) \
+     && (0 == (PDEP_DATA_DESC)->remote.from.count))
 
 /* set this data description to CTL dependency */
 #define parsec_set_CTL_dep(PDEP_DATA_DESC)\
-    { (PDEP_DATA_DESC)->data = NULL; (PDEP_DATA_DESC)->remote.src_datatype = PARSEC_DATATYPE_NULL; (PDEP_DATA_DESC)->remote.src_count=0; }
+    { (PDEP_DATA_DESC)->data = NULL; (PDEP_DATA_DESC)->remote.from.datatype = PARSEC_DATATYPE_NULL; (PDEP_DATA_DESC)->remote.from.count=0; }
 
 
 /** @} */

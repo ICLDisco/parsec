@@ -245,15 +245,15 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
             if( NULL != adt ) {
                 // Not all programs need to define types for each flow: they might not create a communication.
                 data.remote.arena = adt->arena;
-                data.remote.src_datatype = data.remote.dst_datatype = adt->opaque_dtt;
+                data.remote.from.datatype = data.remote.to.datatype = adt->opaque_dtt;
             }
-            data.remote.src_count = data.remote.dst_count = 1;
-            data.remote.src_displ = data.remote.dst_displ = 0;
+            data.remote.from.count = data.remote.to.count = 1;
+            data.remote.from.displ = data.remote.to.displ = 0;
 
             data.data_future = NULL;
             data.local.arena  = NULL;
-            data.local.src_datatype = data.local.dst_datatype = PARSEC_DATATYPE_NULL;
-            data.local.src_count = data.local.dst_count = data.local.src_displ = data.local.dst_displ = 0;
+            data.local.from.datatype = data.local.to.datatype = PARSEC_DATATYPE_NULL;
+            data.local.from.count = data.local.to.count = data.local.from.displ = data.local.to.displ = 0;
 
             desc_flow_index = (DESC_OF(current_task, current_dep))->flow_index;
             desc_op_type = (FLOW_OF(current_desc, desc_flow_index)->op_type & PARSEC_GET_OP_TYPE);

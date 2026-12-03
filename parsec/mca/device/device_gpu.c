@@ -151,7 +151,7 @@ parsec_device_gpu_ensure_host_mirror(parsec_execution_stream_t *es,
         return NULL;
     }
 
-    cpu_copy = parsec_data_copy_new(original, 0, lookup.datatype.remote.dst_datatype,
+    cpu_copy = parsec_data_copy_new(original, 0, lookup.datatype.remote.to.datatype,
                                     PARSEC_DATA_FLAG_PARSEC_OWNED |
                                     PARSEC_DATA_FLAG_PARSEC_MANAGED |
                                     PARSEC_DATA_FLAG_ARENA);
@@ -160,7 +160,7 @@ parsec_device_gpu_ensure_host_mirror(parsec_execution_stream_t *es,
     }
     rc = parsec_arena_allocate_device_private(cpu_copy, lookup.datatype.remote.arena,
                                               parsec_dep_type_arena_count(&lookup.datatype.remote), 0,
-                                              lookup.datatype.remote.dst_datatype);
+                                              lookup.datatype.remote.to.datatype);
     if( PARSEC_SUCCESS != rc ) {
         PARSEC_DATA_COPY_RELEASE(cpu_copy);
         return NULL;

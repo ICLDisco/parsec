@@ -89,10 +89,10 @@ parsec_reshape_check_match_datatypes(parsec_base_future_t* future, ...)
     parsec_dep_data_description_t *target = va_arg(ap, parsec_dep_data_description_t *);
     va_end(ap);
 
-    return ( (( parsec_type_match(tracked_data_match[0], target->local.src_datatype) == PARSEC_SUCCESS ) /*Same reshaping*/
-               && ( parsec_type_match(tracked_data_match[1], target->local.dst_datatype) == PARSEC_SUCCESS ))
-           || ((PARSEC_DATATYPE_NULL == target->local.src_datatype) /*Default tracked data*/
-               && (PARSEC_DATATYPE_NULL == target->local.dst_datatype)) );
+    return ( (( parsec_type_match(tracked_data_match[0], target->local.from.datatype) == PARSEC_SUCCESS ) /*Same reshaping*/
+               && ( parsec_type_match(tracked_data_match[1], target->local.to.datatype) == PARSEC_SUCCESS ))
+           || ((PARSEC_DATATYPE_NULL == target->local.from.datatype) /*Default tracked data*/
+               && (PARSEC_DATATYPE_NULL == target->local.to.datatype)) );
 }
 
 /**
@@ -125,20 +125,20 @@ parsec_new_reshape_promise(parsec_dep_data_description_t* data,
     future_in_data->data = data->data;
     future_in_data->local = &storage->local;
     future_in_data->local->arena        = data->local.arena;
-    future_in_data->local->src_datatype = data->local.src_datatype;
-    future_in_data->local->src_count    = data->local.src_count;
-    future_in_data->local->src_displ    = data->local.src_displ;
-    future_in_data->local->dst_datatype = data->local.dst_datatype;
-    future_in_data->local->dst_count    = data->local.dst_count;
-    future_in_data->local->dst_displ    = data->local.dst_displ;
+    future_in_data->local->from.datatype = data->local.from.datatype;
+    future_in_data->local->from.count    = data->local.from.count;
+    future_in_data->local->from.displ    = data->local.from.displ;
+    future_in_data->local->to.datatype = data->local.to.datatype;
+    future_in_data->local->to.count    = data->local.to.count;
+    future_in_data->local->to.displ    = data->local.to.displ;
     if(type == PARSEC_UNFULFILLED_RESHAPE_PROMISE) {
-        match_data[0]                       = data->local.src_datatype;
-        match_data[1]                       = data->local.dst_datatype;
+        match_data[0]                       = data->local.from.datatype;
+        match_data[1]                       = data->local.to.datatype;
     } else {
         match_data[0] = match_data[1]       = future_in_data->data->dtt;
         /* JDF generated code set up src & dst to PARSEC_DATATYPE_NULL
          * to indicate no type on dependency. Correct for possible nested reshapes. */
-        future_in_data->local->src_datatype = future_in_data->local->dst_datatype = future_in_data->data->dtt;
+        future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->dtt;
     }
 
 #ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
@@ -163,7 +163,7 @@ parsec_new_reshape_promise(parsec_dep_data_description_t* data,
  * Callback routine to set up a nested reshape future.
  *
  * @param[inout] future nested datacopy_future that is being created new future
- * will reshape from old_future.src_datatype to cb_data_in.dst_datatype.
+ * will reshape from old_future.from.datatype to cb_data_in.to.datatype.
  * @param[in]    old future from which derive.
  * @param[in]    cb_data_in pointer to the data parsec_dep_data_description_t that
  * used to get_or_trigger the future. Contains the specifications of the reshaping.
@@ -182,13 +182,13 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
     data->data = data_src; /* set the input datacopy for the reshape */
 
     /* Save specs from JDF to update matched data */
-    parsec_datatype_t match_d0 = data->local.src_datatype;
-    parsec_datatype_t match_d1 = data->local.dst_datatype;
+    parsec_datatype_t match_d0 = data->local.from.datatype;
+    parsec_datatype_t match_d1 = data->local.to.datatype;
 
     /* Update src type with the one from the previous output dep */
-    data->local.src_datatype = old_cb_data_in->local->src_datatype;
-    data->local.src_count    = old_cb_data_in->local->src_count;
-    data->local.src_displ    = old_cb_data_in->local->src_displ;
+    data->local.from.datatype = old_cb_data_in->local->from.datatype;
+    data->local.from.count    = old_cb_data_in->local->from.count;
+    data->local.from.displ    = old_cb_data_in->local->from.displ;
     *future = parsec_new_reshape_promise(data, PARSEC_UNFULFILLED_RESHAPE_PROMISE);
 
     /*However the match data has to match the one pass as arg */
@@ -203,14 +203,14 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
     char type_name_src[MAX_TASK_STRLEN] = "NULL";
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
     int len;
-    if(data->local.src_datatype != PARSEC_DATATYPE_NULL)
-        MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
-    if(data->local.dst_datatype != PARSEC_DATATYPE_NULL)
-        MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
+    if(data->local.from.datatype != PARSEC_DATATYPE_NULL)
+        MPI_Type_get_name(data->local.from.datatype, type_name_src, &len);
+    if(data->local.to.datatype != PARSEC_DATATYPE_NULL)
+        MPI_Type_get_name(data->local.to.datatype, type_name_dst, &len);
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "RESHAPE_PROMISE CREATE %s %s [%p:..:%p -> ..:%p] fut %p dtt %s -> %s",
                          type_string, orig_string, data_src, data_src->dtt,
-                         data->local.dst_datatype,
+                         data->local.to.datatype,
                          *future, type_name_src, type_name_dst);
 #endif  /* (defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID)) && defined(PARSEC_HAVE_MPI) */
 }
@@ -445,7 +445,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     parsec_release_dep_fct_arg_t *arg = (parsec_release_dep_fct_arg_t *)param;
 
     if( (data->data == NULL) /* NULL data, can this happened apart from the tests?*/
-       || (data->local.src_count == 0) /* CTL FLOW*/){
+       || (data->local.from.count == 0) /* CTL FLOW*/){
         return PARSEC_ITERATE_CONTINUE;
     }
 
@@ -453,8 +453,8 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
      * (Don't force user to defined a datatype if no distributed run.
      *  e.g. tests/interfaces/ptg/compiler_checks/write_check ) */
     assert( (data->data->dtt != PARSEC_DATATYPE_NULL)
-            || ((data->local.dst_datatype == data->data->dtt)
-               && (data->local.src_datatype == data->data->dtt)));
+            || ((data->local.to.datatype == data->data->dtt)
+               && (data->local.from.datatype == data->data->dtt)));
 
 #ifndef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
     if (dst_rank != es->virtual_process->parsec_context->my_rank){
@@ -473,7 +473,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
         if( parsec_type_match(data->data->dtt, PARSEC_DATATYPE_PACKED) != PARSEC_SUCCESS){
             /* Data has been received with the expected remote type of the
              * successor contained on data->data->dtt. */
-            data->local.dst_datatype = data->local.src_datatype = data->data->dtt;
+            data->local.to.datatype = data->local.from.datatype = data->data->dtt;
         } else {
             /* Packed data because multiple unpacking alternatives at reception. */
             const parsec_task_class_t* fct = newcontext->task_class;
@@ -489,9 +489,9 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
                 parsec_fatal("Unable to find unpacking datatype.");
             }
             data->local = aux_data.remote;
-            data->local.src_datatype = PARSEC_DATATYPE_PACKED;
-            data->local.src_displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
-            dsize = parsec_reshape_packed_size(aux_data.remote.dst_count, aux_data.remote.dst_datatype);
+            data->local.from.datatype = PARSEC_DATATYPE_PACKED;
+            data->local.from.displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
+            dsize = parsec_reshape_packed_size(aux_data.remote.to.count, aux_data.remote.to.datatype);
             /* A successor may declare more than the producer sent (a padded
              * receive). Its buffer keeps the declared size, but only what the
              * packed copy holds can be unpacked into it: all the bytes held,
@@ -500,7 +500,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             if( (dsize > 0) && ((size_t)dsize > data->data->original->span) ) {
                 dsize = (int)data->data->original->span;
             }
-            data->local.src_count = dsize;
+            data->local.from.count = dsize;
 
             /* Check if the previous future set up on iterate successor is tracking the same
              * data with the same reshaping. This can not be the case when after a reception,
@@ -518,8 +518,8 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
                                                                data->data_future->cb_match_data_in, data)) ||
                     (NULL == prev) || (NULL == prev->local) ||
                     (prev->local->arena != data->local.arena) ||
-                    (prev->local->dst_count != data->local.dst_count) ||
-                    (prev->local->dst_displ != data->local.dst_displ) ) {
+                    (prev->local->to.count != data->local.to.count) ||
+                    (prev->local->to.displ != data->local.to.displ) ) {
                     data->data_future = NULL;
                 }
             }
@@ -527,8 +527,8 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     }
 
 
-    if(    ( parsec_type_match(data->local.dst_datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
-        || ( parsec_type_match(data->local.dst_datatype, data->data->dtt) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
+    if(    ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
+        || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
     {
         promise_type = PARSEC_FULFILLED_RESHAPE_PROMISE;
     }else{
@@ -575,14 +575,14 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
     char type_name_data[MAX_TASK_STRLEN] = "NULL";
     int len;
-    if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
-    if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
+    if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.from.datatype, type_name_src, &len);
+    if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.to.datatype, type_name_dst, &len);
     if(data->data->dtt!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->data->dtt, type_name_data, &len);
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE CREATE %s %s %s [%p:%s:%p -> %s:%p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
                          es->th_id, type_string, side_string, orig_string, data->data, tmpo, data->data->dtt,
-                         tmpt, data->local.dst_datatype,
+                         tmpt, data->local.to.datatype,
                          dep->belongs_to->flow_index,
                          data->data_future,
                          (setup_repo == successor_repo)? "SUCC_REPO" : "PRED_REPO", setup_repo, setup_repo_key, type_name_src, type_name_dst, type_name_data);
@@ -656,14 +656,14 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
         char type_name_dst[MAX_TASK_STRLEN] = "NULL";
         char type_name_data[MAX_TASK_STRLEN] = "NULL";
         int len;
-        if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
-        if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
+        if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.from.datatype, type_name_src, &len);
+        if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.to.datatype, type_name_dst, &len);
         if(data->data->dtt!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->data->dtt, type_name_data, &len);
 
         PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                              "th%d RESHAPE_PROMISE CREATE %s %s [%s:%p:%p -> %p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
                              es->th_id, "UNFULFILLED", "LOCAL INLINE", task_name, data->data, data->data->dtt,
-                             data->local.dst_datatype,
+                             data->local.to.datatype,
                              dep_flow_index,
                              data->data_future,
                              "CURR_REPO", setup_repo, setup_repo_key, type_name_src, type_name_dst, type_name_data);
@@ -738,7 +738,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
     }
 
     if( ( data->local.arena == NULL ) /*No reshaping dtt on dep -> default*/
-       || ( parsec_type_match(data->local.dst_datatype, data->data->dtt) == PARSEC_SUCCESS) )/* Same dtt: no reshaping */
+       || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )/* Same dtt: no reshaping */
     {
         return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
     }

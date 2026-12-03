@@ -117,9 +117,9 @@ void parsec_dep_type_apply(parsec_dep_type_description_t *description,
 {
     description->arena = (to->set & PARSEC_DEP_TYPE_ARENA) ? to->arena : NULL;
     parsec_dep_type_complete(from, from_default, from_copy,
-                             &description->src_datatype, &description->src_count, &description->src_displ);
+                             &description->from.datatype, &description->from.count, &description->from.displ);
     parsec_dep_type_complete(to, to_default, to_copy,
-                             &description->dst_datatype, &description->dst_count, &description->dst_displ);
+                             &description->to.datatype, &description->to.count, &description->to.displ);
 }
 
 size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote)
@@ -127,19 +127,19 @@ size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote)
     ptrdiff_t lb = 0, extent = 0, true_lb = 0, true_extent = 0;
     size_t bytes, count;
 
-    if( (NULL == remote->arena) || (0 == remote->dst_count) ||
-        (PARSEC_SUCCESS != parsec_type_extent(remote->dst_datatype, &lb, &extent)) ||
-        (extent <= 0) || (remote->dst_displ < 0) ) {
-        return remote->dst_count;
+    if( (NULL == remote->arena) || (0 == remote->to.count) ||
+        (PARSEC_SUCCESS != parsec_type_extent(remote->to.datatype, &lb, &extent)) ||
+        (extent <= 0) || (remote->to.displ < 0) ) {
+        return remote->to.count;
     }
     if( lb < 0 ) lb = 0;  /* data before the buffer is not ours to size */
     /* element i of the datatype spans [lb + i * extent, lb + (i + 1) * extent) */
-    bytes = (size_t)remote->dst_displ + (size_t)lb + remote->dst_count * (size_t)extent;
+    bytes = (size_t)remote->to.displ + (size_t)lb + remote->to.count * (size_t)extent;
     /* but its data spans [i * extent + true_lb, i * extent + true_lb + true_extent),
      * which goes further for a datatype resized below its data */
-    if( (PARSEC_SUCCESS == parsec_type_true_extent(remote->dst_datatype, &true_lb, &true_extent)) &&
+    if( (PARSEC_SUCCESS == parsec_type_true_extent(remote->to.datatype, &true_lb, &true_extent)) &&
         (true_extent > 0) && (true_lb + true_extent > 0) ) {
-        size_t end = (size_t)remote->dst_displ + (remote->dst_count - 1) * (size_t)extent +
+        size_t end = (size_t)remote->to.displ + (remote->to.count - 1) * (size_t)extent +
                      (size_t)(true_lb + true_extent);
         if( end > bytes ) bytes = end;
     }
@@ -243,9 +243,9 @@ void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
      * for, so it only carries over to the one we got while the two agree on a
      * layout; otherwise the substitute has to be described by its own. */
     if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    desc->src_datatype = to->dtt;
-    desc->src_count    = 1;
-    desc->src_displ    = 0;
+    desc->from.datatype = to->dtt;
+    desc->from.count    = 1;
+    desc->from.displ    = 0;
 }
 
 int
@@ -353,13 +353,13 @@ inline void remote_deps_free(parsec_remote_deps_t* deps)
 #if defined(PARSEC_DEBUG_PARANOID)
         deps->output[k].data.data   = NULL;
         deps->output[k].data.local.arena  = NULL;
-        deps->output[k].data.local.src_displ = deps->output[k].data.local.dst_displ = 0xFFFFFFFF;
-        deps->output[k].data.local.src_datatype = deps->output[k].data.local.dst_datatype = PARSEC_DATATYPE_NULL;
-        deps->output[k].data.local.src_count = deps->output[k].data.local.dst_count = -1;
+        deps->output[k].data.local.from.displ = deps->output[k].data.local.to.displ = 0xFFFFFFFF;
+        deps->output[k].data.local.from.datatype = deps->output[k].data.local.to.datatype = PARSEC_DATATYPE_NULL;
+        deps->output[k].data.local.from.count = deps->output[k].data.local.to.count = -1;
         deps->output[k].data.remote.arena  = NULL;
-        deps->output[k].data.remote.src_displ = deps->output[k].data.remote.dst_displ = 0xFFFFFFFF;
-        deps->output[k].data.remote.src_datatype = deps->output[k].data.remote.dst_datatype = PARSEC_DATATYPE_NULL;
-        deps->output[k].data.remote.src_count = deps->output[k].data.remote.dst_count = -1;
+        deps->output[k].data.remote.from.displ = deps->output[k].data.remote.to.displ = 0xFFFFFFFF;
+        deps->output[k].data.remote.from.datatype = deps->output[k].data.remote.to.datatype = PARSEC_DATATYPE_NULL;
+        deps->output[k].data.remote.from.count = deps->output[k].data.remote.to.count = -1;
 #endif
     }
     PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream, "remote_deps_free: %p mask %x", deps, deps->outgoing_mask);
@@ -621,9 +621,7 @@ int parsec_remote_dep_propagate(parsec_execution_stream_t* es,
             parsec_dep_type_description_t *remote = &deps->output[k].data.remote;
 
             if( !((1U << k) & propagation_mask) || (NULL == deps->output[k].data.data) ) continue;
-            remote->src_datatype = remote->dst_datatype;
-            remote->src_count    = remote->dst_count;
-            remote->src_displ    = remote->dst_displ;
+            remote->from = remote->to;
         }
     } else {
         /* If I am not the root of the collective I must rebuild the same

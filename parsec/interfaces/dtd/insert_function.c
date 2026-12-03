@@ -2208,12 +2208,12 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
 {
     parsec_arena_datatype_t *adt;
     (void)es; (void)parent_task;
-    data->remote.src_count = data->remote.dst_count = 1;
-    data->remote.src_displ = data->remote.dst_displ = 0;
+    data->remote.from.count = data->remote.to.count = 1;
+    data->remote.from.displ = data->remote.to.displ = 0;
     data->data_future = NULL;
     data->local.arena = NULL;
-    data->local.src_datatype = data->local.dst_datatype = PARSEC_DATATYPE_NULL;
-    data->local.src_count = data->local.dst_count = data->local.src_displ = data->local.dst_displ = 0;
+    data->local.from.datatype = data->local.to.datatype = PARSEC_DATATYPE_NULL;
+    data->local.from.count = data->local.to.count = data->local.from.displ = data->local.to.displ = 0;
 
     int i;
     for( i = 0; i < this_task->task_class->nb_flows; i++ ) {
@@ -2226,7 +2226,7 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
                              i, arena_index);
             }
             data->remote.arena = adt->arena;
-            data->remote.src_datatype = data->remote.dst_datatype = adt->opaque_dtt;
+            data->remote.from.datatype = data->remote.to.datatype = adt->opaque_dtt;
             (*flow_mask) &= ~(1U << i);
             return PARSEC_HOOK_RETURN_NEXT;
         }
@@ -2234,9 +2234,9 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
 
     data->remote.arena = NULL;
     data->data = NULL;
-    data->remote.src_datatype = data->remote.dst_datatype = PARSEC_DATATYPE_NULL;
-    data->remote.src_count = data->remote.dst_count = 0;
-    data->remote.src_displ = data->remote.dst_displ = 0;
+    data->remote.from.datatype = data->remote.to.datatype = PARSEC_DATATYPE_NULL;
+    data->remote.from.count = data->remote.to.count = 0;
+    data->remote.from.displ = data->remote.to.displ = 0;
 
     (*flow_mask) = 0;           /* nothing left */
 

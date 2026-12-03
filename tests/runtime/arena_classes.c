@@ -258,11 +258,11 @@ int main(int argc, char **argv)
             PARSEC_CHECK_ERROR(rc, "parsec_arena_construct");
             memset(&d, 0, sizeof(d));
             d.arena = tile;
-            d.dst_datatype = rcol;
-            d.dst_count = (uint64_t)nb;
+            d.to.datatype = rcol;
+            d.to.count = (uint64_t)nb;
             EXPECT(1 == parsec_dep_type_arena_count(&d), "%d interleaved columns take %zu tiles, expected 1",
                    nb, parsec_dep_type_arena_count(&d));
-            d.dst_count = (uint64_t)nb + 1;
+            d.to.count = (uint64_t)nb + 1;
             EXPECT(2 == parsec_dep_type_arena_count(&d), "%d interleaved columns take %zu tiles, expected 2",
                    nb + 1, parsec_dep_type_arena_count(&d));
             PARSEC_OBJ_RELEASE(tile);
