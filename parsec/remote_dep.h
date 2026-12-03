@@ -224,11 +224,71 @@ PARSEC_DECLSPEC uint64_t          parsec_dep_auto_count(const parsec_dep_context
  * dependency sends the copy as its own datatype, count times. A copy received
  * with [type = AUTO] holds its data as span / extent elements of its
  * datatype: a count of 1 sends all of them, so that data forwarded from a
- * READ flow arrives whole. Any other copy or count is sent as given. The
- * generated code calls it only for the default count: an explicit
- * count_remote, 1 included, is sent as written.
+ * READ flow arrives whole. Any other copy or count is sent as given.
+ * parsec_dep_type_apply() calls it for the default count of a side with the
+ * PARSEC_DEP_DEFAULT_COPY_ALL default: an explicit count, 1 included, is sent
+ * as written.
  */
 PARSEC_DECLSPEC uint64_t          parsec_dep_copy_count(const parsec_data_copy_t *copy, uint64_t count);
+
+/**
+ * What a dependency says about the memory of one side of the data, and which
+ * of it: the fields in the set mask are the ones the dependency initialized,
+ * the others are left to the runtime defaults (parsec_dep_default_t).
+ */
+typedef enum {
+    PARSEC_DEP_TYPE_ARENA    = 1 << 0,
+    PARSEC_DEP_TYPE_DATATYPE = 1 << 1,
+    PARSEC_DEP_TYPE_COUNT    = 1 << 2,
+    PARSEC_DEP_TYPE_DISPL    = 1 << 3
+} parsec_dep_type_field_t;
+
+typedef struct parsec_dep_type_spec_s {
+    uint32_t               set;       /**< mask of parsec_dep_type_field_t */
+    struct parsec_arena_s *arena;
+    parsec_datatype_t      datatype;
+    uint64_t               count;
+    int64_t                displ;
+} parsec_dep_type_spec_t;
+
+/**
+ * The two sides of a dependency: where the data is (the buffer that is sent or
+ * received, or the tile of a data collection), and what the task is handed (or
+ * hands over). They differ when the dependency reshapes the data.
+ */
+typedef struct parsec_dep_spec_s {
+    parsec_dep_type_spec_t data;
+    parsec_dep_type_spec_t task;
+} parsec_dep_spec_t;
+
+/**
+ * What a field the dependency did not set becomes.
+ *  - NONE: no datatype, a count of 1, no displacement. A side that is not
+ *    reshaped.
+ *  - COPY: the datatype of the data copy (none without a copy), a count of 1.
+ *  - COPY_ALL: as COPY, but a count that was not set either is the number of
+ *    elements the copy holds (parsec_dep_copy_count), so that a copy received
+ *    with [type = AUTO] is sent whole. It only applies when the datatype
+ *    comes from the copy: a count next to a datatype of its own is taken as it is.
+ */
+typedef enum {
+    PARSEC_DEP_DEFAULT_NONE,
+    PARSEC_DEP_DEFAULT_COPY,
+    PARSEC_DEP_DEFAULT_COPY_ALL
+} parsec_dep_default_t;
+
+/**
+ * Store a dependency into a description: from is the source triple
+ * (src_datatype, src_count, src_displ), to the destination one, and the arena
+ * is the one of to (none when it did not set one). Each side completes what
+ * it did not set with its default, from its copy. The same side may be given
+ * for both.
+ */
+PARSEC_DECLSPEC void parsec_dep_type_apply(parsec_dep_type_description_t *description,
+                           const parsec_dep_type_spec_t *from, parsec_dep_default_t from_default,
+                           const parsec_data_copy_t *from_copy,
+                           const parsec_dep_type_spec_t *to, parsec_dep_default_t to_default,
+                           const parsec_data_copy_t *to_copy);
 extern int parsec_param_comm_thread_multiple;
 
 #ifdef DISTRIBUTED

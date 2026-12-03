@@ -82,6 +82,46 @@ uint64_t parsec_dep_copy_count(const parsec_data_copy_t *copy, uint64_t count)
     return (copy->original->span > (size_t)extent) ? copy->original->span / (size_t)extent : 1;
 }
 
+/* The side of a dependency, complete: what it set, and the default of what it did not */
+static void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, parsec_dep_default_t policy,
+                                     const parsec_data_copy_t *copy,
+                                     parsec_datatype_t *datatype, uint64_t *count, int64_t *displ)
+{
+    int datatype_from_copy = 0;
+
+    if( spec->set & PARSEC_DEP_TYPE_DATATYPE ) {
+        *datatype = spec->datatype;
+    } else if( PARSEC_DEP_DEFAULT_NONE == policy ) {
+        *datatype = PARSEC_DATATYPE_NULL;
+    } else {
+        *datatype = (NULL != copy) ? copy->dtt : PARSEC_DATATYPE_NULL;
+        datatype_from_copy = 1;
+    }
+
+    if( spec->set & PARSEC_DEP_TYPE_COUNT ) {
+        *count = spec->count;
+    } else if( datatype_from_copy && (PARSEC_DEP_DEFAULT_COPY_ALL == policy) ) {
+        *count = parsec_dep_copy_count(copy, 1);
+    } else {
+        *count = 1;
+    }
+
+    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : 0;
+}
+
+void parsec_dep_type_apply(parsec_dep_type_description_t *description,
+                           const parsec_dep_type_spec_t *from, parsec_dep_default_t from_default,
+                           const parsec_data_copy_t *from_copy,
+                           const parsec_dep_type_spec_t *to, parsec_dep_default_t to_default,
+                           const parsec_data_copy_t *to_copy)
+{
+    description->arena = (to->set & PARSEC_DEP_TYPE_ARENA) ? to->arena : NULL;
+    parsec_dep_type_complete(from, from_default, from_copy,
+                             &description->src_datatype, &description->src_count, &description->src_displ);
+    parsec_dep_type_complete(to, to_default, to_copy,
+                             &description->dst_datatype, &description->dst_count, &description->dst_displ);
+}
+
 size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote)
 {
     ptrdiff_t lb = 0, extent = 0, true_lb = 0, true_extent = 0;
