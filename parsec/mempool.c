@@ -70,7 +70,13 @@ void parsec_mempool_construct( parsec_mempool_t *mempool,
     mempool->pool_owner_offset = pool_offset;
     mempool->nb_max_elt = 0;
     mempool->obj_class = obj_class;
-    mempool->thread_mempools = (parsec_thread_mempool_t *)malloc(sizeof(parsec_thread_mempool_t) * nbthreads);
+    {
+        void *storage = NULL;
+        int rc = posix_memalign(&storage, PARSEC_THREAD_MEMPOOL_ALIGNMENT,
+                                sizeof(parsec_thread_mempool_t) * nbthreads);
+        assert(0 == rc && NULL != storage); (void)rc;
+        mempool->thread_mempools = (parsec_thread_mempool_t *)storage;
+    }
     memset( mempool->thread_mempools, 0, sizeof(parsec_thread_mempool_t) * nbthreads );
 
     for(tid = 0; tid < mempool->nb_thread_mempools; tid++)
