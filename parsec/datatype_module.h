@@ -76,7 +76,8 @@ typedef struct parsec_datatype_module_s {
     parsec_datatype_module_create_struct_fn_t        create_struct;
     parsec_datatype_module_create_resized_fn_t       create_resized;
     parsec_datatype_module_contiguous_fn_t           contiguous;
-    /* Optional, may be NULL: see parsec_type_contiguous_in_order(). */
+    /* Optional, may be NULL: see parsec_type_contiguous_in_order(). Without
+     * it, broadcast forwards of partial payloads are larger. */
     parsec_datatype_module_contiguous_in_order_fn_t  contiguous_in_order;
 } parsec_datatype_module_t;
 
