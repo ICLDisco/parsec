@@ -54,6 +54,24 @@ set_tests_properties(dsl/ptg/ptgpp/rw_new:exit
   WILL_FAIL TRUE)
 
 #
+# Test that the shape of a dependency is a block of C code, and cannot be
+# used together with the keywords it replaces
+#
+parsec_addtest_cmd(dsl/ptg/ptgpp/shape_type
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/shape_type.jdf -o shape_type -f shape_type)
+set_tests_properties(dsl/ptg/ptgpp/shape_type
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  PASS_REGULAR_EXPRESSION "type cannot be used together with a shape")
+
+parsec_addtest_cmd(dsl/ptg/ptgpp/shape_not_code
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/shape_not_code.jdf -o shape_not_code -f shape_not_code)
+set_tests_properties(dsl/ptg/ptgpp/shape_not_code
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  PASS_REGULAR_EXPRESSION "shape of a dependency must be a block of C code")
+
+#
 # Test that AUTO is only accepted where it makes sense: as the type of an
 # input dependency from another task, on a READ flow, alone
 #

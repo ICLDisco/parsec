@@ -90,6 +90,11 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(collections/reshape:mp ${MPI_TEST_CMD_LIST} 4 collections/reshape/reshape -N 120 -t 9 -c 10)
   parsec_addtest_cmd(collections/reshape:mp:mt ${MPI_TEST_CMD_LIST} 4 collections/reshape/reshape -N 120 -t 9 -c 10 -m 1 )
 
+  parsec_addtest_cmd(collections/reshape/shape ${SHM_TEST_CMD_LIST} collections/reshape/reshape_shape -N 120 -t 9 -c 10)
+  parsec_addtest_cmd(collections/reshape/shape:mt ${SHM_TEST_CMD_LIST} collections/reshape/reshape_shape -N 120 -t 9 -c 10 -m 1)
+  parsec_addtest_cmd(collections/reshape/shape:mp ${MPI_TEST_CMD_LIST} 4 collections/reshape/reshape_shape -N 120 -t 9 -c 10)
+  parsec_addtest_cmd(collections/reshape/shape:mp:mt ${MPI_TEST_CMD_LIST} 4 collections/reshape/reshape_shape -N 120 -t 9 -c 10 -m 1 )
+
   parsec_addtest_cmd(collections/reshape/input_single_copy ${SHM_TEST_CMD_LIST} collections/reshape/input_dep_reshape_single_copy -N 12 -t 2 -c 2)
   parsec_addtest_cmd(collections/reshape/input_single_copy:mt ${SHM_TEST_CMD_LIST} collections/reshape/input_dep_reshape_single_copy -N 12 -t 2 -c 2 -m 1)
   parsec_addtest_cmd(collections/reshape/input_single_copy:mp ${MPI_TEST_CMD_LIST} 4 collections/reshape/input_dep_reshape_single_copy -N 12 -t 2 -c 2)

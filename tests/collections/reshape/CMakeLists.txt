@@ -9,6 +9,12 @@ parsec_addtest_executable(C reshape SOURCES testing_reshape.c common.c)
 target_link_libraries(reshape PRIVATE tests_runtime_common)
 target_ptg_sources(reshape PRIVATE ${JDF_SOURCES})
 
+# The same reshapes, with the data of the dependencies described by shapes
+set(JDF_SHAPE_SOURCES "shape_local_no_reshape.jdf;shape_local_read_reshape.jdf;shape_local_output_reshape.jdf;shape_local_input_reshape.jdf;shape_remote_read_reshape.jdf;shape_remote_no_re_reshape.jdf;shape_local_input_LU_LL.jdf;")
+parsec_addtest_executable(C reshape_shape SOURCES testing_reshape_shape.c common.c)
+target_link_libraries(reshape_shape PRIVATE tests_runtime_common)
+target_ptg_sources(reshape_shape PRIVATE ${JDF_SHAPE_SOURCES})
+
 parsec_addtest_executable(C input_dep_reshape_single_copy SOURCES testing_input_dep_reshape_single_copy.c common.c)
 target_link_libraries(input_dep_reshape_single_copy PRIVATE tests_runtime_common)
 target_ptg_sources(input_dep_reshape_single_copy PRIVATE "input_dep_single_copy_reshape.jdf;")

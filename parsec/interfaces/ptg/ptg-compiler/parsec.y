@@ -793,8 +793,17 @@ dependency:   ARROW named_expr guarded_call properties
                   jdf_def_list_t* property = $4;
                   jdf_def_list_t* property_remote = $4;
                   jdf_def_list_t* property_data = $4;
+                  jdf_expr_t *shape;
 
                   d->local_defs = $2;
+
+                  /* Which of the deprecated keywords the dependency uses, before anything is added to
+                   * or rewritten in its properties */
+                  for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+                      if( NULL != jdf_find_property($4, jdf_deprecated_keywords[i], NULL) ) {
+                          d->old_keywords |= (1U << i);
+                      }
+                  }
 
                   /* The inline C code of the properties may look at the
                    * dependency itself (its parent task, the incoming data). */
@@ -851,6 +860,28 @@ dependency:   ARROW named_expr guarded_call properties
                               p->name = strdup(renamed);
                           }
                       }
+                  }
+
+                  /* [shape = %{ ... %}]: the user describes the data of the dependency in a
+                   * block of C code, which replaces all the keywords that do it field by field. */
+                  shape = jdf_find_property($4, "shape", NULL);
+                  if( NULL != shape ) {
+                      if( !JDF_OP_IS_C_CODE(shape->op) ) {
+                          jdf_fatal(JDF_OBJECT_LINENO($4),
+                                    "the shape of a dependency must be a block of C code: [shape = %%{ ... %%}]\n");
+                          YYERROR;
+                      }
+                      if( 0 != d->old_keywords ) {
+                          for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+                              if( d->old_keywords & (1U << i) ) {
+                                  jdf_fatal(JDF_OBJECT_LINENO($4),
+                                            "%s cannot be used together with a shape: the shape describes the data of"
+                                            " the dependency by itself\n", jdf_deprecated_keywords[i]);
+                                  YYERROR;
+                              }
+                          }
+                      }
+                      shape->jdf_type = PARSEC_RETURN_TYPE_DEP_SHAPE;
                   }
 
                   expr = jdf_find_property($4, "type", &property);
@@ -942,6 +973,7 @@ dependency:   ARROW named_expr guarded_call properties
                   d->datatype_local.type = expr;
                   d->datatype_remote.type = expr_remote;
                   d->datatype_data.type = expr_data;
+                  d->shape = shape;
                   JDF_OBJECT_LINENO(&d->datatype_local) = current_lineno;
                   JDF_OBJECT_LINENO(&d->datatype_remote) = current_lineno;
                   JDF_OBJECT_LINENO(&d->datatype_data) = current_lineno;

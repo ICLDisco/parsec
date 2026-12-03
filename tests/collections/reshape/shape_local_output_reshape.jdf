@@ -1,0 +1,81 @@
+extern "C" %{
+/* The same test as local_output_reshape.jdf, whose dependencies are described by shapes */
+/*
+ * Copyright (c) 2017-2022 The University of Tennessee and The University
+ *                         of Tennessee Research Foundation. All rights
+ *                         reserved.
+ */
+#include "parsec/data_dist/matrix/matrix.h"
+
+    /************************
+     * Local reshape on output
+     * When using [type] on an output dependency, a new datacopy with the correct
+     * shape is created and passed to successors.
+     * Thus, only the lower part of original tiles is set to 0.
+     ************************/
+
+
+%}
+
+descA  [type = "parsec_tiled_matrix_t*"]
+
+/**************************************************
+ *                       READ_A                   *
+ **************************************************/
+READ_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- descA(m, k)
+     -> A SET_ZEROS(m, k) [ shape = %{
+            parsec_dep_type_set_adt(&spec->task, PARSEC_shape_local_output_reshape_LOWER_TILE_ADT);
+            parsec_dep_type_set_arena(&spec->data, PARSEC_shape_local_output_reshape_DEFAULT_ADT->arena);
+          %} ]
+
+BODY
+{
+}
+END
+
+/**************************************************
+ *                     SET_ZEROS                  *
+ **************************************************/
+SET_ZEROS(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A READ_A(m, k)
+     -> A WRITE_A(m, k)
+
+BODY
+{
+    memset( A, 0, sizeof(int)*descA->mb*descA->nb);
+}
+END
+
+/**************************************************
+ *                       WRITE_A                  *
+ **************************************************/
+WRITE_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A SET_ZEROS(m, k)
+     -> descA(m, k)       [ shape = %{
+            parsec_dep_type_set_datatype(&spec->task, PARSEC_shape_local_output_reshape_LOWER_TILE_ADT->opaque_dtt);
+            parsec_dep_type_set_datatype(&spec->data, PARSEC_shape_local_output_reshape_LOWER_TILE_ADT->opaque_dtt);
+          %} ]
+BODY
+{
+}
+END
+

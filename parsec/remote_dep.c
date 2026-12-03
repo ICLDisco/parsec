@@ -70,6 +70,15 @@ uint64_t parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datat
     return dep_ctx->incoming_bytes / (size_t)esize;
 }
 
+void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, const parsec_dep_context_t *dep_ctx,
+                              parsec_datatype_t layout)
+{
+    parsec_dep_type_set_arena(side, PARSEC_ARENA_AUTO);
+    parsec_dep_type_set_datatype(side, parsec_dep_auto_datatype(dep_ctx, layout));
+    parsec_dep_type_set_count(side, parsec_dep_auto_count(dep_ctx, layout));
+    parsec_dep_type_set_displ(side, 0);
+}
+
 size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout)
 {
     ptrdiff_t lb = 0, extent = 0, true_lb = 0, true_extent = 0;

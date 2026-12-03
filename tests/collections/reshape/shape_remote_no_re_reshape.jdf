@@ -1,0 +1,75 @@
+extern "C" %{
+/* The same test as remote_no_re_reshape.jdf, whose dependencies are described by shapes */
+/*
+ * Copyright (c) 2017-2022 The University of Tennessee and The University
+ *                         of Tennessee Research Foundation. All rights
+ *                         reserved.
+ */
+
+#include "parsec/data_dist/matrix/matrix.h"
+
+    /*******************************
+     * Remote reshape no re-reshape
+     * Reshape during output before packing.
+     *******************************/
+
+%}
+
+descA  [type = "parsec_tiled_matrix_t*"]
+nbthrd [type = "int"]
+
+/**************************************************
+ *                       READ_A                   *
+ **************************************************/
+READ_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- descA(m, k)
+     -> A TASK_A(k, m) [ shape = %{
+            parsec_dep_type_set_adt(&spec->task, PARSEC_shape_remote_no_re_reshape_LOWER_TILE_ADT);
+            parsec_dep_type_set_adt(&spec->data, PARSEC_shape_remote_no_re_reshape_DEFAULT_ADT);
+          %} ]
+
+BODY
+{
+}
+END
+/**************************************************
+ *                       TASK_A                   *
+ **************************************************/
+TASK_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A READ_A(k, m) [ shape = %{
+            parsec_dep_type_set_adt(&spec->data, PARSEC_shape_remote_no_re_reshape_DEFAULT_ADT);
+          %} ]
+     -> descA(m, k) [ shape = %{
+            parsec_dep_type_set_datatype(&spec->task, PARSEC_shape_remote_no_re_reshape_LOWER_TILE_ADT->opaque_dtt);
+            parsec_dep_type_set_datatype(&spec->data, PARSEC_shape_remote_no_re_reshape_LOWER_TILE_ADT->opaque_dtt);
+          %} ]
+
+BODY
+{
+    memset( A, 0, sizeof(int)*descA->mb*descA->nb);
+
+//    printf("%d TASK_A(%d, %d, %d) A %p %s (source=%d, me=%d)\n", es->th_id, m, k, t, A, _f_A->dtt->arena->name, rank_of_descA(k, m), rank_of_descA(m, k) );
+    if(rank_of_descA(m, k)!=rank_of_descA(k, m)){
+        //unpack as DEFAULT & no re-reshaping during the remote release_local_deps
+        assert(__parsec_tp->super.arenas_datatypes[PARSEC_shape_remote_no_re_reshape_DEFAULT_ADT_IDX].opaque_dtt
+                == _f_A->dtt);
+    }else{
+        //reshaped to lower on output
+        assert(__parsec_tp->super.arenas_datatypes[PARSEC_shape_remote_no_re_reshape_LOWER_TILE_ADT_IDX].opaque_dtt
+                == _f_A->dtt);
+    }
+}
+END
+

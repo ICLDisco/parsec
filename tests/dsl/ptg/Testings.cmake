@@ -28,6 +28,13 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_ctx:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_ctx -d=4096 -- --mca runtime_comm_short_limit 0)
 endif( MPI_C_FOUND )
 
+# the same, with the dependencies described by shapes
+parsec_addtest_cmd(dsl/ptg/receive_shape ${SHM_TEST_CMD_LIST} dsl/ptg/receive_shape)
+if( MPI_C_FOUND )
+  parsec_addtest_cmd(dsl/ptg/receive_shape:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_shape)
+  parsec_addtest_cmd(dsl/ptg/receive_shape:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_shape -d=4096 -- --mca runtime_comm_short_limit 0)
+endif( MPI_C_FOUND )
+
 # [type = AUTO] only matters when data crosses processes. The single
 # process flavor checks the generated code still runs when everything is local.
 if( MPI_C_FOUND )
