@@ -16,17 +16,143 @@
 #include "parsec/utils/debug.h"
 #include "parsec/execution_stream.h"
 #include "parsec/data_distribution.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/parsec_comm_engine.h"
 
 #define PARSEC_UNFULFILLED_RESHAPE_PROMISE 0
 #define PARSEC_FULFILLED_RESHAPE_PROMISE   1
 
-#if !defined(PARSEC_HAVE_MPI)
+/**
+ * Describe a transfer against the copy that stands in for the one it was
+ * described for (see parsec_device_data_copy_pin_value()).
+ */
+void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
+                                     const parsec_data_copy_t *from,
+                                     const parsec_data_copy_t *to)
+{
+    /* Two copies of the same data hold the same value, which is what makes one
+     * readable in place of the other, but the DSL is free to give them
+     * different shapes. What to send was described against the copy we asked
+     * for, so it only carries over to the one we got while the two agree on a
+     * layout; otherwise the substitute has to be described by its own. */
+    if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
+    desc->src_datatype = to->dtt;
+    desc->src_count    = 1;
+    desc->src_displ    = 0;
+}
+
+/**
+ * Move the data of @p src to @p dst (a host copy) through the layouts of
+ * @p layout, with the communication engine.
+ *
+ * The engine moves bytes between memory it can reach, and does not reach the
+ * memory of every device. The source is therefore read from the first copy of
+ * its data that holds its value and that the engine can read: the copy itself,
+ * or the host mirror when the device holds the value in memory the engine
+ * cannot read.
+ *
+ * Moving data held only by a device is not supported. When no copy holds the
+ * value where the engine can read it, a warning is printed, nothing is read,
+ * and the destination is zeroed so that it holds a defined value; the call
+ * still returns success, so that the dependency completes.
+ *
+ * @return 0 when the data was moved or the warning was issued, otherwise the
+ *         error of the communication engine (the layouts do not match).
+ */
+int parsec_reshape_copy(parsec_execution_stream_t *es,
+                        parsec_data_copy_t *dst,
+                        parsec_data_copy_t *src,
+                        const parsec_dep_type_description_t *layout)
+{
+    parsec_dep_type_description_t described = *layout;
+    parsec_data_copy_t *source = parsec_device_data_copy_pin_value(src);
+    int rc;
+
+    if( NULL == source ) {
+        parsec_warning("Reshape: version %u of data %p is held only by device %d (copy %p), "
+                       "where the communication engine cannot read it. Reshaping data that lives only on a "
+                       "device is not supported: the reshaped copy %p is set to zero",
+                       src->version, (void*)src->original, (int)src->device_index, (void*)src, (void*)dst);
+        void *bytes = PARSEC_DATA_COPY_GET_PTR(dst);
+        if( (NULL != dst->original) && (NULL != bytes) ) {
+            memset(bytes, 0, dst->original->span);
+        }
+        return 0;
+    }
+    if( source != src ) {
+        parsec_dep_description_retarget(&described, src, source);
+    }
+    rc = parsec_ce.reshape(&parsec_ce, es,
+                           dst, described.dst_displ, described.dst_datatype, described.dst_count,
+                           source, described.src_displ, described.src_datatype, described.src_count);
+    parsec_device_data_copy_unpin_reader(source);
+    return rc;
+}
+
+#if !defined(DISTRIBUTED)
+/**
+ * Fulfill a reshape promise in a build without remote dependencies.
+ *
+ * With no communication thread to hand the work to, the calling thread does
+ * it: it allocates the copy the successors will read and has the
+ * communication engine move the data from the source layout to the
+ * destination one. The engine of a process on its own is safe to call from any
+ * thread.
+ */
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
 {
-    (void)future;
-    parsec_fatal("Data reshaping requires MPI datatype support");
+    void **in_data;
+    parsec_execution_stream_t *es;
+    parsec_task_t *task;
+    va_list ap;
+
+    va_start(ap, future);
+    in_data = va_arg(ap, void**);
+    es = va_arg(ap, parsec_execution_stream_t*);
+    task = va_arg(ap, parsec_task_t*);
+    va_end(ap);
+    (void)task;
+
+    parsec_reshape_promise_description_t *dt = (parsec_reshape_promise_description_t*)*in_data;
+    parsec_dep_type_description_t *local = dt->local;
+    parsec_data_copy_t *reshape_data;
+
+    if( NULL == local->arena ) {
+        parsec_fatal("Data reshaping requires an arena to allocate the reshaped copy from");
+    }
+    reshape_data = parsec_arena_get_new_copy(local->arena, local->dst_count, 0 /* default device */,
+                                             local->dst_datatype);
+    if( NULL == reshape_data ) {
+        parsec_fatal("Unable to allocate the copy that receives the reshaped data");
+    }
+    /* The copy is written where it was allocated, on the host. Mark it as the
+     * valid one right away: nothing reads it before the future publishes it,
+     * and a consumer that runs on an accelerator stages it in from there. */
+    parsec_data_transfer_ownership_to_copy(reshape_data->original, 0, PARSEC_FLOW_ACCESS_WRITE);
+
+    if( 0 != parsec_reshape_copy(es, reshape_data, dt->data, local) ) {
+        parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
+    }
+    /* A reshaped copy holds the value of its source in another layout, so it
+     * is the same version of it. It lives in a data of its own, so its
+     * version is only ever compared with the other copies of that data. */
+    reshape_data->version = dt->data->version;
+    parsec_future_set(future, reshape_data);
 }
-#endif  /* !defined(PARSEC_HAVE_MPI) */
+
+void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
+                              parsec_taskpool_t* tp,
+                              parsec_data_copy_t *dst,
+                              parsec_data_copy_t *src,
+                              parsec_dep_data_description_t* data)
+{
+    (void)tp;
+    assert( dst );
+    if( 0 != parsec_reshape_copy(es, dst, src, &data->local) ) {
+        parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
+    }
+}
+#endif  /* !defined(DISTRIBUTED) */
 
 /* A reshape promise's description, its local type description and the two
  * datatypes it matches share one allocation: parsec_new_reshape_promise()

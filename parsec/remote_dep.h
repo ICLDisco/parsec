@@ -156,6 +156,16 @@ struct parsec_reshape_promise_description_s {
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... );
 /* assumed: void **in_data, parsec_execution_stream_t *es, parsec_task_t *task */
 
+/**
+ * Move the data of @p src into @p dst (a host copy) through the layouts of
+ * @p layout, with the communication engine. Data held only by a device cannot
+ * be read by the engine: this warns and zeroes @p dst instead (see the
+ * definition).
+ */
+int parsec_reshape_copy(struct parsec_execution_stream_s *es,
+                        struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,
+                        const struct parsec_dep_type_description_s *layout);
+
 struct remote_dep_output_param_s {
     /** Never change this structure without understanding the
      *   "subtle" relation with remote_deps_allocation_init in
@@ -329,6 +339,13 @@ int remote_dep_bcast_group_size(int nb_outputs);
 #endif
 
 #else
+/* Memcpy a particular data using datatype specification: with no communication
+ * thread to hand it to, the calling thread does it. */
+void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
+                              parsec_taskpool_t* tp,
+                              parsec_data_copy_t *dst,
+                              parsec_data_copy_t *src,
+                              parsec_dep_data_description_t* data);
 #define parsec_remote_dep_init(ctx)            0
 #define parsec_remote_dep_fini(ctx)            0
 #define parsec_remote_dep_on(ctx)              0

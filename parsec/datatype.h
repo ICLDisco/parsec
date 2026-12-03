@@ -44,7 +44,9 @@ typedef MPI_Datatype parsec_datatype_t;
 #else  /* !defined(PARSEC_HAVE_MPI) */
 
 #define PARSEC_DATATYPE_NULL  ((intptr_t)NULL)
-#define PARSEC_DATATYPE_PACKED  ((intptr_t)NULL)
+/* Not NULL, which the matching of datatypes would take for "no datatype": the
+ * handle of a stream of bytes, one beyond the predefined types below. */
+#define PARSEC_DATATYPE_PACKED  ((intptr_t)15)
 typedef intptr_t  parsec_datatype_t;
 
 #define parsec_datatype_int_t              1

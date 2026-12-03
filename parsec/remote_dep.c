@@ -193,21 +193,6 @@ remote_dep_dec_flying_messages(parsec_taskpool_t *handle)
 
 /* Mark that ncompleted of the remote deps are finished, and return the remote dep to
  * the free items queue if it is now done */
-void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
-                                     const parsec_data_copy_t *from,
-                                     const parsec_data_copy_t *to)
-{
-    /* Two copies of the same data hold the same value, which is what makes one
-     * readable in place of the other, but the DSL is free to give them
-     * different shapes. What to send was described against the copy we asked
-     * for, so it only carries over to the one we got while the two agree on a
-     * layout; otherwise the substitute has to be described by its own. */
-    if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    desc->src_datatype = to->dtt;
-    desc->src_count    = 1;
-    desc->src_displ    = 0;
-}
-
 int
 remote_dep_complete_and_cleanup(parsec_remote_deps_t** deps,
                                 int ncompleted)

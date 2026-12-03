@@ -2464,11 +2464,7 @@ parsec_data_copy_t *parsec_device_data_copy_pin_value(parsec_data_copy_t *copy)
      * mirror is always a candidate, and is the copy a device writes back to,
      * so it comes first for being both the likeliest and the cheapest to read.
      */
-#if defined(DISTRIBUTED)
     uint8_t readable_types = parsec_comm_buffer_device_types;
-#else
-    uint8_t readable_types = PARSEC_DEV_ANY_TYPE;
-#endif  /* defined(DISTRIBUTED) */
 
     /* A removed device leaves a NULL slot, and get() returns NULL for it. */
     parsec_device_module_t *copy_device = parsec_mca_device_get(copy->device_index);
