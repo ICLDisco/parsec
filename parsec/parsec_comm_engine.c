@@ -157,9 +157,8 @@ static void parsec_comm_engine_publish_buffer_device_types(void)
     parsec_comm_buffer_device_types = (available & ~disabled) | PARSEC_DEV_CPU;
 }
 
-#if defined(PARSEC_HAVE_MPI)
-
-/* Select and initialize the distributed communication backend. */
+/* Select and initialize the communication backend: the transport when there is
+ * one, the local backend that serves a process on its own otherwise. */
 parsec_comm_engine_t *
 parsec_comm_engine_init(parsec_context_t *parsec_context)
 {
@@ -175,7 +174,9 @@ parsec_comm_engine_init(parsec_context_t *parsec_context)
     return ce;
 }
 
+#if defined(DISTRIBUTED)
 extern int remote_dep_ce_fini(parsec_context_t* context);
+#endif  /* defined(DISTRIBUTED) */
 
 int
 parsec_comm_engine_fini(parsec_comm_engine_t *comm_engine)
@@ -185,37 +186,12 @@ parsec_comm_engine_fini(parsec_comm_engine_t *comm_engine)
     if( NULL == comm_engine->fini ) {
         return PARSEC_SUCCESS;
     }
+#if defined(DISTRIBUTED)
     (void) parsec_remote_dep_fini(comm_engine->parsec_context);
     remote_dep_ce_fini(comm_engine->parsec_context);
+#endif  /* defined(DISTRIBUTED) */
     /* Finalize the backend engine before releasing the selected MCA component. */
     comm_engine->fini(comm_engine);
     parsec_comm_engine_component_fini();
     return PARSEC_SUCCESS;
 }
-
-#else
-
-parsec_comm_engine_t *
-parsec_comm_engine_init(parsec_context_t *parsec_context)
-{
-    /* Local builds keep the in-process engine and do not select a comm component. */
-    parsec_ce.parsec_context = parsec_context;
-    parsec_ce.capabilites.sided = 0;
-    parsec_ce.capabilites.supports_noncontiguous_datatype = 0;
-    parsec_ce.capabilites.multithreaded = 0;
-    /* There is no backend to hand a buffer to, and no remote peer to hand it
-     * for, so the question only has its most restrictive answer. */
-    parsec_ce.capabilites.buffer_device_types = PARSEC_DEV_CPU;
-    parsec_ce.taskpool_sync_ids = NULL;
-    parsec_comm_engine_publish_buffer_device_types();
-    return &parsec_ce;
-}
-
-int
-parsec_comm_engine_fini(parsec_comm_engine_t *comm_engine)
-{
-    (void)comm_engine;
-    return PARSEC_SUCCESS;
-}
-
-#endif  /* defined(PARSEC_HAVE_MPI) */
