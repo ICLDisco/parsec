@@ -250,7 +250,10 @@ int __parsec_execute( parsec_execution_stream_t* es,
         /* Let's assume everything goes just fine */
         task->status = PARSEC_TASK_STATUS_COMPLETE;
         parsec_device_module_t *dev = task->selected_device;
-        if(!PARSEC_DEV_IS_GPU(dev->type)) {
+        /* A GPU that gave up on the task has cleaned it out, and the cleanout
+         * forgets the device the task was on: there is no device left here.
+         */
+        if((NULL != dev) && !PARSEC_DEV_IS_GPU(dev->type)) {
             /* accelerators count their own executed tasks */
             parsec_atomic_fetch_inc_int64((int64_t*)&dev->executed_tasks);
         }
