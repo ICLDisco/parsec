@@ -6,6 +6,7 @@
 #include "parsec/mca/comm/local/comm_local.h"
 #include "parsec/constants.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,8 +24,13 @@
  * the address of a parsec_comm_local_type_t, far from any predefined value.
  * PARSEC_DATATYPE_NULL is zero.
  *
- * Unlike MPI, the extent of a structure is not rounded up to the alignment of
- * its most restrictive member.
+ * Extents follow MPI. The extent of a type is the distance from its lower to
+ * its upper bound, and unless the bounds were set by hand (a resized type, or
+ * a type built from one) the upper bound is moved up until the extent is a
+ * multiple of the alignment of the most restrictive member, so that an array
+ * of the type keeps all its members aligned. The bounds set by hand win over
+ * the data and over the alignment. Members that repeat zero times take no part
+ * in any of this.
  */
 
 #define PARSEC_COMM_LOCAL_TYPE_MAGIC 0x4c4f4354u  /* "LOCT" */
@@ -35,6 +41,8 @@ typedef struct parsec_comm_local_type_s {
     int                         size;
     ptrdiff_t                   lower_bound;
     ptrdiff_t                   extent;
+    int                         alignment;
+    int                         resized;
     int                         nb_segments;
     parsec_comm_local_segment_t segments[];
 } parsec_comm_local_type_t;
@@ -61,6 +69,32 @@ comm_local_predefined_size(parsec_datatype_t type)
     }
 }
 
+/* Alignment a C compiler gives an object of the type, what MPI uses too. */
+#define COMM_LOCAL_ALIGNMENT_OF(ctype) \
+    ((int)offsetof(struct { char padding; ctype member; }, member))
+
+static int
+comm_local_predefined_alignment(parsec_datatype_t type)
+{
+    switch( type ) {
+    case parsec_datatype_int_t:            return COMM_LOCAL_ALIGNMENT_OF(int);
+    case parsec_datatype_int8_t:           return COMM_LOCAL_ALIGNMENT_OF(int8_t);
+    case parsec_datatype_int16_t:          return COMM_LOCAL_ALIGNMENT_OF(int16_t);
+    case parsec_datatype_int32_t:          return COMM_LOCAL_ALIGNMENT_OF(int32_t);
+    case parsec_datatype_int64_t:          return COMM_LOCAL_ALIGNMENT_OF(int64_t);
+    case parsec_datatype_uint8_t:          return COMM_LOCAL_ALIGNMENT_OF(uint8_t);
+    case parsec_datatype_uint16_t:         return COMM_LOCAL_ALIGNMENT_OF(uint16_t);
+    case parsec_datatype_uint32_t:         return COMM_LOCAL_ALIGNMENT_OF(uint32_t);
+    case parsec_datatype_uint64_t:         return COMM_LOCAL_ALIGNMENT_OF(uint64_t);
+    case parsec_datatype_float_t:          return COMM_LOCAL_ALIGNMENT_OF(float);
+    case parsec_datatype_double_t:         return COMM_LOCAL_ALIGNMENT_OF(double);
+    case parsec_datatype_long_double_t:    return COMM_LOCAL_ALIGNMENT_OF(long double);
+    case parsec_datatype_complex_t:        return COMM_LOCAL_ALIGNMENT_OF(float);
+    case parsec_datatype_double_complex_t: return COMM_LOCAL_ALIGNMENT_OF(double);
+    default:                               return 1;  /* PACKED, bytes */
+    }
+}
+
 int
 comm_local_datatype_layout(parsec_datatype_t type, parsec_comm_local_layout_t *layout)
 {
@@ -76,6 +110,8 @@ comm_local_datatype_layout(parsec_datatype_t type, parsec_comm_local_layout_t *l
         layout->size                = size;
         layout->lower_bound         = 0;
         layout->extent              = size;
+        layout->alignment           = comm_local_predefined_alignment(type);
+        layout->resized             = 0;
         return PARSEC_SUCCESS;
     }
     if( type > PARSEC_COMM_LOCAL_LAST_PREDEFINED ) {
@@ -86,6 +122,8 @@ comm_local_datatype_layout(parsec_datatype_t type, parsec_comm_local_layout_t *l
             layout->size        = derived->size;
             layout->lower_bound = derived->lower_bound;
             layout->extent      = derived->extent;
+            layout->alignment   = derived->alignment;
+            layout->resized     = derived->resized;
             return PARSEC_SUCCESS;
         }
     }
@@ -101,9 +139,13 @@ typedef struct comm_local_builder_s {
     parsec_comm_local_segment_t *segments;
     int                          nb_segments;
     int                          capacity;
-    ptrdiff_t                    lower_bound;
+    ptrdiff_t                    lower_bound;    /**< over every member */
     ptrdiff_t                    upper_bound;
     int                          bounded;
+    ptrdiff_t                    set_lower_bound; /**< over the members whose bounds were set by hand */
+    ptrdiff_t                    set_upper_bound;
+    int                          resized;
+    int                          alignment;
 } comm_local_builder_t;
 
 static int
@@ -137,22 +179,22 @@ comm_local_builder_add_bytes(comm_local_builder_t *builder,
 }
 
 static void
-comm_local_builder_widen(comm_local_builder_t *builder,
-                         ptrdiff_t lower_bound, ptrdiff_t upper_bound)
+comm_local_widen(int *known, ptrdiff_t *lower, ptrdiff_t *upper,
+                 ptrdiff_t lower_bound, ptrdiff_t upper_bound)
 {
     if( upper_bound < lower_bound ) {
         ptrdiff_t swap = lower_bound;
         lower_bound = upper_bound;
         upper_bound = swap;
     }
-    if( !builder->bounded ) {
-        builder->lower_bound = lower_bound;
-        builder->upper_bound = upper_bound;
-        builder->bounded     = 1;
+    if( !*known ) {
+        *lower = lower_bound;
+        *upper = upper_bound;
+        *known = 1;
         return;
     }
-    if( lower_bound < builder->lower_bound ) builder->lower_bound = lower_bound;
-    if( upper_bound > builder->upper_bound ) builder->upper_bound = upper_bound;
+    if( lower_bound < *lower ) *lower = lower_bound;
+    if( upper_bound > *upper ) *upper = upper_bound;
 }
 
 /**
@@ -178,9 +220,19 @@ comm_local_builder_add_elements(comm_local_builder_t *builder,
             }
         }
     }
-    comm_local_builder_widen(builder,
-                             base + element->lower_bound,
-                             base + element->lower_bound + (ptrdiff_t)repeat * element->extent);
+    {
+        ptrdiff_t lower_bound = base + element->lower_bound;
+        ptrdiff_t upper_bound = lower_bound + (ptrdiff_t)repeat * element->extent;
+        comm_local_widen(&builder->bounded, &builder->lower_bound, &builder->upper_bound,
+                         lower_bound, upper_bound);
+        if( element->resized ) {
+            comm_local_widen(&builder->resized, &builder->set_lower_bound, &builder->set_upper_bound,
+                             lower_bound, upper_bound);
+        }
+        if( element->alignment > builder->alignment ) {
+            builder->alignment = element->alignment;
+        }
+    }
     return PARSEC_SUCCESS;
 }
 
@@ -203,8 +255,25 @@ comm_local_builder_finish(comm_local_builder_t *builder, parsec_datatype_t *newt
     derived->magic       = PARSEC_COMM_LOCAL_TYPE_MAGIC;
     derived->size        = (int)size;
     derived->nb_segments = builder->nb_segments;
-    derived->lower_bound = builder->bounded ? builder->lower_bound : 0;
-    derived->extent      = builder->bounded ? builder->upper_bound - builder->lower_bound : 0;
+    derived->alignment   = builder->alignment;
+    derived->resized     = builder->resized;
+    if( builder->resized ) {
+        derived->lower_bound = builder->set_lower_bound;
+        derived->extent      = builder->set_upper_bound - builder->set_lower_bound;
+    } else if( builder->bounded ) {
+        ptrdiff_t extent = builder->upper_bound - builder->lower_bound;
+        if( builder->alignment > 1 ) {
+            ptrdiff_t remainder = extent % builder->alignment;
+            if( 0 != remainder ) {
+                extent += builder->alignment - remainder;
+            }
+        }
+        derived->lower_bound = builder->lower_bound;
+        derived->extent      = extent;
+    } else {
+        derived->lower_bound = 0;
+        derived->extent      = 0;
+    }
     free(builder->segments);
     *newtype = (parsec_datatype_t)derived;
     return PARSEC_SUCCESS;
@@ -422,6 +491,8 @@ comm_local_datatype_create_resized(parsec_datatype_t oldtype, ptrdiff_t lower_bo
     derived->nb_segments = layout.nb_segments;
     derived->lower_bound = lower_bound;
     derived->extent      = extent;
+    derived->alignment   = layout.alignment;
+    derived->resized     = 1;
     *newtype = (parsec_datatype_t)derived;
     return PARSEC_SUCCESS;
 }

@@ -6059,6 +6059,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
         assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype_remote)) );
 
         jdf_datatransfer_type_t reshape_dtt_dst, reshape_dtt_src;
+        int guarded_by_distributed = 0;
 
         reshape_dtt_src = datatype_local;
         reshape_dtt_dst = datatype_data;
@@ -6102,6 +6103,14 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
             }
         }
 
+        /* Without remote dependencies the data is in place unless the
+         * dependency names a datatype: only then is a copy of another shape
+         * left to write back. Do not look the data up for nothing. */
+        if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) &&
+            DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst) ) {
+            coutput("#if defined(DISTRIBUTED)\n");
+            guarded_by_distributed = 1;
+        }
         coutput("%s  data_t_desc = data_of_%s(%s);\n"
                 "%s  if( (NULL != this_task->data._f_%s.data_out) && (this_task->data._f_%s.data_out->original != data_t_desc) ) {\n"
                 "%s    /* Writing back using remote_type */;\n"
@@ -6145,6 +6154,9 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 "%s  parsec_prof_grapher_data_output((parsec_task_t*)this_task, data_of_%s(%s), &flow_of_%s_%s_for_%s);\n"
                 "#endif\n",
                 spaces, call->func_or_mem, string_arena_get_string(sa), jdf_basename, f->fname, flow->varname);
+        if( guarded_by_distributed ) {
+            coutput("#endif  /* defined(DISTRIBUTED) */\n");
+        }
     }
 
     string_arena_free(sa);

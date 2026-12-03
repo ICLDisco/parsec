@@ -9,6 +9,7 @@
 #include "parsec/mca/device/device.h"
 #include "parsec/utils/debug.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -98,9 +99,18 @@ comm_local_layout_is_dense(const parsec_comm_local_layout_t *layout)
  * elements of @p layout_dst found at @p dst. The two layouts agree on the order of
  * the bytes and not on where they sit, the way two MPI datatypes with the same type
  * signature do. A source with more bytes than the destination has room for is an
- * error, as a truncated receive is; one with fewer fills the front of the
- * destination.
+ * error, as a truncated receive is, and as with MPI the error is fatal; one with
+ * fewer fills the front of the destination.
  */
+static int
+comm_local_truncated(const char *operation, uint64_t bytes_src, uint64_t bytes_dst)
+{
+    parsec_fatal("LOCAL COMM: %s: message truncated: %" PRIu64 " bytes of data do not fit in the %"
+                 PRIu64 " bytes of the destination (error %d)",
+                 operation, bytes_src, bytes_dst, PARSEC_ERR_TRUNCATE);
+    return PARSEC_ERR_TRUNCATE;  /* reached only if the process was not terminated */
+}
+
 static int
 comm_local_copy(void *dst, const parsec_comm_local_layout_t *layout_dst, uint64_t count_dst,
                 const void *src, const parsec_comm_local_layout_t *layout_src, uint64_t count_src)
@@ -108,13 +118,13 @@ comm_local_copy(void *dst, const parsec_comm_local_layout_t *layout_dst, uint64_
     comm_local_cursor_t cursor_src, cursor_dst;
     unsigned char *address_src, *address_dst;
     size_t run_src, run_dst;
+    uint64_t bytes_src = count_src * (uint64_t)layout_src->size;
+    uint64_t bytes_dst = count_dst * (uint64_t)layout_dst->size;
 
+    if( bytes_src > bytes_dst ) {
+        return comm_local_truncated("copy", bytes_src, bytes_dst);
+    }
     if( comm_local_layout_is_dense(layout_src) && comm_local_layout_is_dense(layout_dst) ) {
-        uint64_t bytes_src = count_src * (uint64_t)layout_src->size;
-        uint64_t bytes_dst = count_dst * (uint64_t)layout_dst->size;
-        if( bytes_src > bytes_dst ) {
-            return PARSEC_ERR_TRUNCATE;
-        }
         if( (0 != bytes_src) && (dst != src) ) {
             memcpy(dst, src, (size_t)bytes_src);
         }
@@ -127,7 +137,7 @@ comm_local_copy(void *dst, const parsec_comm_local_layout_t *layout_dst, uint64_
         size_t chunk;
         run_dst = comm_local_cursor_run(&cursor_dst, &address_dst);
         if( 0 == run_dst ) {
-            return PARSEC_ERR_TRUNCATE;
+            return comm_local_truncated("copy", bytes_src, bytes_dst);
         }
         chunk = (run_src < run_dst) ? run_src : run_dst;
         memmove(address_dst, address_src, chunk);
@@ -186,7 +196,8 @@ comm_local_pack(parsec_comm_engine_t *ce, void *inbuf, int incount, parsec_datat
         return PARSEC_ERR_BAD_PARAM;
     }
     if( (int64_t)*position + (int64_t)incount * layout.size > outsize ) {
-        return PARSEC_ERR_TRUNCATE;
+        return comm_local_truncated("pack", (uint64_t)((int64_t)*position + (int64_t)incount * layout.size),
+                                    (uint64_t)outsize);
     }
     comm_local_datatype_layout(PARSEC_DATATYPE_PACKED, &dense);
     rc = comm_local_copy((char *)outbuf + *position, &dense, (uint64_t)incount * layout.size,
@@ -209,7 +220,8 @@ comm_local_unpack(parsec_comm_engine_t *ce, void *inbuf, int insize, int *positi
         return PARSEC_ERR_BAD_PARAM;
     }
     if( (int64_t)*position + (int64_t)outcount * layout.size > insize ) {
-        return PARSEC_ERR_TRUNCATE;
+        return comm_local_truncated("unpack", (uint64_t)((int64_t)*position + (int64_t)outcount * layout.size),
+                                    (uint64_t)insize);
     }
     comm_local_datatype_layout(PARSEC_DATATYPE_PACKED, &dense);
     rc = comm_local_copy(outbuf, &layout, (uint64_t)outcount,
