@@ -788,11 +788,16 @@ remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t
          * size of what they receive (parsec_set_up_reshape_promise). */
         dc->original->span = layout->count;
     } else if( PARSEC_ARENA_AUTO == arena ) {
-        /* [type = AUTO]: the arena counts in grains, the data spans what it
-         * receives (count elements of their extent) */
+        /* AUTO: the arena counts in grains (and counts the displacement, see
+         * parsec_dep_type_arena_count), the data spans the displacement it lands at,
+         * then what it receives (count elements of their extent). A negative
+         * displacement is not supported: it would put the data before the buffer. */
         ptrdiff_t lb = 0, extent = 0;
         if( (PARSEC_SUCCESS == parsec_type_extent(layout->datatype, &lb, &extent)) && (extent > 0) ) {
-            dc->original->span = layout->count * (size_t)extent;
+            const size_t displ = (layout->displ > 0) ? (size_t)layout->displ : 0;
+            assert(layout->displ >= 0);
+            dc->original->span = displ + layout->count * (size_t)extent;
+            dc->original->auto_displ = displ;  /* where it lands, and where a forward of it starts */
             dc->original->auto_sized = 1;  /* sizes a forward of it: parsec_dep_type_complete */
         }
     }

@@ -665,6 +665,7 @@ INPUT                 += @PROJECT_SOURCE_DIR@/docs/doxygen/profiling.md
 INPUT                 += @PROJECT_SOURCE_DIR@/docs/doxygen/groups.dox
 INPUT                 += @PROJECT_SOURCE_DIR@/docs/doxygen/task-batching.md
 INPUT                 += @PROJECT_SOURCE_DIR@/docs/doxygen/dtd.md
+INPUT                 += @PROJECT_SOURCE_DIR@/docs/doxygen/ptg-shape.md
 INPUT                 += @PROJECT_SOURCE_DIR@/parsec
 INPUT                 += @PROJECT_BINARY_DIR@/parsec/include
 INPUT                 += @PARSEC_DOX_SRCS@

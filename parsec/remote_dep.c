@@ -45,38 +45,25 @@ static int parsec_dep_auto_element_size(parsec_datatype_t layout)
     return esize;
 }
 
-parsec_datatype_t parsec_dep_auto_datatype(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout)
+void parsec_dep_refuse_auto_displ(const char *what, int64_t displ)
 {
-    int esize;
-    if( 0 == dep_ctx->incoming_bytes ) return PARSEC_DATATYPE_NULL;
-    esize = parsec_dep_auto_element_size(layout);
-    if( (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
-        PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream,
-                             "RDEP:\tAUTO receive of %zu bytes is not a whole number of %d byte elements, receive it as bytes",
-                             dep_ctx->incoming_bytes, esize);
-        return parsec_datatype_int8_t;
-    }
-    return layout;
+    parsec_fatal("%s: the shape receives the data with AUTO (PARSEC_ARENA_AUTO) at a displacement of %"
+                 PRIi64 " bytes, which is only valid when it is not negative: the data would land before"
+                 " the buffer that is received in", what, displ);
 }
 
-uint64_t parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout)
+uint64_t parsec_dep_receive_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t datatype,
+                                  const char *what)
 {
     int esize;
-    if( 0 == dep_ctx->incoming_bytes ) return 0;
-    esize = parsec_dep_auto_element_size(layout);
-    if( (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
-        return dep_ctx->incoming_bytes;  /* as bytes */
+
+    esize = parsec_dep_auto_element_size(datatype);
+    if( (0 == dep_ctx->incoming_bytes) || (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
+        parsec_fatal("%s: the count of the receive is left to the runtime, but the %zu bytes that come in are not a"
+                     " whole number of the %d byte elements of its datatype (set the count, or the datatype)",
+                     what, (size_t)dep_ctx->incoming_bytes, esize);
     }
     return dep_ctx->incoming_bytes / (size_t)esize;
-}
-
-void parsec_dep_type_set_auto(parsec_dep_type_spec_t *side, const parsec_dep_context_t *dep_ctx,
-                              parsec_datatype_t layout)
-{
-    parsec_dep_type_set_arena(side, PARSEC_ARENA_AUTO);
-    parsec_dep_type_set_datatype(side, parsec_dep_auto_datatype(dep_ctx, layout));
-    parsec_dep_type_set_count(side, parsec_dep_auto_count(dep_ctx, layout));
-    parsec_dep_type_set_displ(side, 0);
 }
 
 size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout)

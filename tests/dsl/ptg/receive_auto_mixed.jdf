@@ -4,13 +4,13 @@ extern "C" %{
  */
 
 /**
- * Mix [type = AUTO] and fixed receive types on the same payload.
+ * Mix AUTO and fixed receive types on the same payload.
  *
  * SEND(k) sends a single payload of nbytes(k) bytes (a whole number of
  * doubles) to four tasks running on the same process:
- *  - RECV_AUTO:     [type = AUTO], received as bytes;
+ *  - RECV_AUTO:     AUTO, received as bytes;
  *  - RECV_FIXED:    a fixed count of bytes;
- *  - RECV_AUTO_DBL: [type = AUTO layout = parsec_datatype_double_t];
+ *  - RECV_AUTO_DBL: AUTO (layout parsec_datatype_double_t);
  *  - RECV_DBL:      a fixed count of doubles.
  * As the successors do not agree on the datatype, the payload is received
  * packed and unpacked for each of them. The AUTO receivers must recover the
@@ -27,6 +27,7 @@ extern "C" %{
 #include "parsec/data_internal.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 
 static int32_t g_errors = 0;
 static int32_t g_remote = 0;
@@ -121,7 +122,7 @@ remote = %{ return rank_of_k(descA, prev) != rank_of_k(descA, k); %}
 
 : descA(k, 0)
 
-READ A <- A SEND(prev)  [ type = AUTO ]
+READ A <- A SEND(prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
 
 BODY
 {
@@ -158,7 +159,7 @@ remote = %{ return rank_of_k(descA, prev) != rank_of_k(descA, k); %}
 
 : descA(k, 0)
 
-READ A <- A SEND(prev)  [ type = AUTO  layout = parsec_datatype_double_t ]
+READ A <- A SEND(prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
 
 BODY
 {

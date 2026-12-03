@@ -1,0 +1,270 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * Receive data with AUTO at a displacement.
+ *
+ * P(k) sends two payloads to R(k), which runs on the next process:
+ *  - A: ndbl(k) doubles, received with AUTO as doubles, DA_R bytes into the buffer;
+ *  - B: nbytes(k) bytes, received with AUTO as bytes, DB_R bytes into the buffer
+ *       (not a multiple of the grain of the AUTO arena, nor of the alignment).
+ * The buffer must hold the displacement and then the payload: R checks the data where its
+ * shape puts it, that the copy spans the displacement and the payload, and that
+ * the displacement is the one the data was received at.
+ * R forwards both, through output dependencies that say nothing about the layout, back to the
+ * process of P, to Q(k), which receives them with AUTO at displacements of its own (DA_Q
+ * and DB_Q): what is sent is the payload, from where it landed in R's copy, and no less of it
+ * because the span of that copy includes the displacement.
+ * With -m=1 the shape of R for A goes for a negative displacement, which the runtime refuses
+ * naming the dependency: the data would land before its buffer.
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/remote_dep.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
+
+#define DA_R 24
+#define DB_R 13
+#define DA_Q 8
+#define DB_Q 5
+
+static int32_t g_errors = 0;
+static int32_t g_remote = 0;
+
+static inline int ndbl_of(int k, int max)
+{
+    uint64_t h = (uint64_t)(k + 1) * 40503ULL;
+    return (int)(1 + h % (uint64_t)(max / 8));
+}
+
+static inline int nbytes_of(int k, int max)
+{
+    uint64_t h = (uint64_t)(k + 1) * 2654435761ULL;
+    return (int)(1 + h % (uint64_t)max);
+}
+
+static inline double  value_of(int k, int i) { return (double)(1000 * k + i + 1); }
+static inline uint8_t byte_of(int k, int i)  { return (uint8_t)((7 * k + i) & 0xff); }
+
+static inline int rank_of_k(parsec_matrix_block_cyclic_t *desc, int k)
+{
+    parsec_data_collection_t *dc = (parsec_data_collection_t*)desc;
+    return (int)dc->rank_of(dc, k, 0);
+}
+
+/* The data of a received copy starts off bytes into it, and the copy spans off and the data; a
+ * copy that did not come over the network is the tile of P, or a NEW of it, and has no
+ * displacement */
+static int check(const char *name, const char *flow, int k, const parsec_data_copy_t *copy,
+                 const uint8_t *p, int is_double, int count, int off, int remote)
+{
+    int err = 0;
+    const int elem = is_double ? (int)sizeof(double) : 1;
+
+    if( !remote ) off = 0;
+    for(int i = 0; i < count; i++) {
+        const int wrong = is_double ? (((const double*)(p + off))[i] != value_of(k, i))
+                                    : (p[off + i] != byte_of(k, i));
+        if( wrong ) {
+            fprintf(stderr, "receive_auto_displ: %s(%d) flow %s: wrong element %d of %d at offset %d\n",
+                    name, k, flow, i, count, off);
+            err++;
+            break;
+        }
+    }
+    if( remote ) {
+        if( copy->original->span != (size_t)off + (size_t)count * (size_t)elem ) {
+            fprintf(stderr, "receive_auto_displ: %s(%d) flow %s: spans %zu bytes, expected %zu (displacement %d, then %d elements of %d bytes)\n",
+                    name, k, flow, copy->original->span, (size_t)off + (size_t)count * (size_t)elem, off, count, elem);
+            err++;
+        }
+        if( copy->original->auto_displ != (size_t)off ) {
+            fprintf(stderr, "receive_auto_displ: %s(%d) flow %s: received at %zu bytes, expected %d\n",
+                    name, k, flow, copy->original->auto_displ, off);
+            err++;
+        }
+        (void)parsec_atomic_fetch_inc_int32(&g_remote);
+    }
+    if( err ) (void)parsec_atomic_fetch_add_int32(&g_errors, err);
+    return err;
+}
+%}
+
+descA      [type = "parsec_matrix_block_cyclic_t*"]
+NT         [type = int]
+MAX_BYTES  [type = int]
+MODE       [type = int]
+
+P(k)
+k = 0 .. NT-1
+ndbl   = %{ return ndbl_of(k, MAX_BYTES); %}
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+
+: descA(k, 0)
+
+RW A <- descA(k, 0)
+     -> A R(k)  [ type_remote   = DEFAULT
+                  layout_remote = parsec_datatype_double_t
+                  count_remote  = %{ return ndbl; %} ]
+WRITE B <- NEW          [ type = DEFAULT ]
+        -> B R(k)  [ type_remote   = DEFAULT
+                     layout_remote = parsec_datatype_int8_t
+                     count_remote  = %{ return nbytes; %} ]
+
+BODY
+{
+    for(int i = 0; i < ndbl; i++)   ((double*)A)[i]  = value_of(k, i);
+    for(int i = 0; i < nbytes; i++) ((uint8_t*)B)[i] = byte_of(k, i);
+}
+END
+
+R(k)
+k = 0 .. NT-1
+ndbl   = %{ return ndbl_of(k, MAX_BYTES); %}
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA((k + 1) % NT, 0)
+
+READ A <- A P(k)  [ shape = %{
+                        auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t);
+                        parsec_dep_type_set_displ(&spec->data, (1 == MODE) ? -8 : DA_R);
+                    %} ]
+       -> A Q(k)
+READ B <- B P(k)  [ shape = %{
+                        auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t);
+                        parsec_dep_type_set_displ(&spec->data, DB_R);
+                    %} ]
+       -> B Q(k)
+
+BODY
+{
+    check("R", "A", k, _f_A, (const uint8_t*)A, 1, ndbl, DA_R, remote);
+    check("R", "B", k, _f_B, (const uint8_t*)B, 0, nbytes, DB_R, remote);
+}
+END
+
+Q(k)
+k = 0 .. NT-1
+ndbl   = %{ return ndbl_of(k, MAX_BYTES); %}
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA(k, 0)
+
+READ A <- A R(k)  [ shape = %{
+                        auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t);
+                        parsec_dep_type_set_displ(&spec->data, DA_Q);
+                    %} ]
+READ B <- B R(k)  [ shape = %{
+                        auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t);
+                        parsec_dep_type_set_displ(&spec->data, DB_Q);
+                    %} ]
+
+BODY
+{
+    check("Q", "A", k, _f_A, (const uint8_t*)A, 1, ndbl, DA_Q, remote);
+    check("Q", "B", k, _f_B, (const uint8_t*)B, 0, nbytes, DB_Q, remote);
+}
+END
+
+extern "C" %{
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec = NULL;
+    parsec_receive_auto_displ_taskpool_t *tp;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_arena_datatype_t *adt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    int rank = 0, world = 1, nt = 32, max_bytes = 4096, mode = 0, rc;
+    int32_t local[2], global[2];
+    int pargc = 0;
+    char **pargv = NULL;
+
+    for(int i = 1; i < argc; i++) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( 0 == strncmp(argv[i], "-n=", 3) ) {
+            nt = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-b=", 3) ) {
+            max_bytes = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-m=", 3) ) {
+            mode = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+    }
+    if( nt < 2 ) nt = 2;
+    if( max_bytes < 16 ) max_bytes = 16;
+    max_bytes &= ~7;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &pargc, &pargv,
+                                   &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    /* One tile of max_bytes bytes per k, round robin over the processes: with
+     * more than one process every R(k) receives from another process. */
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_BYTE, PARSEC_MATRIX_TILE,
+                                    rank, max_bytes, 1, nt * max_bytes, 1,
+                                    0, 0, nt * max_bytes, 1,
+                                    world, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz *
+                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE));
+    rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_int8_t, max_bytes, 1, max_bytes);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+
+    tp = parsec_receive_auto_displ_new(&descA, nt, max_bytes, mode);
+    assert(NULL != tp);
+    tp->arenas_datatypes[PARSEC_receive_auto_displ_DEFAULT_ADT_IDX] = *adt;
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free(&tp->super);
+
+    local[0] = g_errors;
+    local[1] = g_remote;
+    rc = parsec_tests_allreduce(parsec, local, global, 2, parsec_datatype_int32_t,
+                                PARSEC_TESTS_REDUCE_SUM);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
+
+    parsec_matrix_adt_free(&adt);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+
+    if( 0 != global[0] ) {
+        fprintf(stderr, "receive_auto_displ: FAILED (%d errors)\n", global[0]);
+        return EXIT_FAILURE;
+    }
+    if( (world > 1) && (0 == global[1]) ) {
+        fprintf(stderr, "receive_auto_displ: FAILED (no data received from another process)\n");
+        return EXIT_FAILURE;
+    }
+    if( 0 == rank ) {
+        printf("receive_auto_displ: PASS (nt=%d, max_bytes=%d, processes=%d, remote receptions=%d)\n",
+               nt, max_bytes, world, global[1]);
+    }
+    return EXIT_SUCCESS;
+}
+%}

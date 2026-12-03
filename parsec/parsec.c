@@ -705,10 +705,10 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     parsec_mca_param_reg_sizet_name("arena", "max_cached", "The maximum amount of memory each arena can"
                                    " cache in a freelist (0=no caching)",
                                    false, false, parsec_arena_max_cached_memory, &parsec_arena_max_cached_memory);
-    /* A receive declared [type = AUTO] takes its buffer from this arena: fail
+    /* A receive declared AUTO takes its buffer from this arena: fail
      * here, before the context exists, rather than at such a receive. */
     if( PARSEC_SUCCESS != parsec_arena_auto_init() ) {
-        parsec_warning("Unable to set up the arena of the buffers sized at runtime ([type = AUTO])");
+        parsec_warning("Unable to set up the arena of the buffers sized at runtime (AUTO)");
         parsec_arena_auto_fini();
         parsec_mca_overlay_destroy(&overlay);
         PARSEC_OBJ_RELEASE(cmd_line);
