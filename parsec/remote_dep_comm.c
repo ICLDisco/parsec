@@ -691,48 +691,6 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 }
 
 /**
- * Number of arena elements needed to receive (layout.count, layout.datatype) at
- * layout.displ.
- *
- * A typed receive counts arena elements, and takes more when the receive
- * placed at layout.displ ends past them (measured with the true extent, so a
- * resized type is covered). A byte-stream receive does not: the
- * mixed-datatype fallback in remote_dep_comm_retrieve_datatype() receives
- * layout.count bytes of PARSEC_DATATYPE_PACKED, and the eager path in
- * remote_dep_comm_recv_activate() unpacks a payload that is not a whole
- * number of receive elements as int8. Allocating layout.count arena elements for
- * those would cost elem_size times the payload (gigabytes for a short
- * payload into a tile), so convert the byte count into arena elements.
- *
- * Byte streams are recognized by their handle, not by asking the datatype
- * backend for their size: a 1-byte type with a larger extent (a resized or
- * strided byte) spans more than one byte per element, and without MPI there
- * is no PACKED type at all: PARSEC_DATATYPE_PACKED is PARSEC_DATATYPE_NULL,
- * which the basic backend's size query rejects. A receive of that handle
- * with a non-zero count can only come from the packed fallback.
- */
-static inline uint64_t
-remote_dep_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t* layout)
-{
-    uint64_t bytes, displ;
-
-    assert(NULL != arena);
-    if( (0 == arena->elem_size) || (0 == layout->count) ) {
-        return layout->count;
-    }
-    displ = (uint64_t)((layout->displ > 0) ? layout->displ : 0);
-    if( (PARSEC_DATATYPE_PACKED != layout->datatype) &&
-        (parsec_datatype_int8_t != layout->datatype) &&
-        (parsec_datatype_uint8_t != layout->datatype) ) {
-        /* A typed receive: the arena elements that hold what the datatype
-         * spans (its extent, then its true extent), not its count. */
-        return parsec_dep_type_arena_count(arena, layout);
-    }
-    bytes = layout->count + displ;
-    return (bytes + arena->elem_size - 1) / arena->elem_size;
-}
-
-/**
  * Allocate the buffer a remote dependency is received into.
  *
  * @param[in] arena the arena the buffer is allocated from.
@@ -760,9 +718,9 @@ remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t
         assert(0 == layout->count);
         return NULL;
     }
-    arena_count = remote_dep_arena_count(arena, layout);
+    arena_count = parsec_dep_type_arena_count(arena, layout);
     if( NULL != received ) {
-        received_count = remote_dep_arena_count(arena, received);
+        received_count = parsec_dep_type_arena_count(arena, received);
         if( received_count > arena_count ) arena_count = received_count;
         dtt = received->datatype;
     }

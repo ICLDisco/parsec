@@ -229,6 +229,17 @@ extern parsec_execution_stream_t parsec_comm_es;
  * only agree when the datatype spans exactly one arena element. A tile arena
  * holds a short receive in one element, an arena of small elements holds it
  * in as many as it takes.
+ *
+ * A byte stream does not count elements of a datatype: the packed fallback
+ * (remote_dep_wire_join) receives count bytes of PARSEC_DATATYPE_PACKED, and the
+ * eager path unpacks a payload that is not a whole number of receive elements
+ * as int8. Allocating count arena elements for those would cost elem_size times
+ * the payload (gigabytes for a short payload into a tile), so their count is
+ * converted into arena elements. Byte streams are recognized by their handle,
+ * not by asking the datatype backend for their size: a 1-byte type with a larger
+ * extent (a resized or strided byte) spans more than one byte per element, and
+ * without MPI there is no PACKED type at all (PARSEC_DATATYPE_PACKED is
+ * PARSEC_DATATYPE_NULL, which no size query accepts, and which is not a byte stream).
  */
 PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout);
 
