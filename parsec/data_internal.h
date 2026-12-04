@@ -147,24 +147,30 @@ static inline void __parsec_data_copy_release(parsec_data_copy_t** copy)
 {
     parsec_data_copy_t *data_copy = *copy;
     parsec_data_t *original = (NULL != data_copy) ? data_copy->original : NULL;
-    int release_protected_cpu_mirror =
-        (NULL != original) &&
-        (NULL == original->dc) &&
-        (NULL != original->device_copies[0]) &&
-        (0 != (original->device_copies[0]->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED));
-    int releasing_protected_cpu_mirror =
-        release_protected_cpu_mirror && (data_copy == original->device_copies[0]);
+    int release_protected_cpu_mirror, releasing_protected_cpu_mirror;
+    int32_t remaining;
 
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Release data copy %p at %s:%d", *copy, __FILE__, __LINE__);
+    /* Only a data without a collection can be self-contained: a collection
+     * holds a reference on the data it hands out, so there is nothing to look
+     * for once this copy is released. Do not touch the data at all.
+     */
+    if( (NULL == original) || (NULL != original->dc) ) {
+        PARSEC_OBJ_RELEASE(*copy);
+        return;
+    }
+    release_protected_cpu_mirror =
+        (NULL != original->device_copies[0]) &&
+        (0 != (original->device_copies[0]->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED));
+    releasing_protected_cpu_mirror =
+        release_protected_cpu_mirror && (data_copy == original->device_copies[0]);
+
     /* A self-contained CPU mirror can be the last host-side handle for GPU
      * propagated data. Keep that final reference until the GPU copies can be
      * released with the rest of the self-contained data.
      */
-    if( (NULL != data_copy) &&
-        (0 != (data_copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED)) &&
-        (1 == data_copy->super.super.obj_reference_count) &&
-        (NULL != original) &&
-        (NULL == original->dc) ) {
+    if( (0 != (data_copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED)) &&
+        (1 == data_copy->super.super.obj_reference_count) ) {
         if( parsec_data_release_self_contained_data(original) ) {
             *copy = NULL;
         }
@@ -176,17 +182,23 @@ static inline void __parsec_data_copy_release(parsec_data_copy_t** copy)
      * This reference is what the _ext variant below relies on, discounts, and
      * gives back.
      */
-    if( NULL != original ) PARSEC_OBJ_RETAIN(original);
-    PARSEC_OBJ_RELEASE(*copy);
+    PARSEC_OBJ_RETAIN(original);
+    PARSEC_OBJ_RELEASE_REMAINING(*copy, remaining);
+    if( remaining > 1 ) {
+        /* Somebody else is still using the copy, so the data cannot be
+         * self-contained. Whoever drops the copy to its last reference looks
+         * at it then, and finds our release already accounted for.
+         */
+        PARSEC_OBJ_RELEASE(original);
+        return;
+    }
     if( release_protected_cpu_mirror ) {
         if( parsec_data_release_self_contained_data_ext(original, 1) && releasing_protected_cpu_mirror ) {
             *copy = NULL;
         }
         return;
     }
-    if( NULL != original ) {
-        parsec_data_release_self_contained_data_ext(original, 1);
-    }
+    parsec_data_release_self_contained_data_ext(original, 1);
 }
 #define PARSEC_DATA_COPY_RELEASE(COPY) \
     __parsec_data_copy_release(&(COPY))

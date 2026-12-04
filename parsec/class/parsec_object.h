@@ -10,6 +10,7 @@
  * Copyright (c) 2004-2005 The Regents of the University of California.
  *                         All rights reserved.
  * Copyright (c) 2007      Cisco Systems, Inc.  All rights reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -438,6 +439,37 @@ static inline void parsec_obj_release_internal(parsec_object_t *object)
             parsec_obj_release_internal((parsec_object_t*)object); \
             object = NULL;                                      \
         }                                                       \
+    } while (0)
+#endif
+
+/**
+ * Same as PARSEC_OBJ_RELEASE, and also stores in REMAINING (an int32_t lvalue)
+ * the value of the reference count once this release is accounted for, at no
+ * cost over a plain release. REMAINING is 0 if the object was destroyed, in
+ * which case the pointer is set to NULL as well. The object must not be
+ * dereferenced after the call to look at the count, as another thread may
+ * have destroyed it by then.
+ */
+#if defined(PARSEC_DEBUG_PARANOID)
+#define PARSEC_OBJ_RELEASE_REMAINING(object, remaining)                \
+    do {                                                               \
+        assert(NULL != ((parsec_object_t *) (object))->obj_class);     \
+        assert(PARSEC_OBJ_MAGIC_ID == ((parsec_object_t *) (object))->obj_magic_id); \
+        (remaining) = parsec_obj_update((parsec_object_t *) (object), -1); \
+        if (0 == (remaining)) {                                        \
+            PARSEC_OBJ_REMEMBER_FILE_AND_LINENO( object, __FILE__, __LINE__ ); \
+            parsec_obj_release_internal((parsec_object_t*)object);     \
+            object = NULL;                                             \
+        }                                                              \
+    } while (0)
+#else
+#define PARSEC_OBJ_RELEASE_REMAINING(object, remaining)                \
+    do {                                                               \
+        (remaining) = parsec_obj_update((parsec_object_t *) (object), -1); \
+        if (0 == (remaining)) {                                        \
+            parsec_obj_release_internal((parsec_object_t*)object);     \
+            object = NULL;                                             \
+        }                                                              \
     } while (0)
 #endif
 
