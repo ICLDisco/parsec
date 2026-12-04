@@ -733,7 +733,11 @@ void parsec_data_protect_cpu_mirror(parsec_data_t *data)
 
 int parsec_data_release_self_contained_data(parsec_data_t *data)
 {
-    return parsec_data_release_self_contained_data_ext(data, 0);
+    if( NULL == data ) return 0;
+    /* This caller holds no reference of its own on the data, and the _ext
+     * variant needs one to keep the data alive until it has unlocked it. */
+    PARSEC_OBJ_RETAIN(data);
+    return parsec_data_release_self_contained_data_ext(data, 1);
 }
 
 int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t extra_refs)
@@ -745,19 +749,21 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
 
     if( NULL == data ) return 0;
 
+    /* The caller holds EXTRA_REFS references on the data, at least one. They
+     * keep the data, and the lock inside it, alive until we have unlocked it,
+     * even when the teardown below releases the last copy. They are given back
+     * before the call returns (see below for when).
+     */
+    assert(extra_refs >= 1);
+
     /* Deciding that the data is self-contained and acting on that decision must
      * be a single atomic step: two threads that each dropp a reference
      * would otherwise both observe the condition below and both free every
-     * copy. The lock covers the decision and the teardown. Releasing the last
-     * copy also destroys the data, and with it the lock we still have to
-     * unlock, so hold a reference of our own for the duration and discount it
-     * along with the caller's. Both are given back before the call returns
-     * (see below for when).
+     * copy. The lock covers the decision and the teardown.
      */
-    PARSEC_OBJ_RETAIN(data);
     parsec_atomic_lock(&data->lock);
     nb_copies = data->nb_copies;
-    if( (0 == nb_copies) || (data->super.obj_reference_count != nb_copies + extra_refs + 1) )
+    if( (0 == nb_copies) || (data->super.obj_reference_count != nb_copies + extra_refs) )
         goto unlock;
     /* this data is only referenced by it's own copies. If these copies are also only referenced by
      * data, then we can release them all.
@@ -868,7 +874,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
     parsec_warning("Release copy %p from self-contained data %p had %d more copies than present in device_copies", copy, data, nb_copies);
   unlock:
     if( !rc && (0 != data->nb_copies) ) {
-        /* The data stays. Give back our reference and the caller's before
+        /* The data stays. Give back the caller's references before
          * letting go of the lock, not after: a release that takes the lock
          * next counts every reference it finds, and finding these it would
          * conclude the data is still in use, while we have already concluded
@@ -883,9 +889,9 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
          * before we let go of the lock, since its destructor takes it first.
          */
         int32_t refs = data->super.obj_reference_count;
-        while( refs > extra_refs + 1 ) {
+        while( refs > extra_refs ) {
             if( parsec_atomic_cas_int32(&data->super.obj_reference_count,
-                                        refs, refs - (extra_refs + 1)) ) {
+                                        refs, refs - extra_refs) ) {
                 parsec_atomic_unlock(&data->lock);
                 return rc;
             }
@@ -894,9 +900,9 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
     }
     parsec_atomic_unlock(&data->lock);
     /* Nothing else holds the data, or it has no copy left to keep it alive:
-     * these may be its last references. */
-    if( 0 != extra_refs )
-        (void)parsec_atomic_fetch_add_int32(&data->super.obj_reference_count, -extra_refs);
+     * the last of the caller's references may be its last one. */
+    if( extra_refs > 1 )
+        (void)parsec_atomic_fetch_add_int32(&data->super.obj_reference_count, -(extra_refs - 1));
     PARSEC_OBJ_RELEASE(data);
     return rc;
 }
