@@ -87,6 +87,7 @@ static int parsec_merge_verbose = 0;
  * Reading the task class description
  ******************************************************************************/
 
+/* Only called on guards merge_class_unsupported() found to be expressions */
 static inline int32_t
 merge_eval(const parsec_expr_t *expr, const parsec_taskpool_t *tp,
            const parsec_assignment_t *locals)
@@ -113,6 +114,42 @@ merge_tracks_class(const parsec_taskpool_t *tp, const parsec_task_class_t *tc)
            (PARSEC_TASK_CLASS_TYPE_PTG == tc->task_class_type) &&
            (tc->task_class_id < tp->nb_task_classes) &&
            (tp->task_classes_array[tc->task_class_id] == tc);
+}
+
+/**
+ * Why the tasks of tc cannot be ordered, or NULL when they can. Decided from
+ * the task class alone, so the same on every rank. merge_static_accesses()
+ * evaluates the guards of the input dependencies of the data flows, and of
+ * their outputs to memory, with the locals of the task: each must be an
+ * expression of those locals. The tasks themselves are walked by the code the
+ * DSL generated for that purpose.
+ */
+static const char *
+merge_class_unsupported(const parsec_task_class_t *tc)
+{
+    if( NULL == tc->iterate_local_tasks )
+        return "does not let its local tasks be walked up front (its taskpool counts or discovers "
+               "its own tasks, or a dependency to or from memory defines local indices of its own)";
+    for( int i = 0; (i < MAX_PARAM_COUNT) && (NULL != tc->in[i]); i++ ) {
+        const parsec_flow_t *flow = tc->in[i];
+        if( PARSEC_FLOW_ACCESS_NONE == (flow->flow_flags & PARSEC_FLOW_ACCESS_MASK) ) continue;
+        for( int j = 0; (j < MAX_DEP_IN_COUNT) && (NULL != flow->dep_in[j]); j++ ) {
+            const parsec_dep_t *dep = flow->dep_in[j];
+            if( (NULL != dep->cond) && (PARSEC_EXPR_OP_INLINE != dep->cond->op) )
+                return "has an input dependency whose guard is not an expression of its locals";
+        }
+    }
+    for( int i = 0; (i < MAX_PARAM_COUNT) && (NULL != tc->out[i]); i++ ) {
+        const parsec_flow_t *flow = tc->out[i];
+        if( PARSEC_FLOW_ACCESS_NONE == (flow->flow_flags & PARSEC_FLOW_ACCESS_MASK) ) continue;
+        for( int j = 0; (j < MAX_DEP_OUT_COUNT) && (NULL != flow->dep_out[j]); j++ ) {
+            const parsec_dep_t *dep = flow->dep_out[j];
+            if( PARSEC_LOCAL_DATA_TASK_CLASS_ID != dep->task_class_id ) continue;
+            if( (NULL != dep->cond) && (PARSEC_EXPR_OP_INLINE != dep->cond->op) )
+                return "has an output dependency to memory whose guard is not an expression of its locals";
+        }
+    }
+    return NULL;
 }
 
 /**
@@ -258,12 +295,10 @@ static int merge_counts_add(merge_counts_t *counts, parsec_data_t *data, uint8_t
 typedef struct {
     parsec_taskpool_t         *tp;
     const parsec_task_class_t *tc;
-    parsec_task_t             *task;
     merge_counts_t            *counts;
     uint32_t                   writer_known;  /* flows of tc whose answer is cached */
     uint32_t                   writer;        /* flows of tc that reach a writer */
     uint32_t                  *visiting;
-    int                        my_rank;
     size_t                     nb_tasks;
     int                        rc;
 } merge_enum_t;
@@ -282,45 +317,21 @@ static uint8_t merge_input_mode(merge_enum_t *ctx, const parsec_flow_t *flow)
     return (ctx->writer & bit) ? MERGE_WRITE : MERGE_READ;
 }
 
-static void merge_visit_task(merge_enum_t *ctx)
+/* Count the memory references of one local task (parsec_local_task_visit_fn_t) */
+static int merge_visit_task(parsec_task_t *task, void *cb_data)
 {
-    const parsec_task_class_t *tc = ctx->tc;
+    merge_enum_t *ctx = (merge_enum_t*)cb_data;
     merge_access_t acc[MERGE_MAX_ACCESS];
     uint32_t from_memory;
     int n;
 
-    if( tc->rank_of_task(ctx->task) != (uint32_t)ctx->my_rank )
-        return;  /* runs elsewhere */
     ctx->nb_tasks++;
-    n = merge_static_accesses(ctx->tp, tc, ctx->task->locals, acc, &from_memory);
+    n = merge_static_accesses(ctx->tp, ctx->tc, task->locals, acc, &from_memory);
     for( int i = 0; (i < n) && (PARSEC_SUCCESS == ctx->rc); i++ ) {
         uint8_t mode = acc[i].is_output ? MERGE_WRITE : merge_input_mode(ctx, acc[i].flow);
         ctx->rc = merge_counts_add(ctx->counts, acc[i].data, mode);
     }
-}
-
-/* Walk the execution space of ctx->tc, one local at a time */
-static void merge_enum_locals(merge_enum_t *ctx, int li)
-{
-    const parsec_task_class_t *tc = ctx->tc;
-    parsec_assignment_t *locals = ctx->task->locals;
-
-    if( PARSEC_SUCCESS != ctx->rc ) return;
-    if( li == tc->nb_locals ) {
-        merge_visit_task(ctx);
-        return;
-    }
-    const parsec_symbol_t *s = tc->locals[li];
-    assert(s->context_index == li);
-    int32_t min = merge_eval(s->min, ctx->tp, locals);
-    int32_t max = merge_eval(s->max, ctx->tp, locals);
-    for( int64_t v = min; v <= max; ) {
-        locals[li].value = (int)v;
-        merge_enum_locals(ctx, li + 1);
-        int32_t inc = (NULL != s->expr_inc) ? merge_eval(s->expr_inc, ctx->tp, locals) : s->cst_inc;
-        if( inc <= 0 ) break;  /* a definition rather than a range: one value */
-        v += inc;
-    }
+    return (PARSEC_SUCCESS == ctx->rc) ? 0 : 1;
 }
 
 /******************************************************************************
@@ -532,7 +543,9 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
 {
     parsec_merge_tracker_t *tracker = context->merge_tracker;
     merge_counts_t counts = { NULL, 0, 0 };
-    parsec_merge_taskpool_t *rec;
+    parsec_merge_taskpool_t *rec = NULL;
+    const parsec_task_class_t *unsupported = NULL;
+    const char *why = NULL;
     parsec_task_t task;
     uint32_t *visiting = NULL;
     size_t nb_tasks = 0, nb_waiting = 0;
@@ -559,27 +572,31 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     rec->tracker = tracker;
     rec->tp = tp;
 
-    /* Count the memory references of every local task */
+    /* Which tasks run here must be known as PTG knows it: a task that runs
+     * here but was not counted would release what other tasks still use. All
+     * the task classes are checked before any task is walked. */
+    for( uint32_t i = 0; i < tp->nb_task_classes; i++ ) {
+        const parsec_task_class_t *tc = tp->task_classes_array[i];
+        if( !merge_tracks_class(tp, tc) ) continue;
+        if( NULL != (why = merge_class_unsupported(tc)) ) {
+            unsupported = tc;
+            rc = PARSEC_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+    }
+
+    /* Count the memory references of every local task, walking the
+     * execution space with the loops the DSL generated for it */
     memset(&task, 0, sizeof(parsec_task_t));
     task.taskpool = tp;
     for( uint32_t i = 0; i < tp->nb_task_classes; i++ ) {
         const parsec_task_class_t *tc = tp->task_classes_array[i];
         if( !merge_tracks_class(tp, tc) ) continue;
-        if( NULL == tc->rank_of_task ) {
-            /* Which tasks run here must be known as PTG knows it: a task that
-             * runs here but was not counted would release what other tasks
-             * still use. The generated code says so only where PTG walks the
-             * execution space itself, to count its tasks: a taskpool that
-             * counts its own, or discovers them, is left out of the ordering. */
-            rc = PARSEC_ERR_NOT_SUPPORTED;
-            goto fail;
-        }
-        merge_enum_t ctx = { .tp = tp, .tc = tc, .task = &task, .counts = &counts,
+        merge_enum_t ctx = { .tp = tp, .tc = tc, .counts = &counts,
                              .writer_known = 0, .writer = 0, .visiting = visiting,
-                             .my_rank = context->my_rank, .nb_tasks = 0, .rc = PARSEC_SUCCESS };
+                             .nb_tasks = 0, .rc = PARSEC_SUCCESS };
         task.task_class = tc;
-        for( int li = 0; li < MAX_LOCAL_COUNT; li++ ) task.locals[li].value = 0;
-        merge_enum_locals(&ctx, 0);
+        (void)tc->iterate_local_tasks(&task, merge_visit_task, &ctx);
         if( PARSEC_SUCCESS != ctx.rc ) {
             rc = ctx.rc;
             goto fail;
@@ -651,9 +668,11 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     }
     /* Decided by the generated task classes alone, so the same on
      * every rank: the taskpool is left out of the ordering everywhere. */
-    parsec_warning("Automatic taskpool merging leaves taskpool %s (%u) unordered: it does not let "
-                   "PTG count its tasks, or one of its task classes does not say on which rank its tasks run",
-                   (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id);
+    parsec_warning("Automatic taskpool merging leaves taskpool %s (%u) unordered: its task class %s %s. "
+                   "Its tasks run as if merging were off, neither waiting for the taskpools given to "
+                   "the context before it nor holding tiles for the ones given after it.",
+                   (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id,
+                   (NULL != unsupported) ? unsupported->name : "", (NULL != why) ? why : "is not supported");
     free(counts.slots);
     free(visiting);
     if( NULL != rec ) {

@@ -32,9 +32,10 @@
  *
  * A block is done when its taskpool will not touch the tile again. That is
  * counted, not guessed:
- *  - when the taskpool is given to the context, its execution space is
- *    enumerated and every memory reference of every local task is counted on
- *    the block of the tile it names;
+ *  - when the taskpool is given to the context, its local tasks are walked
+ *    with the loops PTG generates to count them (iterate_local_tasks of each
+ *    task class) and every memory reference of every local task is counted
+ *    on the block of the tile it names;
  *  - a copy of the tile handed on to a successor, to a remote rank or to the
  *    asynchronous write-back of the communication engine holds the block until
  *    the successor completes or the communication is over.

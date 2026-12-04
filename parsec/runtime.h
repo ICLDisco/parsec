@@ -657,9 +657,13 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
  *  Only accesses written as memory references in the JDF (`<- desc(...)`,
  *  `-> desc(...)`) are ordered: a task body that reaches into a collection
  *  through other means is not seen. Taskpools that are not PTG (DTD,
- *  compound) are neither ordered nor waited for, nor are PTG taskpools that
+ *  compound) are neither ordered nor waited for. Nor are PTG taskpools that
  *  count their own tasks or discover them (nb_local_tasks_fn, user-triggered
- *  or dynamic termination detection; a warning says so). A taskpool added from inside a task of a merged
+ *  or dynamic termination detection), or that have a task class with a
+ *  dependency to or from memory that defines its own local indices
+ *  (`-> [k = ...] descA(k, n)`): each rank refuses those from their
+ *  description alone, with a warning naming the task class, and runs them as
+ *  if merging were off. A taskpool added from inside a task of a merged
  *  taskpool and working on the same tiles (a recursive call, or a nested
  *  taskpool the task waits for) must opt out with
  *  parsec_taskpool_set_auto_merge(), or it would wait for the very task that
