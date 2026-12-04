@@ -125,24 +125,28 @@ int parsec_data_release_self_contained_data(parsec_data_t* data);
 int parsec_data_release_self_contained_data_ext(parsec_data_t* data, int32_t extra_refs);
 void parsec_data_protect_cpu_mirror(parsec_data_t* data);
 /**
- * Decrease the refcount of this copy of the data. If the refcount reach
- * 0 the upper level is in charge of cleaning up and releasing all content
- * of the copy.
+ * Retain and release the copies of a data. Every reference taken on or given
+ * back by a copy goes through these, never through PARSEC_OBJ_RETAIN or
+ * PARSEC_OBJ_RELEASE (which refuse to compile on a copy): this is where what
+ * the data needs to know about the use of its copies is kept up to date.
+ *
+ * PARSEC_DATA_COPY_RELEASE decreases the refcount of the copy. If the refcount
+ * reaches 0 the copy is destroyed and the pointer is set to NULL. It also
+ * releases the data and all its copies when this was their last use, see
+ * parsec_data_release_self_contained_data. Use PARSEC_DATA_COPY_RELEASE_NOCHECK
+ * where that is not wanted, typically while doing it, or for a copy that is not
+ * attached to a data.
  */
-#if 0
-#define PARSEC_DATA_COPY_RELEASE(COPY)     \
-    do {                                  \
-        PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Release data copy %p at %s:%d", (COPY), __FILE__, __LINE__); \
-        PARSEC_OBJ_RELEASE((COPY));                                            \
-        if( (NULL != (COPY)) && (NULL != ((COPY)->original)) ) parsec_data_release_self_contained_data((COPY)->original); \
-    } while(0)
+static inline void __parsec_data_copy_release_nocheck(parsec_data_copy_t** copy)
+{
+    int32_t remaining;
+    PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Release data copy %p at %s:%d", *copy, __FILE__, __LINE__);
+    PARSEC_OBJ_RELEASE_REMAINING(*copy, remaining);
+    (void)remaining;
+}
+#define PARSEC_DATA_COPY_RELEASE_NOCHECK(COPY) \
+    __parsec_data_copy_release_nocheck(&(COPY))
 
-#define PARSEC_DATA_COPY_RETAIN(COPY)     \
-    do {                                  \
-        PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Retain data copy %p at %s:%d", (COPY), __FILE__, __LINE__); \
-        PARSEC_OBJ_RETAIN((COPY));                                            \
-    } while(0)
-#else
 static inline void __parsec_data_copy_release(parsec_data_copy_t** copy)
 {
     parsec_data_copy_t *data_copy = *copy;
@@ -156,7 +160,7 @@ static inline void __parsec_data_copy_release(parsec_data_copy_t** copy)
      * for once this copy is released. Do not touch the data at all.
      */
     if( (NULL == original) || (NULL != original->dc) ) {
-        PARSEC_OBJ_RELEASE(*copy);
+        PARSEC_OBJ_RELEASE_REMAINING(*copy, remaining);
         return;
     }
     release_protected_cpu_mirror =
@@ -203,14 +207,15 @@ static inline void __parsec_data_copy_release(parsec_data_copy_t** copy)
 #define PARSEC_DATA_COPY_RELEASE(COPY) \
     __parsec_data_copy_release(&(COPY))
 
-static inline void __parsec_data_copy_retain(parsec_data_copy_t* copy)
+/* Retain the copy, and return its reference count once this retain is accounted for */
+static inline int32_t __parsec_data_copy_retain(parsec_data_copy_t* copy)
 {
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Retain data copy %p at %s:%d", copy, __FILE__, __LINE__);
-    PARSEC_OBJ_RETAIN(copy);
+    return parsec_obj_update((parsec_object_t*)copy, 1);
 }
 #define PARSEC_DATA_COPY_RETAIN(COPY) \
     __parsec_data_copy_retain((COPY))
-#endif  /* 0 */
+
 /**
  * Return the device private pointer for a datacopy.
  */
