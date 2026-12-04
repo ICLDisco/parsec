@@ -4581,6 +4581,19 @@ parsec_device_progress_stream_batch( parsec_device_gpu_module_t* gpu_device,
         parsec_gpu_stream_push_pending(stream, iter);
     }
     if( NULL != error_ring ) {
+        /* Only the failed tasks go back, and the manager disables the device
+         * and settles nothing but that ring. So give back here the wrappers
+         * of the tasks that completed the stage or were withdrawn along with
+         * them, and take them off the outstanding count, which the failed ring
+         * keeps above zero. The tasks that completed go no further: the
+         * scheduler treats the failure of a device as fatal.
+         */
+        if( NULL != async_ring ) {
+            parsec_gpu_release_withdrawn_tasks(gpu_device, async_ring);
+        }
+        if( NULL != done_ring ) {
+            parsec_gpu_release_withdrawn_tasks(gpu_device, done_ring);
+        }
         /* Hand the failed tasks back. Whether this is terminal is the manager's
          * call, and so is draining the stream: a DISABLE the manager can retry
          * elsewhere must not cost the device a full stop. */
