@@ -42,19 +42,26 @@ int main(int argc, char **argv)
     parsec_context_t *parsec;
     parsec_taskpool_t *tp[2];
     int32_t window_of[2];
-    int rank, world, rc, i, k, errors = 0;
+    int rank, world, rc, i, j, k, errors = 0;
     int nb_pairs = 4096, window = 64, threshold = 32;
+
+    /* Take our options out of argv before parsec_init() parses it: its parser
+     * stops at the first option it does not know, and would then ignore a
+     * --mca given after ours. */
+    for( i = j = 1; i < argc; i++ ) {
+        if( i + 1 < argc ) {
+            if(      0 == strcmp(argv[i], "-n") ) { nb_pairs  = atoi(argv[++i]); continue; }
+            else if( 0 == strcmp(argv[i], "-w") ) { window    = atoi(argv[++i]); continue; }
+            else if( 0 == strcmp(argv[i], "-t") ) { threshold = atoi(argv[++i]); continue; }
+        }
+        argv[j++] = argv[i];
+    }
+    argc = j;
+    argv[argc] = NULL;
 
     rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
                                    &argc, &argv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
-
-    /* parsec_init() leaves its own arguments (--mca ...) in argv: skip what is not ours */
-    for( i = 1; i < argc - 1; i++ ) {
-        if(      0 == strcmp(argv[i], "-n") ) nb_pairs  = atoi(argv[++i]);
-        else if( 0 == strcmp(argv[i], "-w") ) window    = atoi(argv[++i]);
-        else if( 0 == strcmp(argv[i], "-t") ) threshold = atoi(argv[++i]);
-    }
 
     parsec_dtd_window_size = window;
     parsec_dtd_threshold_size = threshold;

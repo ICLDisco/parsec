@@ -73,20 +73,27 @@ int main(int argc, char **argv)
     parsec_tiled_matrix_t *dcA;
     parsec_data_collection_t *A;
     parsec_arena_datatype_t *adt;
-    int rank, world, rc, i, errors = 0;
+    int rank, world, rc, i, j, errors = 0;
     int nb_roots = 64, window = 4, threshold = 16;
+
+    /* Take our options out of argv before parsec_init() parses it: its parser
+     * stops at the first option it does not know, and would then ignore a
+     * --mca given after ours. */
+    for( i = j = 1; i < argc; i++ ) {
+        if( i + 1 < argc ) {
+            if(      0 == strcmp(argv[i], "-r") ) { nb_roots    = atoi(argv[++i]); continue; }
+            else if( 0 == strcmp(argv[i], "-c") ) { nb_children = atoi(argv[++i]); continue; }
+            else if( 0 == strcmp(argv[i], "-w") ) { window      = atoi(argv[++i]); continue; }
+            else if( 0 == strcmp(argv[i], "-t") ) { threshold   = atoi(argv[++i]); continue; }
+        }
+        argv[j++] = argv[i];
+    }
+    argc = j;
+    argv[argc] = NULL;
 
     rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
                                    &argc, &argv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
-
-    /* parsec_init() leaves its own arguments (--mca ...) in argv: skip what is not ours */
-    for( i = 1; i < argc - 1; i++ ) {
-        if(      0 == strcmp(argv[i], "-r") ) nb_roots    = atoi(argv[++i]);
-        else if( 0 == strcmp(argv[i], "-c") ) nb_children = atoi(argv[++i]);
-        else if( 0 == strcmp(argv[i], "-w") ) window      = atoi(argv[++i]);
-        else if( 0 == strcmp(argv[i], "-t") ) threshold   = atoi(argv[++i]);
-    }
     if( 1 != world ) {
         /* tasks inserted by tasks exist only on their own rank */
         if( 0 == rank ) fprintf(stderr, "this test runs on one rank\n");
