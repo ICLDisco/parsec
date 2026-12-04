@@ -200,11 +200,11 @@ static const char *remote_dep_tile_name(parsec_data_copy_t *copy, char *str, siz
 
 static void remote_dep_log_payload(const char *what, int src, int dst,
                                    remote_dep_wire_activate_t *msg,
-                                   parsec_data_copy_t *copy, int k,
+                                   parsec_data_copy_t *copy, ptrdiff_t displ, int k,
                                    parsec_datatype_t dtt, uint64_t count)
 {
     char tile[MAX_TASK_STRLEN], task[MAX_TASK_STRLEN];
-    void *ptr = (NULL == copy) ? NULL : PARSEC_DATA_COPY_GET_PTR(copy);
+    void *ptr = (NULL == copy) ? NULL : (char*)PARSEC_DATA_COPY_GET_PTR(copy) + displ;
     int size;
     ptrdiff_t lb, extent;
     size_t len;
@@ -2218,7 +2218,9 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
 
         PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "RDEP:\t[idx %d mask(0x%x / 0x%x)] %p, %p", k, (1U<<k), task->output_mask,
                 deps->output[k].data.data, PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data));
-        dataptr = PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data);
+        /* Send from src_displ, where the eager path packs from */
+        dataptr = (char*)PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data) +
+                  deps->output[k].data.remote.src_displ;
         dtt     = deps->output[k].data.remote.src_datatype;
         nbdtt   = deps->output[k].data.remote.src_count;
         (void) nbdtt;
@@ -2269,7 +2271,8 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
 #if defined(PARSEC_DEBUG_WIRE_CHECKSUM)
         remote_dep_log_payload("SEND", es->virtual_process->parsec_context->my_rank,
                                item->cmd.activate.peer, &deps->msg,
-                               deps->output[k].data.data, k,
+                               deps->output[k].data.data,
+                               deps->output[k].data.remote.src_displ, k,
                                dtt, deps->output[k].data.remote.src_count);
 #endif
 
@@ -2742,9 +2745,12 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
          */
         parsec_ce_mem_reg_handle_t receiver_memory_handle;
         size_t receiver_memory_handle_size;
+        /* Receive at dst_displ, where the eager path unpacks to */
+        void *recvptr = (char*)PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data) +
+                        deps->output[k].data.remote.dst_displ;
 
         if(parsec_ce.capabilites.supports_noncontiguous_datatype) {
-            parsec_ce.mem_register(PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data), PARSEC_MEM_TYPE_NONCONTIGUOUS,
+            parsec_ce.mem_register(recvptr, PARSEC_MEM_TYPE_NONCONTIGUOUS,
                                    nbdtt, dtt,
                                    -1,
                                    &receiver_memory_handle, &receiver_memory_handle_size);
@@ -2754,7 +2760,7 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
              * registration. */
             ptrdiff_t extent, lb;
             parsec_type_extent(dtt, &lb, &extent); (void)lb;
-            parsec_ce.mem_register(PARSEC_DATA_COPY_GET_PTR(deps->output[k].data.data), PARSEC_MEM_TYPE_CONTIGUOUS,
+            parsec_ce.mem_register(recvptr, PARSEC_MEM_TYPE_CONTIGUOUS,
                                    -1, parsec_datatype_uint8_t,
                                    nbdtt * extent,
                                    &receiver_memory_handle, &receiver_memory_handle_size);
@@ -2857,7 +2863,8 @@ remote_dep_comm_get_end_cb(parsec_comm_engine_t *ce,
      * possibly longer declared receive. */
     remote_dep_log_payload("RECV", deps->from, deps->taskpool->context->my_rank,
                            &deps->msg,
-                           deps->output[callback_data->k].data.data, callback_data->k,
+                           deps->output[callback_data->k].data.data,
+                           deps->output[callback_data->k].data.remote.dst_displ, callback_data->k,
                            deps->output[callback_data->k].data.remote.src_datatype,
                            deps->output[callback_data->k].data.remote.src_count);
 #endif

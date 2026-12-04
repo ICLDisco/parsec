@@ -26,6 +26,10 @@ parsec_addtest_executable(C complex_deps)
 target_link_libraries(complex_deps PRIVATE tests_runtime_common)
 target_ptg_sources(complex_deps PRIVATE "complex_deps.jdf")
 
+parsec_addtest_executable(C displ_remote)
+target_link_libraries(displ_remote PRIVATE tests_runtime_common)
+target_ptg_sources(displ_remote PRIVATE "displ_remote.jdf")
+
 if(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
   parsec_addtest_executable(C batch_cpu)
   target_link_libraries(batch_cpu PRIVATE tests_runtime_common)
