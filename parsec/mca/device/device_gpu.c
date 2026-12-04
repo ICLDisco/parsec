@@ -4384,9 +4384,13 @@ parsec_gpu_stage_result_sort(int rc,
     }
 }
 
-/* Release the tasks in @p ring that a data movement stage withdrew from the
- * device while other tasks it returns keep this thread managing the device, so
- * the outstanding count cannot drop to zero here.
+/* Release the wrappers of the tasks in @p ring, and take them off the
+ * manager's outstanding count, when a data movement stage does not hand them
+ * to the manager: the tasks it withdrew from the device, and, when the stage
+ * also returns failed tasks, the ones that completed it, which go no further
+ * because the device is about to be disabled. Other tasks the stage returns
+ * keep this thread managing the device, so the outstanding count cannot drop
+ * to zero here.
  */
 static void
 parsec_gpu_release_withdrawn_tasks(parsec_device_gpu_module_t *gpu_device,
