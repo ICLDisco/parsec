@@ -10,7 +10,8 @@ if(PARSEC_HAVE_CUDA)
   endif()
   parsec_addtest_cmd(runtime/cuda/get_best_device:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/testing_get_best_device -N 400 -t 20 -g 4 -- --mca device_show_statistics 1)
   # Self-checking: the result is the exit code, so do not add a PASS_REGULAR_EXPRESSION.
-  parsec_addtest_cmd(runtime/cuda/device_statistics:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/device_statistics)
+  # -b selects the backend, which matters when HIP is compiled in as well.
+  parsec_addtest_cmd(runtime/cuda/device_statistics:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/device_statistics -b cuda)
   if(TARGET nvlink)
     parsec_addtest_cmd(runtime/cuda/nvlink:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/nvlink --mca device_cuda_enabled 2 --mca device_show_statistics 1)
   endif()
@@ -75,7 +76,8 @@ endif()
 
 if(PARSEC_HAVE_HIP)
   # Self-checking: the result is the exit code, so do not add a PASS_REGULAR_EXPRESSION.
-  parsec_addtest_cmd(runtime/cuda/device_statistics:hip ${SHM_TEST_CMD_LIST} ${CTEST_HIP_LAUNCHER_OPTIONS} runtime/cuda/device_statistics)
+  # -b selects the backend, which matters when CUDA is compiled in as well.
+  parsec_addtest_cmd(runtime/cuda/device_statistics:hip ${SHM_TEST_CMD_LIST} ${CTEST_HIP_LAUNCHER_OPTIONS} runtime/cuda/device_statistics -b hip)
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:hip ${SHM_TEST_CMD_LIST} ${CTEST_HIP_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_hip_enabled 2 --mca device_show_statistics 1)
   endif()
