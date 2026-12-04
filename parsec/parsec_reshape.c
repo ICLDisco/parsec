@@ -490,6 +490,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             }
             data->local = aux_data.remote;
             data->local.src_datatype = PARSEC_DATATYPE_PACKED;
+            data->local.src_displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
             dsize = parsec_reshape_packed_size(aux_data.remote.dst_count, aux_data.remote.dst_datatype);
             /* A successor may declare more than the producer sent (a padded
              * receive). Its buffer keeps the declared size, but only what the

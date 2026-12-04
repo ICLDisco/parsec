@@ -82,6 +82,11 @@ if( MPI_C_FOUND )
     parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 2)
     parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:rdv:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 2 --mca runtime_comm_short_limit 0)
   endif( PARSEC_DIST_COLLECTIVES )
+  # two successors on one process receive one payload with the same datatype
+  # and count, at different displacements
+  parsec_addtest_cmd(dsl/ptg/receive_displ ${SHM_TEST_CMD_LIST} dsl/ptg/receive_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_displ:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_displ:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_displ -- --mca runtime_comm_short_limit 0)
   # a payload received packed and another one of the same flow received
   # exactly, on the same process, in both orders; with -b=256 both payloads
   # always come in the activation message

@@ -1057,9 +1057,11 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
          */
         /* An [type = AUTO] receive spans exactly the payload, other receives
          * span what their arena gives: successors that differ there cannot
-         * share one copy either, whatever their datatypes. */
+         * share one copy either, whatever their datatypes. Nor can successors
+         * that want the data at different places in their buffer. */
         if( (old_dtt != output->data.remote.dst_datatype) ||
-            ((PARSEC_ARENA_AUTO == old_remote.arena) != (PARSEC_ARENA_AUTO == output->data.remote.arena)) ) {
+            ((PARSEC_ARENA_AUTO == old_remote.arena) != (PARSEC_ARENA_AUTO == output->data.remote.arena)) ||
+            (old_remote.dst_displ != output->data.remote.dst_displ) ) {
 #if defined(PARSEC_DEBUG_NOISIER)
             PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream,
                 "RDEP: retrieve dtt for %s [dep_datatype_index %x] DTT: old 0x%" PRIxPTR " new 0x%" PRIxPTR " --> PACKED",
@@ -1075,6 +1077,9 @@ remote_dep_comm_retrieve_datatype(parsec_execution_stream_t *eu,
             }
             output->data.remote.src_count = output->data.remote.dst_count = dsize;
             output->data.remote.src_datatype = output->data.remote.dst_datatype = PARSEC_DATATYPE_PACKED;
+            /* The packed bytes start the buffer: each successor's displacement
+             * is where its unpack puts them (parsec_set_up_reshape_promise). */
+            output->data.remote.src_displ = output->data.remote.dst_displ = 0;
             /* Packed bytes are unpacked into a copy in main memory whoever
              * reads them (see reshape_copy_allocate), so that is where they
              * have to land. Settling it for the whole dependency here also
