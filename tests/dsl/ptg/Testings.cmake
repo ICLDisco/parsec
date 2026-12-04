@@ -63,6 +63,15 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_fwd)
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd)
   parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd -- --mca runtime_comm_short_limit 0)
+  if(PARSEC_HAVE_CUDA)
+    # R and R1 forward from a GPU copy: staged in from the host, eager and
+    # rendezvous, then received straight into GPU memory
+    parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpu:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -- --mca device_cuda_enabled 1)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpu:rdv:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -- --mca device_cuda_enabled 1 --mca runtime_comm_short_limit 0)
+    if(PARSEC_MPI_IS_GPU_AWARE)
+      parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpudirect:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -d=1 -- --mca device_cuda_enabled 1 --mca mpi_gpu_aware 3 --mca runtime_comm_short_limit 0)
+    endif(PARSEC_MPI_IS_GPU_AWARE)
+  endif(PARSEC_HAVE_CUDA)
   # a payload received packed and another one of the same flow received
   # exactly, on the same process, in both orders; with -b=256 both payloads
   # always come in the activation message

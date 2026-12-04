@@ -784,6 +784,7 @@ remote_dep_copy_allocate(parsec_dep_type_description_t* data,
         ptrdiff_t lb = 0, extent = 0;
         if( (PARSEC_SUCCESS == parsec_type_extent(data->dst_datatype, &lb, &extent)) && (extent > 0) ) {
             dc->original->span = data->dst_count * (size_t)extent;
+            dc->original->auto_sized = 1;  /* sizes a forward of it: parsec_dep_copy_count */
         }
     }
     /* The network writes straight into this buffer, so it is being read from
