@@ -69,7 +69,9 @@ struct parsec_merge_taskpool_s {
 /** What auto merge keeps about one context. */
 struct parsec_merge_tracker_s {
     parsec_context_t   *context;
-    parsec_hash_table_t tiles;          /**< parsec_merge_tile_t by parsec_data_t */
+    parsec_hash_table_t tiles;          /**< parsec_merge_tile_t by parsec_data_t, set up
+                                         *   by the first taskpool merged */
+    int                 tiles_ready;    /**< tiles is set up, under register_lock */
     pthread_mutex_t     register_lock;  /**< queues the blocks of one taskpool at a time */
     uint64_t            next_seq;
 };
@@ -497,8 +499,9 @@ int parsec_merge_context_init(parsec_context_t *context)
     tracker = (parsec_merge_tracker_t*)calloc(1, sizeof(parsec_merge_tracker_t));
     if( NULL == tracker ) return PARSEC_ERR_OUT_OF_RESOURCE;
     tracker->context = context;
-    parsec_hash_table_init(&tracker->tiles, offsetof(parsec_merge_tile_t, ht_item),
-                           12, parsec_hash_table_generic_key_fn, NULL);
+    /* The table of tiles waits for a taskpool to merge: most contexts never
+     * merge any */
+    tracker->tiles_ready = 0;
     pthread_mutex_init(&tracker->register_lock, NULL);
     tracker->next_seq = 0;
     context->merge_tracker = tracker;
@@ -527,13 +530,15 @@ void parsec_merge_context_fini(parsec_context_t *context)
     int nb = 0;
 
     if( NULL == tracker ) return;
-    parsec_hash_table_for_all(&tracker->tiles, merge_count_leftover_tile, &nb);
-    if( 0 != nb ) {
-        parsec_warning("Automatic taskpool merging: %d tiles are still claimed by taskpools "
-                       "that never terminated", nb);
-        parsec_hash_table_for_all(&tracker->tiles, merge_drop_leftover_tile, tracker);
+    if( tracker->tiles_ready ) {
+        parsec_hash_table_for_all(&tracker->tiles, merge_count_leftover_tile, &nb);
+        if( 0 != nb ) {
+            parsec_warning("Automatic taskpool merging: %d tiles are still claimed by taskpools "
+                           "that never terminated", nb);
+            parsec_hash_table_for_all(&tracker->tiles, merge_drop_leftover_tile, tracker);
+        }
+        parsec_hash_table_fini(&tracker->tiles);
     }
-    parsec_hash_table_fini(&tracker->tiles);
     pthread_mutex_destroy(&tracker->register_lock);
     free(tracker);
     context->merge_tracker = NULL;
@@ -615,6 +620,12 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
      * blocks of a taskpool go in under one lock, so that two taskpools given
      * to the context at the same time are in the same order on every tile. */
     pthread_mutex_lock(&tracker->register_lock);
+    if( !tracker->tiles_ready ) {
+        /* No taskpool is merged yet, so no other thread looks at the table */
+        parsec_hash_table_init(&tracker->tiles, offsetof(parsec_merge_tile_t, ht_item),
+                               12, parsec_hash_table_generic_key_fn, NULL);
+        tracker->tiles_ready = 1;
+    }
     rec->seq = ++tracker->next_seq;
     for( size_t s = 0; s < counts.capacity; s++ ) {
         merge_count_t *c = &counts.slots[s];
