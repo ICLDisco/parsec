@@ -9,7 +9,8 @@ extern "C" %{
 #include "parsec/runtime.h"
 #include "parsec/data_dist/matrix/matrix.h"
 
-/* 2^L in 64 bits: depth is 31 when mt is close to INT_MAX */
+/* 2^L in 64 bits: depth passes 31 when mt passes INT_MAX. The tile
+ * indices and counts are parsec_index_t, as wide as the task parameters. */
 #define REDUCE_POW2(L) ((int64_t)1 << (L))
 %}
 
@@ -23,10 +24,10 @@ dest       [type = "parsec_tiled_matrix_t*"
             aligned = src]
 operation  [type = parsec_operator_t]
 op_data    [type = "void*"]
-IA         [type = int]
-JA         [type = int]
-M          [type = int]
-N          [type = int]
+IA         [type = "parsec_index_t"]
+JA         [type = "parsec_index_t"]
+M          [type = "parsec_index_t"]
+N          [type = "parsec_index_t"]
 
 /**************************************************
  * Reduction by column                            *
@@ -47,7 +48,7 @@ END
 
 reduce_col( level, index, col )
     level = 1 .. depth
-    index = 0 .. %{ return (int)((REDUCE_POW2(depth - level)) - 1); %}
+    index = 0 .. %{ return (parsec_index_t)((REDUCE_POW2(depth - level)) - 1); %}
     col = JA .. N
 
     : src( 2 * index, 0 )

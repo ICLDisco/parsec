@@ -87,8 +87,8 @@ parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
         redistribute_taskpool = (parsec_taskpool_t*)taskpool;
 
         /* Calculate NT, need to update !!! */
-        int n_T_START = (int)(disj_T / dcT->nb);
-        int n_T_END = (int)((size_col+disj_T-1) / dcT->nb);
+        parsec_index_t n_T_START = (parsec_index_t)(disj_T / dcT->nb);
+        parsec_index_t n_T_END = (parsec_index_t)((size_col+disj_T-1) / dcT->nb);
         taskpool->_g_NT = (n_T_END-n_T_START)/taskpool->_g_num_col;
 
         parsec_matrix_adt_define_rect(&taskpool->arenas_datatypes[PARSEC_redistribute_reshuffle_DEFAULT_ADT_IDX],
@@ -106,8 +106,8 @@ parsec_redistribute_New(parsec_tiled_matrix_t *dcY,
         redistribute_taskpool = (parsec_taskpool_t*)taskpool;
 
         /* Calculate NT, need to update !!! */
-        int n_T_START = (int)(disj_T / (dcT->nb-2*R));
-        int n_T_END = (int)((size_col+disj_T-1) / (dcT->nb-2*R));
+        parsec_index_t n_T_START = (parsec_index_t)(disj_T / (dcT->nb-2*R));
+        parsec_index_t n_T_END = (parsec_index_t)((size_col+disj_T-1) / (dcT->nb-2*R));
         taskpool->_g_NT = (n_T_END-n_T_START)/taskpool->_g_num_col;
 
         parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_redistribute_DEFAULT_ADT_IDX],

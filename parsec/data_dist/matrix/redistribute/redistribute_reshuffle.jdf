@@ -29,16 +29,18 @@ disj_Y     [ type = "parsec_matrix_extent_t" ]
 disi_T     [ type = "parsec_matrix_extent_t" ]
 disj_T     [ type = "parsec_matrix_extent_t" ]
 
-m_Y_START  [ type = "int" hidden=on default="disi_Y/descY->mb" ]
-n_Y_START  [ type = "int" hidden=on default="disj_Y/descY->nb" ]
-m_Y_END    [ type = "int" hidden=on default="(disi_Y+size_row-1)/descY->mb" ]
-n_Y_END    [ type = "int" hidden=on default="(disj_Y+size_col-1)/descY->nb" ]
-m_T_START  [ type = "int" hidden=on default="disi_T/descT->mb" ]
-n_T_START  [ type = "int" hidden=on default="disj_T/descT->nb" ]
-m_T_END    [ type = "int" hidden=on default="(disi_T+size_row-1)/descT->mb" ]
-n_T_END    [ type = "int" hidden=on default="(disj_T+size_col-1)/descT->nb" ]
-num_col    [ type = "int" hidden=on default="descT->lnt" ]
-NT         [type = "int" hidden=on default="(n_T_END-n_T_START)/num_col" ]
+/* Tile indices and counts, as wide as the task parameters: with
+ * PARSEC_64BIT_INDICES they pass INT_MAX with the extents above */
+m_Y_START  [ type = "parsec_index_t" hidden=on default="disi_Y/descY->mb" ]
+n_Y_START  [ type = "parsec_index_t" hidden=on default="disj_Y/descY->nb" ]
+m_Y_END    [ type = "parsec_index_t" hidden=on default="(disi_Y+size_row-1)/descY->mb" ]
+n_Y_END    [ type = "parsec_index_t" hidden=on default="(disj_Y+size_col-1)/descY->nb" ]
+m_T_START  [ type = "parsec_index_t" hidden=on default="disi_T/descT->mb" ]
+n_T_START  [ type = "parsec_index_t" hidden=on default="disj_T/descT->nb" ]
+m_T_END    [ type = "parsec_index_t" hidden=on default="(disi_T+size_row-1)/descT->mb" ]
+n_T_END    [ type = "parsec_index_t" hidden=on default="(disj_T+size_col-1)/descT->nb" ]
+num_col    [ type = "parsec_index_t" hidden=on default="descT->lnt" ]
+NT         [ type = "parsec_index_t" hidden=on default="(n_T_END-n_T_START)/num_col" ]
 
 /************************************************************
  *                         Send                             *

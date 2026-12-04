@@ -19,6 +19,8 @@
  * and of more than INT_MAX tiles in one dimension through the typed calls
  * (PARSEC_DC_*), including a wrapper that replaces a variadic call: the
  * call falls back to it, and with -x an index past INT_MAX must abort.
+ * They also check the tile indices past 2^32 that the redistribute and
+ * reduce taskpools keep.
  *
  * Every build also checks the places where a size used to be computed in 32
  * bits: the keys of a vector, a matrix of INT_MAX tile rows, the tabular and
@@ -36,6 +38,9 @@
 #include "parsec/data_dist/matrix/vector_two_dim_cyclic.h"
 #include "parsec/data_dist/matrix/two_dim_tabular.h"
 #include "parsec/data_dist/hash_datadist.h"
+#include "parsec/data_dist/matrix/reduce.h"
+#include "parsec/data_dist/matrix/redistribute/redistribute.h"
+#include "parsec/data_dist/matrix/redistribute/redistribute_reshuffle.h"
 #include "parsec/datatype.h"
 #include "parsec/utils/debug.h"
 #include "tests/tests_runtime.h"
@@ -452,6 +457,93 @@ static void check_redistribute_wide(void)
     parsec_tiled_matrix_destroy(&T.super);
 }
 
+/* The tile indices redistribute and reduce keep in their taskpools. With
+ * one-element tiles, a submatrix that starts past row (column) 2^32 has
+ * tile indices past 2^32, and a matrix of 2^33 tile columns has as many
+ * columns to batch: the taskpools must hold them as they are. The
+ * taskpools are created and freed, not run. */
+static void check_taskpool_tile_indices(void)
+{
+    const int64_t big = INT64_C(1) << 33, off = (INT64_C(1) << 32) + 8;
+    const int64_t wide = (INT64_C(1) << 31) + 5;
+    const int grid = 1 << 16;
+    parsec_matrix_block_cyclic_t Y, T;
+    parsec_redistribute_reshuffle_taskpool_t *rtp;
+    parsec_redistribute_taskpool_t *gtp;
+    parsec_reduce_taskpool_t *tp;
+
+    /* 2^33 one-element tile rows: rows off .. off + 3 of Y go to rows
+     * off + 16 .. off + 19 of T, tile for tile (the reshuffle version) */
+    parsec_matrix_block_cyclic_init(&Y, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, big, 1, 0, 0, big, 1, grid, 1, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&T, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, big, 1, 0, 0, big, 1, grid, 1, 1, 1, 0, 0);
+    rtp = (parsec_redistribute_reshuffle_taskpool_t*)
+        parsec_redistribute_New(&Y.super, &T.super, 4, 1, off, 0, off + 16, 0);
+    nb_checks++;
+    if( NULL == rtp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute, tile rows from 2^32 + 8: refused\n");
+    } else {
+        check_extent("redistribute, tile rows from 2^32 + 8", "m_Y_START", rtp->_g_m_Y_START, off);
+        check_extent("redistribute, tile rows from 2^32 + 8", "m_Y_END", rtp->_g_m_Y_END, off + 3);
+        check_extent("redistribute, tile rows from 2^32 + 8", "m_T_START", rtp->_g_m_T_START, off + 16);
+        check_extent("redistribute, tile rows from 2^32 + 8", "m_T_END", rtp->_g_m_T_END, off + 19);
+        parsec_taskpool_free(&rtp->super);
+    }
+
+    /* reduce goes over the 2^33 tile rows */
+    tp = parsec_reduce_new(&Y.super, &T.super, NULL);
+    nb_checks++;
+    check_extent("reduce, 2^33 tile rows", "MT", tp->_g_MT, big);
+    parsec_taskpool_free(&tp->super);
+    parsec_tiled_matrix_destroy(&Y.super);
+    parsec_tiled_matrix_destroy(&T.super);
+
+    /* Tiles of two rows, rows from off + 1, inside a tile (the general
+     * version): tile rows (off + 1) / 2 = 2^31 + 4 .. 2^31 + 6 */
+    parsec_matrix_block_cyclic_init(&Y, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    2, 1, big, 1, 0, 0, big, 1, grid, 1, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&T, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    2, 1, big, 1, 0, 0, big, 1, grid, 1, 1, 1, 0, 0);
+    gtp = (parsec_redistribute_taskpool_t*)
+        parsec_redistribute_New(&Y.super, &T.super, 4, 1, off + 1, 0, off + 1, 0);
+    nb_checks++;
+    if( NULL == gtp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute, tile rows from 2^31 + 4: refused\n");
+    } else {
+        check_extent("redistribute, tile rows from 2^31 + 4", "m_T_START", gtp->_g_m_T_START, (off + 1) / 2);
+        check_extent("redistribute, tile rows from 2^31 + 4", "m_T_END", gtp->_g_m_T_END, (off + 4) / 2);
+        parsec_taskpool_free(&gtp->super);
+    }
+    parsec_tiled_matrix_destroy(&Y.super);
+    parsec_tiled_matrix_destroy(&T.super);
+
+    /* 2^33 one-element tile columns over 2^16 process columns: columns
+     * off .. off + wide - 1 of Y go to columns from off + 16 of T, in
+     * batches of 2^16 columns */
+    parsec_matrix_block_cyclic_init(&Y, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, 1, big, 0, 0, 1, big, 1, grid, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&T, TYPE, PARSEC_MATRIX_TILE, 0,
+                                    1, 1, 1, big, 0, 0, 1, big, 1, grid, 1, 1, 0, 0);
+    rtp = (parsec_redistribute_reshuffle_taskpool_t*)
+        parsec_redistribute_New(&Y.super, &T.super, 1, wide, 0, off, 0, off + 16);
+    nb_checks++;
+    if( NULL == rtp ) {
+        nb_errors++;
+        fprintf(stderr, "redistribute, tile columns from 2^32 + 8: refused\n");
+    } else {
+        check_extent("redistribute, tile columns from 2^32 + 8", "n_Y_START", rtp->_g_n_Y_START, off);
+        check_extent("redistribute, tile columns from 2^32 + 8", "n_T_START", rtp->_g_n_T_START, off + 16);
+        check_extent("redistribute, tile columns from 2^32 + 8", "n_T_END", rtp->_g_n_T_END, off + 16 + wide - 1);
+        check_extent("redistribute, tile columns from 2^32 + 8", "NT", rtp->_g_NT, (wide - 1) / grid);
+        parsec_taskpool_free(&rtp->super);
+    }
+    parsec_tiled_matrix_destroy(&Y.super);
+    parsec_tiled_matrix_destroy(&T.super);
+}
+
 /* Matrices of 2^31 elements or more in one dimension. */
 static void check_large_extents(void)
 {
@@ -791,6 +883,7 @@ int main(int argc, char *argv[])
 #if defined(PARSEC_64BIT_INDICES)
     check_large_extents();
     check_redistribute_wide();
+    check_taskpool_tile_indices();
     check_huge_tile_counts(0);
 #endif  /* defined(PARSEC_64BIT_INDICES) */
 

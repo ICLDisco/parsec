@@ -83,8 +83,10 @@ static inline int
 redistribute_distribution_num_cols(parsec_tiled_matrix_t *dc, parsec_matrix_extent_t size_col)
 {
     if( dc->dtype & parsec_matrix_tabular_type ) {
-        int tile_cols = (int)ceil((double)size_col / (double)dc->nb);
-        return (tile_cols <= (int)dc->super.nodes) ? tile_cols : (int)dc->super.nodes;
+        /* the tile columns of the submatrix (size_col >= 1), in 64 bits:
+         * there can be more than INT_MAX */
+        int64_t tile_cols = ((int64_t)size_col + dc->nb - 1) / dc->nb;
+        return (tile_cols <= (int64_t)dc->super.nodes) ? (int)tile_cols : (int)dc->super.nodes;
     }
     if( dc->dtype & parsec_matrix_block_cyclic_type ) {
         parsec_matrix_block_cyclic_t *bc = (parsec_matrix_block_cyclic_t *)dc;
@@ -135,8 +137,8 @@ redistribute_region_is_stored(parsec_tiled_matrix_t *dc,
                               parsec_matrix_extent_t disi, parsec_matrix_extent_t disj)
 {
     parsec_matrix_uplo_t uplo;
-    int m_offset, n_offset;
-    int m_start, m_end, n_start, n_end;
+    parsec_index_t m_offset, n_offset;
+    parsec_index_t m_start, m_end, n_start, n_end;
 
     if( dc->dtype & parsec_matrix_sbc_type ) {
         uplo = ((parsec_matrix_sbc_t *)dc)->uplo;
@@ -152,10 +154,10 @@ redistribute_region_is_stored(parsec_tiled_matrix_t *dc,
     m_offset = dc->i / dc->mb;
     n_offset = dc->j / dc->nb;
 
-    m_start = m_offset + (int)(disi / dc->mb);
-    m_end = m_offset + (int)(((int64_t)disi + size_row - 1) / dc->mb);
-    n_start = n_offset + (int)(disj / dc->nb);
-    n_end = n_offset + (int)(((int64_t)disj + size_col - 1) / dc->nb);
+    m_start = m_offset + (parsec_index_t)(disi / dc->mb);
+    m_end = m_offset + (parsec_index_t)(((int64_t)disi + size_row - 1) / dc->mb);
+    n_start = n_offset + (parsec_index_t)(disj / dc->nb);
+    n_end = n_offset + (parsec_index_t)(((int64_t)disj + size_col - 1) / dc->nb);
 
     if( PARSEC_MATRIX_LOWER == uplo ) {
         return m_start >= n_end;

@@ -17,7 +17,7 @@ extern "C" %{
 
 descA                [type = "parsec_tiled_matrix_t*"]
 R                    [type = "parsec_tiled_matrix_t*"]
-MT                   [type = int
+MT                   [type = "parsec_index_t"
                       hidden = on
                       default="descA->mt"]
 depth                [type = int
@@ -25,11 +25,12 @@ depth                [type = int
                       default = "(int)ceil(log(descA->mt) / log(2.0))"]
 ELEM_NEUTRE          [type = "void*"]
 
-/* l goes up to depth+1, which is 32 when MT is close to INT_MAX: the
- * powers of 2 and the row of the second input are computed in 64 bits */
+/* l goes up to depth+1, which passes 32 when MT passes INT_MAX: the
+ * powers of 2 and the row of the second input are computed in 64 bits,
+ * and MT and the tile rows are parsec_index_t */
 reduce(l, p)
   l = 1 .. depth+1
-  p = 0 .. %{ return (int)(MT / REDUCE_POW2(l)); %}
+  p = 0 .. %{ return (parsec_index_t)(MT / REDUCE_POW2(l)); %}
 
   : descA(p,0)
 

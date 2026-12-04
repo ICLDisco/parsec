@@ -248,8 +248,8 @@ static int parsec_core_redistribute_reshuffle_dtd(parsec_execution_stream_t *es,
     int mb;
     int nb;
     int lda;
-    int m_T;
-    int m_T_END;
+    parsec_index_t m_T;
+    parsec_index_t m_T_END;
 
     parsec_dtd_unpack_args(this_task, &T, &Y, &mb, &nb, &lda, &m_T, &m_T_END);
 
@@ -277,14 +277,15 @@ insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
     parsec_dtd_unpack_args(this_task, &dcY, &dcT, &size_row, &size_col,
                            &disi_Y, &disj_Y, &disi_T, &disj_T);
 
-    /* Parameters */
-    int m_Y, n_Y, m_T, n_T, mb, nb, count = 0;
-    int m_Y_START = (int)(disi_Y / dcY->mb);
-    int n_Y_START = (int)(disj_Y / dcY->nb);
-    int m_T_START = (int)(disi_T / dcT->mb);
-    int n_T_START = (int)(disj_T / dcT->nb);
-    int m_T_END = (int)((disi_T+size_row-1) / dcT->mb);
-    int n_T_END = (int)((disj_T+size_col-1) / dcT->nb);
+    /* Parameters: tile indices, which can pass INT_MAX with PARSEC_64BIT_INDICES */
+    parsec_index_t m_Y, n_Y, m_T, n_T;
+    int mb, nb, count = 0;
+    parsec_index_t m_Y_START = (parsec_index_t)(disi_Y / dcY->mb);
+    parsec_index_t n_Y_START = (parsec_index_t)(disj_Y / dcY->nb);
+    parsec_index_t m_T_START = (parsec_index_t)(disi_T / dcT->mb);
+    parsec_index_t n_T_START = (parsec_index_t)(disj_T / dcT->nb);
+    parsec_index_t m_T_END = (parsec_index_t)((disi_T+size_row-1) / dcT->mb);
+    parsec_index_t n_T_END = (parsec_index_t)((disj_T+size_col-1) / dcT->nb);
 
     /* Insert task */
     for(m_T = m_T_START; m_T <= m_T_END; m_T++, count++) {
@@ -303,8 +304,8 @@ insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
                                    sizeof(int), &mb, PARSEC_VALUE,
                                    sizeof(int), &nb, PARSEC_VALUE,
                                    sizeof(int), &dcT->mb, PARSEC_VALUE,
-                                   sizeof(int), &m_T, PARSEC_VALUE,
-                                   sizeof(int), &m_T_END, PARSEC_VALUE,
+                                   sizeof(parsec_index_t), &m_T, PARSEC_VALUE,
+                                   sizeof(parsec_index_t), &m_T_END, PARSEC_VALUE,
                                    PARSEC_DTD_ARG_END );
         }
     }

@@ -10,9 +10,9 @@ extern "C" %{
 /**
  * The row (column) offset, from the first row (column) of the submatrix of
  * the target, of the first element of target tile row M_T (column N_T),
- * computed as an extent: with PARSEC_64BIT_INDICES it can pass
- * INT_MAX, while the tile indices and in-tile offsets derived from it,
- * which go in task locals, cannot.
+ * computed as an extent: with PARSEC_64BIT_INDICES it can pass INT_MAX, and
+ * so can the tile indices derived from it, which are parsec_index_t like
+ * the task parameters; the in-tile offsets stay below a tile size.
  */
 #define REDIS_ROW_OFF(M_T) ((parsec_matrix_extent_t)((M_T) - m_T_START) * mb_T_INNER - disi_T % mb_T_INNER)
 #define REDIS_COL_OFF(N_T) ((parsec_matrix_extent_t)((N_T) - n_T_START) * nb_T_INNER - disj_T % nb_T_INNER)
@@ -52,8 +52,9 @@ extern "C" %{
 static void
 CORE_redistribute_send(DTYPE *Y, DTYPE *NW, DTYPE *NE, DTYPE *SW, DTYPE *SE, DTYPE *N,
                        DTYPE *S, DTYPE *W, DTYPE *E, int R, int TL_row, int TL_col,
-                       int BR_row, int BR_col, int m_Y_start, int m_Y_end, int n_Y_start,
-                       int n_Y_end, int m_Y, int n_Y, int i_start, int j_start,
+                       int BR_row, int BR_col, parsec_index_t m_Y_start, parsec_index_t m_Y_end,
+                       parsec_index_t n_Y_start, parsec_index_t n_Y_end, parsec_index_t m_Y,
+                       parsec_index_t n_Y, int i_start, int j_start,
                        int mb_Y_INNER, int nb_Y_INNER, int Y_LDA)
 {
     if( m_Y == m_Y_start ){
@@ -136,8 +137,9 @@ CORE_redistribute_send(DTYPE *Y, DTYPE *NW, DTYPE *NE, DTYPE *SW, DTYPE *SE, DTY
 static void
 CORE_redistribute_update(DTYPE *T, DTYPE *NW, DTYPE *NE, DTYPE *SW, DTYPE *SE, DTYPE *N, DTYPE *S,
                          DTYPE *W, DTYPE *E, DTYPE *I, int R, int TL_row, int TL_col, int BR_row,
-                         int BR_col, int m_Y_start, int m_Y_end, int n_Y_start, int n_Y_end, int m_Y,
-                         int n_Y, int i_start, int j_start, int mb_Y_INNER, int nb_Y_INNER,
+                         int BR_col, parsec_index_t m_Y_start, parsec_index_t m_Y_end,
+                         parsec_index_t n_Y_start, parsec_index_t n_Y_end, parsec_index_t m_Y,
+                         parsec_index_t n_Y, int i_start, int j_start, int mb_Y_INNER, int nb_Y_INNER,
                          int offset_row, int offset_col, int rank_Y, int rank_T, int Y_LDA, int T_LDA)
 {
     int i_start_T, j_start_T;
@@ -283,12 +285,14 @@ mb_Y_INNER [ type = "int" hidden=on default="descY->mb-2*R" ]
 nb_Y_INNER [ type = "int" hidden=on default="descY->nb-2*R" ]
 mb_T_INNER [ type = "int" hidden=on default="descT->mb-2*R" ]
 nb_T_INNER [ type = "int" hidden=on default="descT->nb-2*R" ]
-m_T_START  [ type = "int" hidden=on default="disi_T/mb_T_INNER" ]
-n_T_START  [ type = "int" hidden=on default="disj_T/nb_T_INNER" ]
-m_T_END    [ type = "int" hidden=on default="(size_row+disi_T-1)/mb_T_INNER" ]
-n_T_END    [ type = "int" hidden=on default="(size_col+disj_T-1)/nb_T_INNER" ]
-num_col    [ type = "int" hidden=on default="descT->lnt" ]
-NT         [ type = "int" hidden=on default="(n_T_END-n_T_START)/num_col" ]
+/* Tile indices and counts, as wide as the task parameters: with
+ * PARSEC_64BIT_INDICES they pass INT_MAX with the extents above */
+m_T_START  [ type = "parsec_index_t" hidden=on default="disi_T/mb_T_INNER" ]
+n_T_START  [ type = "parsec_index_t" hidden=on default="disj_T/nb_T_INNER" ]
+m_T_END    [ type = "parsec_index_t" hidden=on default="(size_row+disi_T-1)/mb_T_INNER" ]
+n_T_END    [ type = "parsec_index_t" hidden=on default="(size_col+disj_T-1)/nb_T_INNER" ]
+num_col    [ type = "parsec_index_t" hidden=on default="descT->lnt" ]
+NT         [ type = "parsec_index_t" hidden=on default="(n_T_END-n_T_START)/num_col" ]
 
 /************************************************************
  *                         Init                             *
