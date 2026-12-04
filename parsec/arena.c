@@ -85,7 +85,6 @@ int parsec_arena_construct_ex(parsec_arena_t* arena,
     arena->data_malloc  = parsec_data_allocate;
     arena->data_free    = parsec_data_free;
     arena->nb_classes   = 0;
-    arena->class_released = 0;
     arena->class_lifo   = NULL;
     return PARSEC_SUCCESS;
 }
@@ -117,6 +116,28 @@ static inline int parsec_arena_class_of(const parsec_arena_t *arena, size_t coun
     for( c = 0; (((size_t)1) << (c + 1)) < count; c++ );
 #endif
     return (c < arena->nb_classes) ? c : -1;
+}
+
+/* The single elements and the chunks of the classes share one budget of
+ * max_released cached elements, counted in released. A chunk is cached only
+ * once its elements are reserved there, and gives them back when it leaves
+ * the cache, so the cache never holds more than max_released elements. An
+ * arena that caches without bound (max_released == INT32_MAX) counts nothing. */
+static inline int parsec_arena_cache_reserve(parsec_arena_t *arena, int32_t count)
+{
+    int32_t cached;
+    if( INT32_MAX == arena->max_released ) return 1;
+    do {
+        cached = arena->released;  /* within [0, max_released]: cached + count cannot overflow */
+        if( count > arena->max_released - cached ) return 0;
+    } while( !parsec_atomic_cas_int32(&arena->released, cached, cached + count) );
+    return 1;
+}
+
+static inline void parsec_arena_cache_unreserve(parsec_arena_t *arena, int32_t count)
+{
+    if( INT32_MAX != arena->max_released )
+        (void)parsec_atomic_fetch_sub_int32(&arena->released, count);
 }
 
 int parsec_arena_construct(parsec_arena_t* arena,
@@ -161,7 +182,6 @@ static void parsec_arena_constructor(parsec_arena_t* arena)
     arena->data_malloc  = NULL;
     arena->data_free    = NULL;
     arena->nb_classes   = 0;
-    arena->class_released = 0;
     arena->class_lifo   = NULL;
 }
 
@@ -175,6 +195,7 @@ static void parsec_arena_destructor(parsec_arena_t* arena)
         /* Cached multi-element chunks are still counted in used: give them back first */
         for( int c = 0; c < arena->nb_classes; c++ ) {
             while(NULL != (item = parsec_lifo_pop(&arena->class_lifo[c]))) {
+                parsec_arena_cache_unreserve(arena, (int32_t)((parsec_arena_chunk_t*)item)->count);
                 if(arena->max_used != 0 && arena->max_used != INT32_MAX)
                     (void)parsec_atomic_fetch_sub_int32(&arena->used, ((parsec_arena_chunk_t*)item)->count);
                 arena->data_free(item);
@@ -217,7 +238,7 @@ static int32_t parsec_arena_trim_cache(parsec_arena_t *arena, int32_t needed)
     for( int c = arena->nb_classes - 1; (c >= 0) && (freed < needed); c-- ) {
         while( (freed < needed) &&
                (NULL != (chunk = (parsec_arena_chunk_t*)parsec_lifo_pop(&arena->class_lifo[c]))) ) {
-            (void)parsec_atomic_fetch_sub_int32(&arena->class_released, (int32_t)chunk->count);
+            parsec_arena_cache_unreserve(arena, (int32_t)chunk->count);
             if(arena->max_used != 0 && arena->max_used != INT32_MAX)
                 (void)parsec_atomic_fetch_sub_int32(&arena->used, (int32_t)chunk->count);
             freed += (int32_t)chunk->count;
@@ -227,8 +248,7 @@ static int32_t parsec_arena_trim_cache(parsec_arena_t *arena, int32_t needed)
     }
     while( (freed < needed) &&
            (NULL != (chunk = (parsec_arena_chunk_t*)parsec_lifo_pop(&arena->area_lifo))) ) {
-        if( arena->max_released != INT32_MAX )
-            (void)parsec_atomic_fetch_dec_int32(&arena->released);
+        parsec_arena_cache_unreserve(arena, 1);
         if(arena->max_used != 0 && arena->max_used != INT32_MAX)
             (void)parsec_atomic_fetch_dec_int32(&arena->used);
         freed++;
@@ -246,8 +266,7 @@ parsec_arena_get_chunk( parsec_arena_t *arena, size_t size, parsec_data_allocate
     const char *allocation_error = "out of resource";
     item = parsec_lifo_pop(list);
     if( NULL != item ) {
-        if( arena->max_released != INT32_MAX )
-            (void)parsec_atomic_fetch_dec_int32(&arena->released);
+        parsec_arena_cache_unreserve(arena, 1);
     }
     else {
         if(arena->max_used != INT32_MAX) {
@@ -292,31 +311,16 @@ parsec_arena_release_chunk(parsec_arena_t* arena,
 
     if( (chunk->count > 1) && (arena->nb_classes > 0) ) {
         int c = parsec_arena_class_of(arena, chunk->count);
-        if( (c >= 0) && (chunk->count == (((uint32_t)1) << (c + 1))) ) {
-            /* One budget for the single elements and the classes cached. The
-             * sum is taken in 64 bits and class_released only grows within
-             * max_released (at most INT32_MAX), so that chunks of up to 2^30
-             * elements cannot overflow it. */
-            int32_t cached;
-            do {
-                cached = arena->class_released;
-                if( (int64_t)cached + (int64_t)chunk->count + (int64_t)arena->released > (int64_t)arena->max_released )
-                    break;  /* over budget */
-                if( parsec_atomic_cas_int32(&arena->class_released, cached, cached + (int32_t)chunk->count) ) {
-                    parsec_lifo_push(&arena->class_lifo[c], &chunk->item);  /* stays counted in used */
-                    return;
-                }
-            } while( 1 );
+        if( (c >= 0) && (chunk->count == (((uint32_t)1) << (c + 1))) &&
+            parsec_arena_cache_reserve(arena, (int32_t)chunk->count) ) {
+            parsec_lifo_push(&arena->class_lifo[c], &chunk->item);  /* stays counted in used */
+            return;
         }
     }
-    if( (chunk->count == 1) &&
-        ((int64_t)arena->released + (int64_t)arena->class_released < (int64_t)arena->max_released) ) {
+    if( (chunk->count == 1) && parsec_arena_cache_reserve(arena, 1) ) {
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "Arena:\tpush a data of size %zu from arena %p, aligned by %zu, base ptr %p, data ptr %p, sizeof prefix %zu(%zd)",
                 arena->elem_size, arena, arena->alignment, chunk, chunk->data, sizeof(parsec_arena_chunk_t),
                 PARSEC_ARENA_MIN_ALIGNMENT(arena->alignment));
-        if(arena->max_released != INT32_MAX) {
-            (void)parsec_atomic_fetch_inc_int32(&arena->released);
-        }
         parsec_lifo_push(&arena->area_lifo, &chunk->item);
         return;
     }
@@ -356,7 +360,7 @@ int  parsec_arena_allocate_device_private(parsec_data_copy_t *copy,
             count = ((size_t)1) << (c + 1);
             chunk = (parsec_arena_chunk_t*)parsec_lifo_pop(&arena->class_lifo[c]);
             if( NULL != chunk ) {
-                (void)parsec_atomic_fetch_sub_int32(&arena->class_released, (int32_t)count);  /* still in used */
+                parsec_arena_cache_unreserve(arena, (int32_t)count);  /* still in used */
             }
         }
         size = PARSEC_ALIGN(arena->elem_size * count + arena->alignment + sizeof(parsec_arena_chunk_t),

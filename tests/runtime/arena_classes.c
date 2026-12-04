@@ -17,12 +17,15 @@
  *    which checks that cached chunks stay counted as used;
  *  - on an arena whose max_used is reached by cached chunks alone, a request
  *    of another class, or of one element, is served (the cached chunks are
- *    freed), and a request that the chunks in use leave no room for fails.
+ *    freed), and a request that the chunks in use leave no room for fails;
+ *  - threads releasing single elements and chunks of two classes at once
+ *    never leave more than max_released elements cached in all.
  * And parsec_dep_type_arena_count(), the number of elements of an arena a
  * receive takes, for a datatype resized below its data: its last element ends
  * past count * extent.
  */
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +33,7 @@
 
 #include "parsec.h"
 #include "parsec/arena.h"
+#include "parsec/class/barrier.h"
 #include "parsec/data_internal.h"
 #include "parsec/remote_dep.h"
 #include "tests/tests_runtime.h"
@@ -73,6 +77,53 @@ static void *request(parsec_arena_t *arena, size_t count)
      * go and returns the chunk to the arena, as for a receive buffer. */
     PARSEC_DATA_COPY_RELEASE(copy);
     return ptr;
+}
+
+/* The elements an arena caches, single and in its classes; the arena must be quiet */
+static int32_t cached_elements(parsec_arena_t *arena)
+{
+    parsec_list_item_t *items[256], *item;
+    int32_t total = 0;
+    for( int c = -1; c < arena->nb_classes; c++ ) {
+        parsec_lifo_t *lifo = (c < 0) ? &arena->area_lifo : &arena->class_lifo[c];
+        int n = 0;
+        while( (n < 256) && (NULL != (item = parsec_lifo_pop(lifo))) ) {
+            total += (int32_t)((parsec_arena_chunk_t*)item)->count;
+            items[n++] = item;
+        }
+        while( n > 0 ) parsec_lifo_push(lifo, items[--n]);
+    }
+    return total;
+}
+
+#define STRESS_THREADS 8
+#define STRESS_ROUNDS  500
+
+typedef struct {
+    parsec_arena_t   *arena;
+    parsec_barrier_t *barrier;
+} stress_t;
+
+/* Each round, every thread takes 2 single elements and chunks of 2 and 4
+ * elements, and all of them release theirs at once; the main thread counts
+ * what the arena cached in between. */
+static void *stress_release(void *arg)
+{
+    stress_t *st = (stress_t*)arg;
+    const size_t counts[] = { 1, 2, 1, 4 };
+    parsec_data_copy_t *copies[4];
+    for( int r = 0; r < STRESS_ROUNDS; r++ ) {
+        for( int i = 0; i < 4; i++ ) {
+            copies[i] = parsec_arena_get_new_copy(st->arena, counts[i], 0, parsec_datatype_double_t);
+        }
+        parsec_barrier_wait(st->barrier);
+        for( int i = 0; i < 4; i++ ) {
+            if( NULL != copies[i] ) PARSEC_DATA_COPY_RELEASE(copies[i]);
+        }
+        parsec_barrier_wait(st->barrier);  /* released */
+        parsec_barrier_wait(st->barrier);  /* counted */
+    }
+    return NULL;
 }
 
 int main(int argc, char **argv)
@@ -153,6 +204,40 @@ int main(int argc, char **argv)
         if( NULL != live ) {
             PARSEC_DATA_COPY_RELEASE(live);
         }
+        PARSEC_OBJ_RELEASE(arena);
+    }
+
+    /* One budget for the single elements and the classes, under contention */
+    {
+        const int32_t max_cached = 6;
+        pthread_t threads[STRESS_THREADS];
+        parsec_barrier_t barrier;
+        stress_t st;
+        int32_t worst = 0;
+        arena = PARSEC_OBJ_NEW(parsec_arena_t);
+        rc = parsec_arena_construct_ex(arena, ELEM, PARSEC_ARENA_ALIGNMENT_SSE, SIZE_MAX, (size_t)max_cached * ELEM);
+        PARSEC_CHECK_ERROR(rc, "parsec_arena_construct_ex");
+        rc = parsec_arena_set_count_classes(arena, 4);
+        PARSEC_CHECK_ERROR(rc, "parsec_arena_set_count_classes");
+        parsec_barrier_init(&barrier, NULL, STRESS_THREADS + 1);
+        st.arena = arena;
+        st.barrier = &barrier;
+        for( int t = 0; t < STRESS_THREADS; t++ ) {
+            pthread_create(&threads[t], NULL, stress_release, &st);
+        }
+        for( int r = 0; r < STRESS_ROUNDS; r++ ) {
+            int32_t cached;
+            parsec_barrier_wait(&barrier);
+            parsec_barrier_wait(&barrier);
+            cached = cached_elements(arena);
+            if( cached > worst ) worst = cached;
+            parsec_barrier_wait(&barrier);
+        }
+        for( int t = 0; t < STRESS_THREADS; t++ ) {
+            pthread_join(threads[t], NULL);
+        }
+        parsec_barrier_destroy(&barrier);
+        EXPECT(worst <= max_cached, "%d elements cached at once, at most %d expected", worst, max_cached);
         PARSEC_OBJ_RELEASE(arena);
     }
 

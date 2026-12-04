@@ -70,7 +70,8 @@ struct parsec_arena_s {
     size_t                elem_size;     /**< size of one element (unpacked in memory, aka extent) */
     volatile int32_t      used;          /**< elements currently allocated from the arena */
     int32_t               max_used;      /**< maximum size of the arena in elements */
-    volatile int32_t      released;      /**< elements currently released but still cached in the freelist */
+    volatile int32_t      released;      /**< elements currently released but still cached, in the freelist
+                                          *   and in the class lifos (not counted if max_released is INT32_MAX) */
     int32_t               max_released;  /**< when more that max elements are released, they are really freed
                                           *   instead of joining the lifo */
     /** some host hardware requires special allocation functions (Cuda, pinning,
@@ -81,13 +82,12 @@ struct parsec_arena_s {
     /** Chunks of several elements (a receive whose count is only known at
      *  runtime, for instance) are cached by power-of-two class when
      *  nb_classes > 0: class c holds chunks of 2^(c+1) elements. They share
-     *  the max_released budget with the single-element cache, and stay
-     *  counted in used while cached (counted in elements). A request that
-     *  would take used past max_used first frees cached chunks, of any class
-     *  and single elements, so it fails only if the chunks in use fill the
-     *  arena. */
+     *  the max_released budget with the single-element cache, one count of
+     *  elements (released), and stay counted in used while cached. A request
+     *  that would take used past max_used first frees cached chunks, of any
+     *  class and single elements, so it fails only if the chunks in use fill
+     *  the arena. */
     int32_t                nb_classes;
-    volatile int32_t       class_released; /**< elements cached in the class lifos */
     parsec_lifo_t         *class_lifo;
 };
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_arena_t);
