@@ -656,6 +656,18 @@ int __parsec_task_progress( parsec_execution_stream_t* es,
     return rc;
 }
 
+parsec_task_t *__parsec_taskpool_nb_tasks_handback(parsec_execution_stream_t *es,
+                                                   parsec_task_t *task, int *distance)
+{
+    /* Publishing may end the taskpool whose decrements we hold and run its
+     * completion callback right here. Make the task we selected visible to
+     * every stream first: the callback may wait for it. */
+    PARSEC_LIST_ITEM_SINGLETON(task);
+    (void)__parsec_schedule(es, task, *distance);
+    parsec_taskpool_nb_tasks_flush(es);
+    return parsec_current_scheduler->module.select(es, distance);
+}
+
 /**
  * Get the next task to execute, either from local storage or from the scheduler.
  * Update the distance accordingly.
@@ -674,8 +686,7 @@ __parsec_get_next_task( parsec_execution_stream_t *es,
         es->next_task = NULL;
         *distance = 1;
     }
-    parsec_taskpool_nb_tasks_selected(es, task);
-    return task;
+    return parsec_taskpool_nb_tasks_selected(es, task, distance);
 }
 
 static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_stream_t *es )

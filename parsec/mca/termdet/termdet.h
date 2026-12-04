@@ -317,6 +317,13 @@ struct parsec_termdet_base_module_1_0_0_t {
     parsec_termdet_incoming_message_start_fn_t incoming_message_start;
     parsec_termdet_incoming_message_end_fn_t   incoming_message_end;
     parsec_termdet_write_stats_fn_t            write_stats;
+    /** Nonzero when a taskpool this module monitors can only terminate after
+     *  taskpool_addto_nb_tasks() has brought its task count to zero. An
+     *  execution stream may then hold back task-count decrements for it (see
+     *  parsec_taskpool_nb_tasks_done() in scheduling.h): the decrements it
+     *  holds keep the taskpool alive. Zero for a module that ends a taskpool
+     *  by other means (user_trigger), and for any module that leaves it out. */
+    int                                        nb_tasks_ends_taskpool;
 };
 
 typedef struct parsec_termdet_base_module_1_0_0_t parsec_termdet_base_module_1_0_0_t;

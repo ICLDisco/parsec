@@ -751,7 +751,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             es->next_task = NULL;
             distance = 1;
         }
-        parsec_taskpool_nb_tasks_selected(es, task);
+        task = parsec_taskpool_nb_tasks_selected(es, task, &distance);
 
         if( task != NULL) {
             misses_in_a_row = 0;  /* reset the misses counter */
