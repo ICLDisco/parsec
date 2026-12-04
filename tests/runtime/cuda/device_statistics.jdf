@@ -318,8 +318,8 @@ int main(int argc, char **argv)
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
     assert(1 == world);
 
-    if(0 == parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES,
-                                 gpu_type)) {
+    if(parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES,
+                            gpu_type) <= 0) {
         /* Report "skipped" to ctest (SKIP_RETURN_CODE in tests/CMakeLists.txt). */
         parsec_warning("This test requires at least one %s device", gpu_name);
         rc = parsec_tests_context_fini(&parsec);
