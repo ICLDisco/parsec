@@ -16,6 +16,8 @@
 #include "parsec/utils/debug.h"
 #include "parsec/utils/output.h"
 #include "parsec/utils/mca_param.h"
+#include "parsec/sys/atomic.h"
+#include "parsec/sys/tls.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -84,6 +86,16 @@ typedef struct {
 } merge_access_t;
 
 static int parsec_merge_verbose = 0;
+
+/* The merged taskpool whose task the calling thread is executing, if any */
+static PARSEC_TLS_DECLARE(merge_executing_tls);
+static pthread_once_t merge_tls_once = PTHREAD_ONCE_INIT;
+static int32_t merge_nested_warned = 0;
+
+static void merge_tls_create(void)
+{
+    PARSEC_TLS_KEY_CREATE(merge_executing_tls);
+}
 
 /******************************************************************************
  * Reading the task class description
@@ -495,6 +507,7 @@ int parsec_merge_context_init(parsec_context_t *context)
                                   "Report what automatic taskpool merging counts for each taskpool",
                                   false, false, parsec_merge_verbose, &parsec_merge_verbose);
     context->auto_merge = (0 != auto_merge) ? PARSEC_AUTO_MERGE_ON : PARSEC_AUTO_MERGE_OFF;
+    pthread_once(&merge_tls_once, merge_tls_create);
 
     tracker = (parsec_merge_tracker_t*)calloc(1, sizeof(parsec_merge_tracker_t));
     if( NULL == tracker ) return PARSEC_ERR_OUT_OF_RESOURCE;
@@ -567,6 +580,22 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
                              "Automatic taskpool merging ignores taskpool %s (%u): not a PTG taskpool",
                              (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id);
         return PARSEC_SUCCESS;
+    }
+
+    {
+        /* Given to the context from a task of a merged taskpool: it comes
+         * after that taskpool, the task included */
+        parsec_taskpool_t *outer = (parsec_taskpool_t*)PARSEC_TLS_GET_SPECIFIC(merge_executing_tls);
+        if( (NULL != outer) && (outer != tp) && PARSEC_TASKPOOL_IS_MERGED(outer) &&
+            (outer->context == context) && parsec_atomic_cas_int32(&merge_nested_warned, 0, 1) ) {
+            parsec_warning("Automatic taskpool merging orders taskpool %s (%u) after taskpool %s (%u), "
+                           "from a task of which it is given to the context: if that task waits for it, "
+                           "neither will complete. Call parsec_taskpool_set_auto_merge(tp, "
+                           "PARSEC_AUTO_MERGE_OFF) on such a taskpool before giving it to the context "
+                           "(reported once).",
+                           (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id,
+                           (NULL != outer->taskpool_name) ? outer->taskpool_name : "", outer->taskpool_id);
+        }
     }
 
     rec = (parsec_merge_taskpool_t*)calloc(1, sizeof(parsec_merge_taskpool_t));
@@ -743,6 +772,17 @@ void parsec_merge_taskpool_terminated(parsec_taskpool_t *tp)
     tp->merge = NULL;
     free(rec->blocks);
     free(rec);
+}
+
+int parsec_merge_execute(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    void *outer = PARSEC_TLS_GET_SPECIFIC(merge_executing_tls);
+    int rc;
+
+    PARSEC_TLS_SET_SPECIFIC(merge_executing_tls, task->taskpool);
+    rc = __parsec_execute(es, task);
+    PARSEC_TLS_SET_SPECIFIC(merge_executing_tls, outer);
+    return rc;
 }
 
 int parsec_merge_task_gate(parsec_execution_stream_t *es, parsec_task_t *task)

@@ -98,6 +98,13 @@ void parsec_merge_taskpool_terminated(parsec_taskpool_t *tp);
 int  parsec_merge_task_gate(parsec_execution_stream_t *es, parsec_task_t *task);
 
 /**
+ * Execute a task of a merged taskpool (__parsec_execute()), noting for the
+ * time of the call which taskpool the thread runs a task of: a taskpool given
+ * to the context meanwhile is ordered after it, and a warning says so.
+ */
+int  parsec_merge_execute(parsec_execution_stream_t *es, parsec_task_t *task);
+
+/**
  * Complete a task of a merged taskpool: run the task class completion, then
  * release what the task held.
  */

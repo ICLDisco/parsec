@@ -615,7 +615,10 @@ int __parsec_task_progress( parsec_execution_stream_t* es,
     switch(rc) {
     case PARSEC_HOOK_RETURN_DONE: {
         if(task->status <= PARSEC_TASK_STATUS_HOOK) {
-            rc = __parsec_execute( es, task );
+            if( PARSEC_TASKPOOL_IS_MERGED(task->taskpool) )
+                rc = parsec_merge_execute( es, task );
+            else
+                rc = __parsec_execute( es, task );
         }
         /* We're good to go ... */
         switch(rc) {

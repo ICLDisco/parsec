@@ -671,11 +671,12 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
  *  rank refuses them from their description alone, with a warning naming the
  *  task class, and runs them as if merging were off.
  *
- *  A taskpool added from inside a task of a merged
- *  taskpool and working on the same tiles (a recursive call, or a nested
- *  taskpool the task waits for) must opt out with
- *  parsec_taskpool_set_auto_merge(), or it would wait for the very task that
- *  started it; parsec_recursivecall() does so.
+ *  A taskpool added from inside a task of a merged taskpool and working on
+ *  the same tiles (a recursive call, or a nested taskpool the task waits for)
+ *  must opt out with parsec_taskpool_set_auto_merge(), or it would wait for
+ *  the very task that started it; parsec_recursivecall() does so. A merged
+ *  taskpool given to the context from the body of a task of another one gets
+ *  a warning, once.
  *
  *  In a distributed run, every rank must add the merged taskpools in the same
  *  order: each rank orders its own tiles by the order it saw.
