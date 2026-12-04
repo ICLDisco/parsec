@@ -6,6 +6,9 @@
 #include "parsec/datatype_module.h"
 #include "parsec/utils/debug.h"
 
+#include <inttypes.h>
+#include <stdio.h>
+
 #if !defined(PARSEC_HAVE_MPI)
 extern const parsec_datatype_module_t parsec_datatype_basic_module;
 #define PARSEC_DATATYPE_DEFAULT_MODULE (&parsec_datatype_basic_module)
@@ -224,4 +227,28 @@ parsec_type_contiguous_in_order(parsec_datatype_t dtt)
         return PARSEC_ERR_NOT_SUPPORTED;
     }
     return parsec_datatype_selected_module->contiguous_in_order(dtt);
+}
+
+int
+parsec_type_get_name(parsec_datatype_t type, char *name, size_t size)
+{
+    /* No warning when the backend is missing: this is for traces, which may
+     * come before it is installed or after it is gone. */
+    if( (NULL != parsec_datatype_selected_module) &&
+        (NULL != parsec_datatype_selected_module->get_name) &&
+        (PARSEC_SUCCESS == parsec_datatype_selected_module->get_name(type, name, size)) ) {
+        return PARSEC_SUCCESS;
+    }
+    snprintf(name, size, "0x%" PRIxPTR, (uintptr_t)type);
+    return PARSEC_ERR_NOT_SUPPORTED;
+}
+
+int
+parsec_type_set_name(parsec_datatype_t type, const char *name)
+{
+    if( (NULL == parsec_datatype_selected_module) ||
+        (NULL == parsec_datatype_selected_module->set_name) ) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    return parsec_datatype_selected_module->set_name(type, name);
 }

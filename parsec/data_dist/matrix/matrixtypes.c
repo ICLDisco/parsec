@@ -10,10 +10,25 @@
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/utils/debug.h"
 
-#if defined(PARSEC_HAVE_MPI)
-/* just for the type names */
-#include <mpi.h>
-#endif
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Name a datatype after the one it derives from and its shape, for the
+ * debugging traces. Nothing depends on it, so a backend that has no use for
+ * names is not an error. */
+static void parsec_matrix_name_datatype(parsec_datatype_t newtype, parsec_datatype_t oldtype,
+                                        const char *shape, unsigned int m, unsigned int n /* 0: one dimension */)
+{
+    char oldtype_name[96], newtype_name[160];
+
+    (void)parsec_type_get_name(oldtype, oldtype_name, sizeof(oldtype_name));
+    if( 0 == n ) {
+        snprintf(newtype_name, sizeof(newtype_name), "%.8s %s*%4u", shape, oldtype_name, m);
+    } else {
+        snprintf(newtype_name, sizeof(newtype_name), "%.8s %s*%4u*%4u", shape, oldtype_name, m, n);
+    }
+    (void)parsec_type_set_name(newtype, newtype_name);
+}
 
 int parsec_matrix_define_contiguous( parsec_datatype_t oldtype,
                                      unsigned int nb_elem,
@@ -42,21 +57,7 @@ int parsec_matrix_define_contiguous( parsec_datatype_t oldtype,
         }
         parsec_type_free(&tmp);
     }
-#if defined(PARSEC_HAVE_MPI_20)
-    {
-        char newtype_name[MPI_MAX_OBJECT_NAME], oldtype_name[MPI_MAX_OBJECT_NAME];
-        int len, mpi_is_on;
-        MPI_Initialized(&mpi_is_on);
-        if(mpi_is_on) {
-            MPI_Type_get_name(oldtype, oldtype_name, &len);
-            len = snprintf(newtype_name, MPI_MAX_OBJECT_NAME, "CONT %s*%4u", oldtype_name, nb_elem);
-            if(len >= MPI_MAX_OBJECT_NAME) {
-                parsec_debug_verbose(50, parsec_debug_output, "Type name %s truncated when deriving from %s", newtype_name, oldtype_name);
-            }
-            MPI_Type_set_name(*newtype, newtype_name);
-        }
-    }
-#endif  /* defined(PARSEC_HAVE_MPI_20) */
+    parsec_matrix_name_datatype(*newtype, oldtype, "CONT", nb_elem, 0);
     return PARSEC_SUCCESS;
 }
 
@@ -93,21 +94,7 @@ int parsec_matrix_define_rectangle( parsec_datatype_t oldtype,
         }
         parsec_type_free(&tmp);
     }
-#if defined(PARSEC_HAVE_MPI_20)
-    {
-        char newtype_name[MPI_MAX_OBJECT_NAME], oldtype_name[MPI_MAX_OBJECT_NAME];
-        int len, mpi_is_on;
-        MPI_Initialized(&mpi_is_on);
-        if(mpi_is_on) {
-            MPI_Type_get_name(oldtype, oldtype_name, &len);
-            len = snprintf(newtype_name, MPI_MAX_OBJECT_NAME, "RECT %s*%4u*%4u", oldtype_name, mb, nb);
-            if(len >= MPI_MAX_OBJECT_NAME) {
-                parsec_debug_verbose(50, parsec_debug_output, "Type name %s truncated when deriving from %s", newtype_name, oldtype_name);
-            }
-            MPI_Type_set_name(*newtype, newtype_name);
-        }
-    }
-#endif  /* defined(PARSEC_HAVE_MPI_20) */
+    parsec_matrix_name_datatype(*newtype, oldtype, "RECT", mb, nb);
     return PARSEC_SUCCESS;
 }
 
@@ -157,21 +144,7 @@ int parsec_matrix_define_triangle( parsec_datatype_t oldtype,
     }
     parsec_type_size(oldtype, &oldsize);
     parsec_type_create_resized( tmp, 0, ld*n*oldsize, newtype );
-#if defined(PARSEC_HAVE_MPI_20)
-    {
-        char newtype_name[MPI_MAX_OBJECT_NAME], oldtype_name[MPI_MAX_OBJECT_NAME];
-        int len, mpi_is_on;
-        MPI_Initialized(&mpi_is_on);
-        if(mpi_is_on) {
-            MPI_Type_get_name(oldtype, oldtype_name, &len);
-            len = snprintf(newtype_name, MPI_MAX_OBJECT_NAME, "%s %s*%4u*%4u", (uplo==PARSEC_MATRIX_UPPER)?"UPPER":"LOWER", oldtype_name, m, n);
-            if(len >= MPI_MAX_OBJECT_NAME) {
-                parsec_debug_verbose(50, parsec_debug_output, "Type name %s truncated when deriving from %s", newtype_name, oldtype_name);
-            }
-            MPI_Type_set_name(*newtype, newtype_name);
-        }
-    }
-#endif  /* defined(PARSEC_HAVE_MPI_20) */
+    parsec_matrix_name_datatype(*newtype, oldtype, (uplo == PARSEC_MATRIX_UPPER) ? "UPPER" : "LOWER", m, n);
     parsec_type_free(&tmp);
     free(blocklens);
     free(indices);

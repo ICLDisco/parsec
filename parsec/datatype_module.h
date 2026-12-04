@@ -66,6 +66,10 @@ typedef int (*parsec_datatype_module_create_resized_fn_t)(parsec_datatype_t oldt
                                                           parsec_datatype_t *newtype);
 typedef int (*parsec_datatype_module_contiguous_fn_t)(parsec_datatype_t type);
 typedef int (*parsec_datatype_module_contiguous_in_order_fn_t)(parsec_datatype_t type);
+typedef int (*parsec_datatype_module_get_name_fn_t)(parsec_datatype_t type,
+                                                    char *name, size_t size);
+typedef int (*parsec_datatype_module_set_name_fn_t)(parsec_datatype_t type,
+                                                    const char *name);
 
 typedef struct parsec_datatype_module_s {
     parsec_datatype_module_size_fn_t                 size;
@@ -84,6 +88,10 @@ typedef struct parsec_datatype_module_s {
     parsec_datatype_module_contiguous_in_order_fn_t  contiguous_in_order;
     /* Optional, may be NULL: parsec_type_true_extent() then reports extent. */
     parsec_datatype_module_true_extent_fn_t          true_extent;
+    /* Optional, may be NULL: see parsec_type_get_name(). */
+    parsec_datatype_module_get_name_fn_t             get_name;
+    /* Optional, may be NULL: see parsec_type_set_name(). */
+    parsec_datatype_module_set_name_fn_t             set_name;
 } parsec_datatype_module_t;
 
 /**
