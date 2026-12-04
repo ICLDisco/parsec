@@ -294,10 +294,12 @@ static void check_tabular(void)
 }
 
 /* The hash distribution must not find the entry of key k for key 2^32 + k.
- * With 64-bit keys, key 2^32 + k is an entry of its own. */
+ * With 64-bit keys, key 2^32 + k is an entry of its own. The variadic calls
+ * read a key as an int: a key in [2^31, 2^32) must still find its entry. */
 static void check_hash(void)
 {
     const parsec_data_key_t small = 5, big = (UINT64_C(1) << 32) + 5;
+    const uint32_t high = UINT32_C(3000000000);
     parsec_hash_datadist_t *h = parsec_hash_datadist_create(2, 0);
     parsec_data_collection_t *d = &h->super;
     double buf = 0.0;
@@ -315,6 +317,13 @@ static void check_hash(void)
     }
     if( want_big != d->rank_of_key(d, big) ) {
         report("hash, key 2^32 + 5", 0, 0, "rank_of_key", d->rank_of_key(d, big), want_big);
+    }
+    parsec_hash_datadist_set_data(h, &buf, high, 0, 1, sizeof(double));
+    if( high != d->data_key(d, high) ) {
+        report("hash, key 3 * 10^9", 0, 0, "data_key", d->data_key(d, high), high);
+    }
+    if( 1 != d->rank_of(d, high) ) {
+        report("hash, key 3 * 10^9", 0, 0, "rank_of", d->rank_of(d, high), 1);
     }
     parsec_hash_datadist_destroy(h);
 }

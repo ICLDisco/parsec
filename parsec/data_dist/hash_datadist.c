@@ -233,7 +233,8 @@ static parsec_data_t* hash_data_of_key(parsec_data_collection_t* dc, parsec_data
 /*
  * With PARSEC_64BIT_INDICES: the typed calls, which take the key of a data as
  * its first index, as the variadic calls do, and the variadic calls on top of
- * them, which read that index as an int.
+ * them, which read that index as an int and take it as unsigned, as they
+ * always have: a key in [2^31, 2^32) passed to them is that key.
  */
 static parsec_data_key_t hash_data_key_idx(parsec_data_collection_t *desc, int nb, const parsec_index_t *idx)
 {
@@ -266,7 +267,7 @@ static parsec_data_t* hash_data_of_idx(parsec_data_collection_t* dc, int nb, con
         parsec_index_t k;                               \
         va_list ap;                                     \
         va_start(ap, dc);                               \
-        k = va_arg(ap, int);                            \
+        k = (parsec_index_t)(uint32_t)va_arg(ap, int);  \
         va_end(ap);                                     \
         return IDXFN(dc, 1, &k);                        \
     }
