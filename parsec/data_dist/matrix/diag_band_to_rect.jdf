@@ -22,8 +22,9 @@ extern "C" %{
 
 descA  [type = "parsec_matrix_sym_block_cyclic_t*"]
 descB  [type = "parsec_matrix_block_cyclic_t*"]
-MT  [type = int]
-NT  [type = int]
+/* tile counts, as wide as the task parameters */
+MT  [type = "parsec_index_t"]
+NT  [type = "parsec_index_t"]
 MB  [type = int]
 NB  [type = int]
 TY  [type = size_t]
