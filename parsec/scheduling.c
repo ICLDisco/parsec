@@ -229,6 +229,13 @@ int __parsec_execute( parsec_execution_stream_t* es,
 
     parsec_hook_t *hook = tc->incarnations[task->selected_chore].hook;
     assert( NULL != hook );
+    /* Read the device the task runs on now: once the hook returns, the task
+     * may no longer name it. A GPU that gives up on a task, or declines it,
+     * cleans it out and forgets its device, and a task handed back to the
+     * scheduler may already have been given another one by another thread.
+     */
+    parsec_device_module_t *dev = task->selected_device;
+    assert( NULL != dev );
     PARSEC_PINS(es, EXEC_BEGIN, task);
     rc = hook( es, task );
     /* A body that declines is not reading anything either, and will pin again
@@ -249,11 +256,7 @@ int __parsec_execute( parsec_execution_stream_t* es,
     if( PARSEC_HOOK_RETURN_ASYNC != rc ) {
         /* Let's assume everything goes just fine */
         task->status = PARSEC_TASK_STATUS_COMPLETE;
-        parsec_device_module_t *dev = task->selected_device;
-        /* A GPU that gave up on the task has cleaned it out, and the cleanout
-         * forgets the device the task was on: there is no device left here.
-         */
-        if((NULL != dev) && !PARSEC_DEV_IS_GPU(dev->type)) {
+        if(!PARSEC_DEV_IS_GPU(dev->type)) {
             /* accelerators count their own executed tasks */
             parsec_atomic_fetch_inc_int64((int64_t*)&dev->executed_tasks);
         }
