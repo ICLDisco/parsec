@@ -76,3 +76,48 @@ jobs:
       with:
         name: CMake-error-log
         path: CMakeFiles/CMakeError.log
+
+  # The 64-bit task parameters (PARSEC_64BIT_INDICES) change types across the
+  # runtime and the generated code, and enable their own tests: build and test
+  # one configuration with them.
+  indices64:
+    timeout-minutes: 45
+    name: "Release Shared=ON Profile=ON cpu 64bit-indices"
+    runs-on: [ "cpu", self-hosted ]
+    env:
+      BUILD_TYPE:  Release
+      SHARED_TYPE: ON
+      PROFILING:   ON
+      DEVICE: cpu
+      SETUP: ${{github.workspace}}/.github/CI/env_setup.sh
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Build Environment ${{ runner.os }}
+      run: |
+            source $SETUP
+            cmake -E make_directory build
+
+    - name: Configure CMake
+      working-directory: build
+      run: |
+           source $SETUP
+           cmake $GITHUB_WORKSPACE $BUILD_CONFIG -DPARSEC_64BIT_INDICES=ON
+
+    - name: Build
+      working-directory: build
+      run: |
+           source $SETUP
+           cmake --build .
+
+    - name: Test
+      working-directory: build
+      run: |
+           source $SETUP
+           ctest --output-on-failure
+    - name: Save Artifact
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: CMake-error-log-indices64
+        path: CMakeFiles/CMakeError.log
