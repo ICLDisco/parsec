@@ -183,10 +183,19 @@ parsec_dc_vpid_of_idx(parsec_data_collection_t *d, int nb, const parsec_index_t 
 #define PARSEC_DC_INDICES(...)                                              \
     (int)(sizeof((parsec_index_t[]){ __VA_ARGS__ }) / sizeof(parsec_index_t)), \
     (const parsec_index_t[]){ __VA_ARGS__ }
+#if defined(__cplusplus)
+/* C++ has no compound literals: the function templates at the end of this
+ * file put the indices in a local array */
+#define PARSEC_DC_DATA_KEY(D, ...) parsec_dc_data_key_list((D), __VA_ARGS__)
+#define PARSEC_DC_RANK_OF(D, ...)  parsec_dc_rank_of_list((D), __VA_ARGS__)
+#define PARSEC_DC_DATA_OF(D, ...)  parsec_dc_data_of_list((D), __VA_ARGS__)
+#define PARSEC_DC_VPID_OF(D, ...)  parsec_dc_vpid_of_list((D), __VA_ARGS__)
+#else
 #define PARSEC_DC_DATA_KEY(D, ...) parsec_dc_data_key_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
 #define PARSEC_DC_RANK_OF(D, ...)  parsec_dc_rank_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
 #define PARSEC_DC_DATA_OF(D, ...)  parsec_dc_data_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
 #define PARSEC_DC_VPID_OF(D, ...)  parsec_dc_vpid_of_idx((D), PARSEC_DC_INDICES(__VA_ARGS__))
+#endif  /* defined(__cplusplus) */
 #else
 /**
  * The calls of a collection on the indices of a data. With
@@ -206,6 +215,42 @@ void parsec_data_collection_set_key( parsec_data_collection_t* d, const char* na
 #endif
 
 END_C_DECLS
+
+#if defined(PARSEC_64BIT_INDICES) && defined(__cplusplus)
+/* The PARSEC_DC_* calls in C++: the indices, of any integer type, converted
+ * to parsec_index_t as the compound literal of the C macros does */
+template <typename... I>
+static inline parsec_data_key_t
+parsec_dc_data_key_list(parsec_data_collection_t *d, I... i)
+{
+    const parsec_index_t idx[] = { static_cast<parsec_index_t>(i)... };
+    return parsec_dc_data_key_idx(d, (int)sizeof...(I), idx);
+}
+
+template <typename... I>
+static inline uint32_t
+parsec_dc_rank_of_list(parsec_data_collection_t *d, I... i)
+{
+    const parsec_index_t idx[] = { static_cast<parsec_index_t>(i)... };
+    return parsec_dc_rank_of_idx(d, (int)sizeof...(I), idx);
+}
+
+template <typename... I>
+static inline parsec_data_t*
+parsec_dc_data_of_list(parsec_data_collection_t *d, I... i)
+{
+    const parsec_index_t idx[] = { static_cast<parsec_index_t>(i)... };
+    return parsec_dc_data_of_idx(d, (int)sizeof...(I), idx);
+}
+
+template <typename... I>
+static inline int32_t
+parsec_dc_vpid_of_list(parsec_data_collection_t *d, I... i)
+{
+    const parsec_index_t idx[] = { static_cast<parsec_index_t>(i)... };
+    return parsec_dc_vpid_of_idx(d, (int)sizeof...(I), idx);
+}
+#endif  /* defined(PARSEC_64BIT_INDICES) && defined(__cplusplus) */
 
 #endif /* _DATA_DISTRIBUTION_H_ */
 
