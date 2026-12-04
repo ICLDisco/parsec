@@ -427,7 +427,6 @@ void parsec_dtd_taskpool_constructor(parsec_dtd_taskpool_t *tp)
     int nb;
 
     parsec_atomic_lock_init(&tp->task_class_lock);
-    parsec_atomic_lock_init(&tp->task_window_lock);
 
     tp->task_hash_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
     for( nb = 1; nb < 16 && (1 << nb) < parsec_dtd_task_hash_table_size; nb++ ) /* nothing */;
@@ -3063,23 +3062,45 @@ parsec_dtd_schedule_task_if_ready(int satisfied_flow, parsec_dtd_task_t *this_ta
     return 0;
 }
 
+/*
+ * Count a local insertion and say whether the inserting thread should stop
+ * inserting and help execute tasks (parsec_execute_and_come_back()).
+ *
+ * The window starts at one task and doubles at each boundary until it reaches
+ * parsec_dtd_window_size; from then on every boundary asks the inserting
+ * thread to help. Insertions are counted per execution stream, so that
+ * threads inserting into the same taskpool (tasks inserting tasks) do not all
+ * write one shared counter. With one inserting thread this is the per
+ * taskpool count it replaces.
+ *
+ * The count of a stream is not per taskpool: a stream that inserts into
+ * several DTD taskpools reaches a boundary every task_window_size of its
+ * insertions into any of them, and the boundary uses the window of the
+ * taskpool it is inserting into at that moment. A thread without an
+ * execution stream counts in the taskpool, with an atomic increment.
+ *
+ * task_window_size only changes by the compare-and-swap below. A thread that
+ * read an older value only checks its boundary early or late once; one that
+ * loses the race does not double the window, which the next boundary does.
+ */
 int
 parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp)
 {
-    int should_block = 0;
+    parsec_execution_stream_t *es = parsec_my_execution_stream();
+    int32_t w = *(volatile int32_t*)&dtd_tp->task_window_size;
+    uint32_t n;
 
-    parsec_atomic_lock(&dtd_tp->task_window_lock);
-    dtd_tp->local_task_inserted++;
-    if((dtd_tp->local_task_inserted % dtd_tp->task_window_size) == 0 ) {
-        if( dtd_tp->task_window_size < parsec_dtd_window_size ) {
-            dtd_tp->task_window_size *= 2;
-        } else {
-            should_block = 1;
-        }
+    if( NULL != es ) {
+        n = ++es->dtd_tasks_inserted;
+    } else {
+        n = (uint32_t)parsec_atomic_fetch_inc_int32(&dtd_tp->local_task_inserted) + 1;
     }
-    parsec_atomic_unlock(&dtd_tp->task_window_lock);
-
-    return should_block;
+    if( 0 != (n % (uint32_t)w) ) return 0;
+    if( w < parsec_dtd_window_size ) {
+        parsec_atomic_cas_int32(&dtd_tp->task_window_size, w, 2 * w);
+        return 0;
+    }
+    return 1;
 }
 
 /* **************************************************************************** */

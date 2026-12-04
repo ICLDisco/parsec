@@ -270,12 +270,11 @@ struct parsec_dtd_taskpool_s {
     parsec_thread_mempool_t     *mempool_owner;
     int                          enqueue_flag;
     int32_t                      task_id;
-    int                          task_window_size;
+    int32_t                      task_window_size;
     int32_t                      task_threshold_size;
     int                          total_tasks_to_be_exec;
-    uint32_t                     local_task_inserted;
+    int32_t                      local_task_inserted;
     parsec_atomic_lock_t         task_class_lock;
-    parsec_atomic_lock_t         task_window_lock;
     int64_t                      new_tile_keys;
     parsec_data_collection_t     new_tile_dc;
     parsec_mempool_t            *hash_table_bucket_mempool;
