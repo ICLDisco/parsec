@@ -218,7 +218,10 @@ END_C_DECLS
 
 #if defined(PARSEC_64BIT_INDICES) && defined(__cplusplus)
 /* The PARSEC_DC_* calls in C++: the indices, of any integer type, converted
- * to parsec_index_t as the compound literal of the C macros does */
+ * to parsec_index_t as the compound literal of the C macros does. In an
+ * extern "C++" block, so that the header can still be included from inside
+ * an extern "C" block. */
+extern "C++" {
 template <typename... I>
 static inline parsec_data_key_t
 parsec_dc_data_key_list(parsec_data_collection_t *d, I... i)
@@ -250,6 +253,7 @@ parsec_dc_vpid_of_list(parsec_data_collection_t *d, I... i)
     const parsec_index_t idx[] = { static_cast<parsec_index_t>(i)... };
     return parsec_dc_vpid_of_idx(d, (int)sizeof...(I), idx);
 }
+}  /* extern "C++" */
 #endif  /* defined(PARSEC_64BIT_INDICES) && defined(__cplusplus) */
 
 #endif /* _DATA_DISTRIBUTION_H_ */
