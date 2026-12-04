@@ -1335,6 +1335,19 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
     assert((origin->incoming_mask & complete_mask) == complete_mask);
     origin->incoming_mask ^= complete_mask;
 
+    /* Once everything is received, release_deps() below hands the data to the
+     * local successors, and they may run and complete, taking the last pending
+     * action of the taskpool with them, before this thread gets to give back
+     * the references the engine holds on the data it received (at the end of
+     * this function). parsec_taskpool_wait() would then return while a copy
+     * received for the taskpool is still held, and its memory would go back to
+     * its arena only after. Keep the taskpool busy until then. */
+    parsec_taskpool_t *held_taskpool = NULL;
+    if( 0 == origin->incoming_mask ) {
+        held_taskpool = origin->taskpool;
+        remote_dep_inc_flying_messages(held_taskpool);
+    }
+
     task.taskpool = origin->taskpool;
     task.task_class = task.taskpool->task_classes_array[origin->msg.task_class_id];
     task.priority = origin->priority;
@@ -1415,8 +1428,10 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
                                         NULL);
     assert(0 == (origin->incoming_mask & complete_mask));
 
-    if(0 != origin->incoming_mask)  /* not done receiving */
+    if(0 != origin->incoming_mask) {  /* not done receiving */
+        assert(NULL == held_taskpool);
         return origin;
+    }
 
     origin->taskpool->tdm.module->incoming_message_end(origin->taskpool, origin);
 
@@ -1471,6 +1486,9 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
 #else
     remote_deps_free(origin);
 #endif  /* PARSEC_DIST_COLLECTIVES */
+    /* The engine holds nothing received for the taskpool anymore: let it
+     * terminate. It may be gone once this returns. */
+    remote_dep_dec_flying_messages(held_taskpool);
 
     return NULL;
 }
