@@ -77,6 +77,7 @@ struct parsec_execution_stream_s {
                                                                     *   we use these mempools */
     parsec_thread_mempool_t *dependencies_mempool; /**< If using hashtables to store dependencies
                                                     *   those are allocated using this mempool */
+    int32_t  dtd_helping;        /**< Non-zero while this stream is in parsec_execute_and_come_back() */
 };
 
 /**

@@ -703,6 +703,12 @@ extern int __parsec_task_progress(parsec_execution_stream_t *es,
  * once the number of pending tasks in the engine reaches the
  * threshold size.
  *
+ * A task that inserts tasks also comes here, inside its body, and the tasks it
+ * runs here may insert tasks too. A stream that is already helping does not
+ * help again lower in its own stack: each blocked task still counts in
+ * tp->nb_tasks, so once more of them were nested than the threshold, none
+ * could ever return. Nested insertions go on without throttling instead.
+ *
  * @param[in]   tp
  *                  PaRSEC dtd taskpool
  *
@@ -717,6 +723,9 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     parsec_task_t *task;
     int rc, distance;
     struct timespec rqtp;
+
+    if( es->dtd_helping ) return;
+    es->dtd_helping = 1;
 
     rqtp.tv_sec = 0;
     misses_in_a_row = 1;
@@ -757,6 +766,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
+    es->dtd_helping = 0;
 }
 
 /* **************************************************************************** */
