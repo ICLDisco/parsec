@@ -229,6 +229,8 @@ int main(int argc, char **argv)
     int tiles = tiles_per_process * world;
     parsec_dtd_tile_t **written = (parsec_dtd_tile_t**)calloc(tiles, sizeof(parsec_dtd_tile_t*));
     parsec_dtd_tile_t **derived = (parsec_dtd_tile_t**)calloc(tiles, sizeof(parsec_dtd_tile_t*));
+    /* Chunks found missing in the rounds before: a round counts only its own */
+    int32_t missing = 0;
 
     for( int round = 0; round < nb_rounds; round++ ) {
         parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
@@ -314,9 +316,15 @@ int main(int argc, char **argv)
          * still has its content, and the memory of nothing else. */
         if( 0 == rank ) {
             int *kept = (int*)parsec_data_copy_get_ptr(written[0]->data_copy);
-            if( 1 != nb_live_chunks ) {
+            int32_t held = nb_live_chunks - missing;
+            if( held < 1 ) {
+                /* Reported missing in an earlier round, and returned since */
+                fprintf(stderr, "Rank 0, round %d: %d chunks found missing before came back late\n",
+                        round, (int)(1 - held));
+                missing = nb_live_chunks - 1;
+            } else if( 1 != held ) {
                 fprintf(stderr, "Rank 0, round %d: %d chunks are held while the kept tile is the only one left\n",
-                        round, (int)nb_live_chunks);
+                        round, (int)held);
                 (void)parsec_atomic_fetch_inc_int32(&nb_errors);
             }
             for( int i = 0; i < nb; i++ ) {
@@ -335,13 +343,21 @@ int main(int argc, char **argv)
         parsec_dtd_task_class_release(dtd_tp, check_tc);
         parsec_taskpool_free(dtd_tp);
 
-        /* Every tile of the round is gone: so is the memory the tasks wrote into */
-        if( 0 != nb_live_chunks ) {
+        /* Every tile of the round is gone: so is the memory the tasks wrote into.
+         * Go on with the next round all the same: the other processes take part
+         * in it, and one that left the loop alone would leave them waiting for
+         * it in parsec_taskpool_wait() forever. */
+        int32_t lost = nb_live_chunks - missing;
+        if( lost < 0 ) {
+            /* Reported missing in an earlier round, and returned since */
+            fprintf(stderr, "Rank %d, round %d: %d chunks found missing before came back late\n",
+                    rank, round, (int)-lost);
+        } else if( 0 != lost ) {
             fprintf(stderr, "Rank %d, round %d: %d chunks of the new tiles were never returned to their arena\n",
-                    rank, round, (int)nb_live_chunks);
+                    rank, round, (int)lost);
             (void)parsec_atomic_fetch_inc_int32(&nb_errors);
-            break;
         }
+        missing = nb_live_chunks;
     }
     free(written);
     free(derived);
