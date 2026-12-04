@@ -384,9 +384,12 @@ parsec_list_item_t* lifo_merge_ring(parsec_list_item_t *next_in_lifo,
  * @brief Make a ring of the chain of elements other threads pushed into
  *        the LIFO while lifo_chain_sorted() merged
  *
- * @details In paranoid builds, parsec_list_item_ring() detaches the
- *          elements: lifo_chain_sorted() attaches them again before it
- *          merges them back.
+ * @details In paranoid builds, parsec_list_item_ring() pseudo-detaches
+ *          the elements when the first one is attached (refcount == 1),
+ *          and leaves them as they are otherwise. The elements other
+ *          threads pushed are attached, so they come out detached, and
+ *          lifo_chain_sorted() attaches them again before it merges them
+ *          back.
  *
  * @return the ring
  */
