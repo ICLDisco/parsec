@@ -13,6 +13,9 @@
  *                  to descA(m, n) by the first and last              (CPU)
  *     B  am_bcast: descA(m, n) read once, forwarded read only to J users,
  *                  some of them on other ranks                       (CPU)
+ *     S  am_save:  RW A <- descA(m, n) -> descS(m, n), changed in place and
+ *                  copied into a second matrix by the runtime after the
+ *                  task is complete                                  (CPU)
  *
  * The sequence of taskpools (-s, "MCBM" by default) is meant to run in that
  * order on every tile. Without automatic merging (-o 0) nothing orders them,
@@ -31,6 +34,7 @@
 #include "am_map.h"
 #include "am_chain.h"
 #include "am_bcast.h"
+#include "am_save.h"
 
 #include <getopt.h>
 #include <stdio.h>
@@ -53,7 +57,7 @@ static void usage(const char *name)
             "  -N nt    tiles per row (default 8)\n"
             "  -b nb    tile size, nb x nb integers (default 16)\n"
             "  -P p     rows of the process grid (default: number of ranks)\n"
-            "  -s seq   taskpools to run, in order: M (map), C (chain), B (broadcast) (default MCBM)\n"
+            "  -s seq   taskpools to run, in order: M (map), C (chain), B (broadcast), S (save) (default MCBM)\n"
             "  -k K     tasks per tile of a chain (default 3)\n"
             "  -j J     users per tile of a broadcast (default 3)\n"
             "  -d us    delay of the slow bodies, in microseconds (default 2000)\n"
@@ -69,7 +73,7 @@ static void usage(const char *name)
 int main(int argc, char *argv[])
 {
     parsec_context_t *parsec;
-    parsec_matrix_block_cyclic_t dcA;
+    parsec_matrix_block_cyclic_t dcA, dcS;
     parsec_arena_datatype_t adt;
     parsec_datatype_t dt;
     int rank = 0, world = 1, rc, ch;
@@ -104,7 +108,7 @@ int main(int argc, char *argv[])
         exit(1);
     }
     for( const char *c = seq; '\0' != *c; c++ ) {
-        if( (*c != 'M') && (*c != 'C') && (*c != 'B') ) {
+        if( (*c != 'M') && (*c != 'C') && (*c != 'B') && (*c != 'S') ) {
             fprintf(stderr, "Unknown taskpool '%c' in -s %s\n", *c, seq);
             exit(1);
         }
@@ -146,6 +150,13 @@ int main(int argc, char *argv[])
                    (size_t)parsec_datadist_getsizeoftype(dcA.super.mtype);
     dcA.mat = parsec_data_allocate(bytes > 0 ? bytes : 1);
     parsec_data_collection_set_key((parsec_data_collection_t*)&dcA, "A");
+    /* Where S saves the tiles of A */
+    parsec_matrix_block_cyclic_init(&dcS, PARSEC_MATRIX_INTEGER, PARSEC_MATRIX_TILE,
+                                    rank, nb, nb, mt * nb, nt * nb, 0, 0, mt * nb, nt * nb,
+                                    P, world / P, 1, 1, 0, 0);
+    dcS.mat = parsec_data_allocate(bytes > 0 ? bytes : 1);
+    memset(dcS.mat, 0, bytes);
+    parsec_data_collection_set_key((parsec_data_collection_t*)&dcS, "S");
     for( int m = 0; m < mt; m++ ) {
         for( int n = 0; n < nt; n++ ) {
             if( dcA.super.super.rank_of(&dcA.super.super, m, n) != (uint32_t)rank ) continue;
@@ -161,7 +172,7 @@ int main(int argc, char *argv[])
     /* Build every taskpool, numbering the operations they apply in order */
     int nb_tp = (int)strlen(seq) * repeat;
     parsec_taskpool_t **tps = (parsec_taskpool_t**)calloc(nb_tp, sizeof(parsec_taskpool_t*));
-    int nb_ops = 0;
+    int nb_ops = 0, saved_ops = -1;  /* operations the last S saved, -1 without S */
     for( int t = 0; t < nb_tp; t++ ) {
         switch( seq[t % strlen(seq)] ) {
         case 'M': {
@@ -182,6 +193,15 @@ int main(int argc, char *argv[])
             parsec_am_bcast_taskpool_t *tp = parsec_am_bcast_new((parsec_tiled_matrix_t*)&dcA, nb_ops, J, delay, &nb_viol);
             tp->arenas_datatypes[PARSEC_am_bcast_DEFAULT_ADT_IDX] = adt;
             tps[t] = &tp->super;
+            break;
+        }
+        case 'S': {
+            parsec_am_save_taskpool_t *tp = parsec_am_save_new((parsec_tiled_matrix_t*)&dcA, (parsec_tiled_matrix_t*)&dcS,
+                                                               nb_ops, &nb_viol);
+            tp->arenas_datatypes[PARSEC_am_save_DEFAULT_ADT_IDX] = adt;
+            tps[t] = &tp->super;
+            nb_ops += 1;
+            saved_ops = nb_ops;
             break;
         }
         }
@@ -233,6 +253,17 @@ int main(int argc, char *argv[])
                 }
                 nb_wrong++;
             }
+            if( saved_ops < 0 ) continue;
+            /* The copy S made must hold the tile as it was when S was done */
+            data = dcS.super.super.data_of(&dcS.super.super, m, n);
+            tile = (const int*)parsec_data_copy_get_ptr(parsec_data_get_copy(data, 0));
+            if( am_check_tile(tile, nb * nb, m, n, saved_ops) ) {
+                if( nb_wrong < 4 ) {
+                    fprintf(stderr, "[%d] saved tile (%d, %d) holds %u, expected %u after %d operations\n",
+                            rank, m, n, (uint32_t)tile[0], am_expected(m, n, 0, saved_ops), saved_ops);
+                }
+                nb_wrong++;
+            }
         }
     }
 
@@ -251,6 +282,8 @@ int main(int argc, char *argv[])
     free(tps);
     parsec_data_free(dcA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&dcA);
+    parsec_data_free(dcS.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&dcS);
     for( int t = 0; t < nb_tp; t++ ) PARSEC_OBJ_RELEASE(adt.arena);
     parsec_matrix_arena_datatype_destruct_free_type(&adt);
     parsec_tests_context_fini(&parsec);
