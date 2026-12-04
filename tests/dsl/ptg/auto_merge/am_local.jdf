@@ -1,0 +1,58 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/*
+ * One task per tile, applying operation OP like am_map, but written with what
+ * the other taskpools of the test do without:
+ *  - an execution space of local-indexed definitions, walked by the loops
+ *    PTG generates rather than by its bounds (a definition has none);
+ *  - two flows on the same tile: B reads it, and checks it, before A changes
+ *    it in place;
+ *  - a control flow, ordering the tiles of a row;
+ *  - a scratch tile from NEW, handed along the row, and a flow from NULL.
+ * None but A and B names a tile of the matrix, so only they are ordered.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "auto_merge_ops.h"
+
+#include <string.h>
+
+%}
+
+descA    [type = "parsec_tiled_matrix_t*"]
+OP       [type = "int"]
+DELAY    [type = "int"]
+NB_VIOL  [type = "int32_t*"]
+
+LOC(m, n)
+  m = [ i = 0 .. descA->mt-1 ] i
+  n = [ j = 0 .. %{ return descA->nt-1; %} ] j
+
+: descA(m, n)
+
+READ  B <- descA(m, n)
+RW    A <- descA(m, n)
+        -> descA(m, n)
+CTL   X <- (n > 0) ? X LOC(m, n-1)
+        -> (n < descA->nt-1) ? X LOC(m, n+1)
+RW    T <- (n == 0) ? NEW : T LOC(m, n-1)
+        -> (n < descA->nt-1) ? T LOC(m, n+1)
+READ  Z <- NULL
+
+BODY
+{
+    int count = descA->mb * descA->nb;
+    /* B and A are the same tile: what B sees is what A is about to change */
+    am_cpu_check((const int*)B, count, m, n, OP, ((m + n + OP) % 2 == 0) ? DELAY : 0, NB_VIOL);
+    memcpy(T, A, count * sizeof(int));
+    am_cpu_stage((int*)T, count, m, n, OP, 0, NB_VIOL);
+    memcpy(A, T, count * sizeof(int));
+    (void)Z;
+}
+END

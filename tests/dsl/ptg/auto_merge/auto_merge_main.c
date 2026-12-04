@@ -16,6 +16,8 @@
  *     S  am_save:  RW A <- descA(m, n) -> descS(m, n), changed in place and
  *                  copied into a second matrix by the runtime after the
  *                  task is complete                                  (CPU)
+ *     L  am_local: like M, over local-indexed definitions, with a second
+ *                  flow on the same tile, a control flow, NEW and NULL (CPU)
  *
  * The sequence of taskpools (-s, "MCBM" by default) is meant to run in that
  * order on every tile. Without automatic merging (-o 0) nothing orders them,
@@ -35,6 +37,7 @@
 #include "am_chain.h"
 #include "am_bcast.h"
 #include "am_save.h"
+#include "am_local.h"
 
 #include <getopt.h>
 #include <stdio.h>
@@ -57,7 +60,8 @@ static void usage(const char *name)
             "  -N nt    tiles per row (default 8)\n"
             "  -b nb    tile size, nb x nb integers (default 16)\n"
             "  -P p     rows of the process grid (default: number of ranks)\n"
-            "  -s seq   taskpools to run, in order: M (map), C (chain), B (broadcast), S (save) (default MCBM)\n"
+            "  -s seq   taskpools to run, in order: M (map), C (chain), B (broadcast), S (save),\n"
+            "           L (map over local-indexed definitions) (default MCBM)\n"
             "  -k K     tasks per tile of a chain (default 3)\n"
             "  -j J     users per tile of a broadcast (default 3)\n"
             "  -d us    delay of the slow bodies, in microseconds (default 2000)\n"
@@ -108,7 +112,7 @@ int main(int argc, char *argv[])
         exit(1);
     }
     for( const char *c = seq; '\0' != *c; c++ ) {
-        if( (*c != 'M') && (*c != 'C') && (*c != 'B') && (*c != 'S') ) {
+        if( (*c != 'M') && (*c != 'C') && (*c != 'B') && (*c != 'S') && (*c != 'L') ) {
             fprintf(stderr, "Unknown taskpool '%c' in -s %s\n", *c, seq);
             exit(1);
         }
@@ -202,6 +206,13 @@ int main(int argc, char *argv[])
             tps[t] = &tp->super;
             nb_ops += 1;
             saved_ops = nb_ops;
+            break;
+        }
+        case 'L': {
+            parsec_am_local_taskpool_t *tp = parsec_am_local_new((parsec_tiled_matrix_t*)&dcA, nb_ops, delay, &nb_viol);
+            tp->arenas_datatypes[PARSEC_am_local_DEFAULT_ADT_IDX] = adt;
+            tps[t] = &tp->super;
+            nb_ops += 1;
             break;
         }
         }

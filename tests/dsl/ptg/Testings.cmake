@@ -2,6 +2,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/ptgpp/Testings.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/user-defined-functions/Testings.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/branching/Testings.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/auto_merge/Testings.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/local-indices/Testings.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/multisize_bcast/Testings.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/partial_bcast/Testings.cmake)
 
