@@ -35,6 +35,15 @@ comm_mpi_datatype_extent(parsec_datatype_t type, ptrdiff_t *lb, ptrdiff_t *exten
 }
 
 static int
+comm_mpi_datatype_true_extent(parsec_datatype_t type, ptrdiff_t *true_lb, ptrdiff_t *true_extent)
+{
+    MPI_Aint mpi_lb, mpi_extent;
+    int rc = MPI_Type_get_true_extent(type, &mpi_lb, &mpi_extent);
+    *true_lb = mpi_lb; *true_extent = mpi_extent;
+    return (MPI_SUCCESS == rc ? PARSEC_SUCCESS : PARSEC_ERROR);
+}
+
+static int
 comm_mpi_datatype_free(parsec_datatype_t *type)
 {
     int rc = MPI_Type_free(type);
@@ -242,4 +251,5 @@ const parsec_datatype_module_t parsec_comm_mpi_datatype_module = {
     .create_resized       = comm_mpi_datatype_create_resized,
     .contiguous           = comm_mpi_datatype_contiguous,
     .contiguous_in_order  = comm_mpi_datatype_contiguous_in_order,
+    .true_extent          = comm_mpi_datatype_true_extent,
 };

@@ -695,7 +695,8 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
  * dst_displ.
  *
  * A typed receive counts arena elements, and takes more when the receive
- * placed at dst_displ ends past them. A byte-stream receive does not: the
+ * placed at dst_displ ends past them (measured with the true extent, so a
+ * resized type is covered). A byte-stream receive does not: the
  * mixed-datatype fallback in remote_dep_comm_retrieve_datatype() receives
  * dst_count bytes of PARSEC_DATATYPE_PACKED, and the eager path in
  * remote_dep_comm_recv_activate() unpacks a payload that is not a whole
@@ -714,7 +715,8 @@ static inline uint64_t
 remote_dep_arena_count(const parsec_dep_type_description_t* data)
 {
     uint64_t bytes, displ, count;
-    ptrdiff_t lb = 0, extent = 0;
+    ptrdiff_t lb, extent, true_lb, true_extent;
+    int64_t end;
 
     assert(NULL != data->arena);
     if( (0 == data->arena->elem_size) || (0 == data->dst_count) ) {
@@ -724,15 +726,26 @@ remote_dep_arena_count(const parsec_dep_type_description_t* data)
     if( (PARSEC_DATATYPE_PACKED != data->dst_datatype) &&
         (parsec_datatype_int8_t != data->dst_datatype) &&
         (parsec_datatype_uint8_t != data->dst_datatype) ) {
-        /* Both paths write dst_count elements of dst_datatype starting at
-         * dst_displ, which dst_count elements of an arena whose element is
-         * exactly that type do not hold. A type the backend cannot measure
-         * keeps dst_count. */
-        if( (PARSEC_SUCCESS != parsec_type_extent(data->dst_datatype, &lb, &extent)) ||
-            (extent <= 0) ) {
+        /* The arena contract: one arena element holds one element of the
+         * type, everything it touches included. dst_count elements then hold
+         * a receive at the start of the buffer, which needs no datatype
+         * query. */
+        if( 0 == displ ) {
             return data->dst_count;
         }
-        bytes = displ + (uint64_t)((lb > 0) ? lb : 0) + data->dst_count * (uint64_t)extent;
+        /* At dst_displ, the receive ends where its last element's data ends:
+         * the true extent, which a resized type can put past its extent. A
+         * type the backend cannot measure keeps dst_count. */
+        if( (PARSEC_SUCCESS != parsec_type_extent(data->dst_datatype, &lb, &extent)) ||
+            (PARSEC_SUCCESS != parsec_type_true_extent(data->dst_datatype, &true_lb, &true_extent)) ) {
+            return data->dst_count;
+        }
+        (void)lb;
+        end = (int64_t)true_lb + (int64_t)true_extent;
+        if( extent > 0 ) {
+            end += (int64_t)(data->dst_count - 1) * (int64_t)extent;
+        }
+        bytes = displ + (uint64_t)((end > 0) ? end : 0);
         count = (bytes + data->arena->elem_size - 1) / data->arena->elem_size;
         return (count > data->dst_count) ? count : data->dst_count;
     }

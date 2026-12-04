@@ -18,6 +18,10 @@ extern "C" %{
  *  - tight arena: U(k) sends N doubles as one element of the TIGHT arena,
  *    whose element is exactly N doubles; V(k) receives it with displ_remote =
  *    OFF doubles. The receive buffer must still hold OFF + N doubles.
+ *  - resized type: W(k) sends one element of N doubles resized to an extent
+ *    of one double, so its true extent is past its extent; X(k) receives it
+ *    with displ_remote = OFF doubles into an arena whose element is N
+ *    doubles. The buffer must hold OFF + N doubles, not OFF + 1.
  *
  * -n= sets N (default 64), -o= sets OFF (default 16). A payload over
  * runtime_comm_short_limit, or that limit set to 0, takes the rendezvous path.
@@ -34,6 +38,7 @@ extern "C" %{
 static int32_t g_err_recv = 0;
 static int32_t g_err_send = 0;
 static int32_t g_err_tight = 0;
+static int32_t g_err_resized = 0;
 static int32_t g_remote = 0;
 
 static inline double value_of(int k, int i) { return (double)(1000 * k + i + 1); }
@@ -60,6 +65,7 @@ static void check(const char *name, int32_t *errs, int k, const double *a, int n
 descA  [type = "parsec_matrix_block_cyclic_t*"]
 descB  [type = "parsec_matrix_block_cyclic_t*"]
 descC  [type = "parsec_matrix_block_cyclic_t*"]
+descD  [type = "parsec_matrix_block_cyclic_t*"]
 NT     [type = int]
 N      [type = int]
 OFF    [type = int]
@@ -165,6 +171,43 @@ BODY
 }
 END
 
+W(k)
+k = 0 .. NT-1
+
+: descD(k, 0)
+
+RW D <- descD(k, 0)
+     -> D X(k)  [ type_remote = RESIZED ]
+
+BODY
+{
+    for(int i = 0; i < N; i++) ((double*)D)[i] = value_of(k, i);
+}
+END
+
+X(k)
+k = 0 .. NT-1
+remote = %{ return rank_of_k(descD, k) != rank_of_k(descD, (k + 1) % NT); %}
+
+: descD((k + 1) % NT, 0)
+
+READ D <- D W(k)  [ type_remote = RESIZED
+                    displ_remote = %{ return OFF * sizeof(double); %} ]
+
+BODY
+{
+    if( remote ) {
+        size_t need = (size_t)(OFF + N) * sizeof(double);
+        if( _f_D->original->span < need ) {
+            fprintf(stderr, "displ_remote: X(%d) receive buffer is %zu bytes, the payload ends at %zu\n",
+                    k, _f_D->original->span, need);
+            (void)parsec_atomic_fetch_inc_int32(&g_err_resized);
+        }
+    }
+    check("X", &g_err_resized, k, (const double*)D, N, remote ? OFF : 0);
+}
+END
+
 extern "C" %{
 static void make_desc(parsec_matrix_block_cyclic_t *d, int rank, int world, int nt, int len)
 {
@@ -181,11 +224,13 @@ int main(int argc, char **argv)
 {
     parsec_context_t *parsec = NULL;
     parsec_displ_remote_taskpool_t *tp;
-    parsec_matrix_block_cyclic_t descA, descB, descC;
+    parsec_matrix_block_cyclic_t descA, descB, descC, descD;
     parsec_arena_datatype_t *adt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
     parsec_arena_datatype_t *tight = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    parsec_arena_datatype_t *resized = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    parsec_datatype_t block, shrunk;
     int rank = 0, world = 1, nt = 16, n = 64, off = 16, rc, failed;
-    int32_t local[4], global[4];
+    int32_t local[5], global[5];
     int pargc = 0;
     char **pargv = NULL;
 
@@ -215,15 +260,27 @@ int main(int argc, char **argv)
     make_desc(&descA, rank, world, nt, n + off);
     make_desc(&descB, rank, world, nt, n + off);
     make_desc(&descC, rank, world, nt, n + off);
+    make_desc(&descD, rank, world, nt, n + off);
     rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_double_t, n + off, 1, n + off);
     PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
     /* one element is the payload and nothing more: no room for the displacement */
     rc = parsec_matrix_adt_define_rect(tight, parsec_datatype_double_t, n, 1, n);
     PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
 
-    tp = parsec_displ_remote_new(&descA, &descB, &descC, nt, n, off);
+    /* n doubles with the extent of one: an arena element of n doubles holds
+     * one element, but the extent alone says it ends after one double */
+    rc = parsec_type_create_contiguous(n, parsec_datatype_double_t, &block);
+    PARSEC_CHECK_ERROR(rc, "parsec_type_create_contiguous");
+    rc = parsec_type_create_resized(block, 0, sizeof(double), &shrunk);
+    PARSEC_CHECK_ERROR(rc, "parsec_type_create_resized");
+    rc = parsec_arena_datatype_set_type(resized, (size_t)n * sizeof(double),
+                                        PARSEC_ARENA_ALIGNMENT_SSE, shrunk);
+    PARSEC_CHECK_ERROR(rc, "parsec_arena_datatype_set_type");
+
+    tp = parsec_displ_remote_new(&descA, &descB, &descC, &descD, nt, n, off);
     tp->arenas_datatypes[PARSEC_displ_remote_DEFAULT_ADT_IDX] = *adt;
     tp->arenas_datatypes[PARSEC_displ_remote_TIGHT_ADT_IDX] = *tight;
+    tp->arenas_datatypes[PARSEC_displ_remote_RESIZED_ADT_IDX] = *resized;
     rc = parsec_context_add_taskpool(parsec, &tp->super);
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
     rc = parsec_context_start(parsec);
@@ -236,25 +293,31 @@ int main(int argc, char **argv)
     local[1] = g_err_send;
     local[2] = g_remote;
     local[3] = g_err_tight;
-    rc = parsec_tests_allreduce(parsec, local, global, 4, parsec_datatype_int32_t,
+    local[4] = g_err_resized;
+    rc = parsec_tests_allreduce(parsec, local, global, 5, parsec_datatype_int32_t,
                                 PARSEC_TESTS_REDUCE_SUM);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
 
     parsec_matrix_adt_free(&adt);
     parsec_matrix_adt_free(&tight);
+    PARSEC_OBJ_RELEASE(resized);
+    parsec_type_free(&shrunk);
+    parsec_type_free(&block);
     parsec_data_free(descA.mat);
     parsec_data_free(descB.mat);
     parsec_data_free(descC.mat);
+    parsec_data_free(descD.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descB);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descC);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descD);
     rc = parsec_tests_context_fini(&parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
 
-    failed = (0 != global[0]) || (0 != global[1]) || (0 != global[3]) || ((world > 1) && (0 == global[2]));
+    failed = (0 != global[0]) || (0 != global[1]) || (0 != global[3]) || (0 != global[4]) || ((world > 1) && (0 == global[2]));
     if( 0 == rank ) {
-        printf("displ_remote: n=%d off=%d processes=%d remote=%d receiving-side errors=%d sending-side errors=%d tight-arena errors=%d: %s\n",
-               n, off, world, global[2], global[0], global[1], global[3], failed ? "FAILED" : "PASS");
+        printf("displ_remote: n=%d off=%d processes=%d remote=%d receiving-side errors=%d sending-side errors=%d tight-arena errors=%d resized-type errors=%d: %s\n",
+               n, off, world, global[2], global[0], global[1], global[3], global[4], failed ? "FAILED" : "PASS");
     }
     return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
