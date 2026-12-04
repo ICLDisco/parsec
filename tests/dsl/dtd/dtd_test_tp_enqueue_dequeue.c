@@ -45,8 +45,11 @@ int parsec_complete_tp_callback(parsec_taskpool_t* tp, void* cb_data)
     (void)tp;
     int rc = PARSEC_HOOK_RETURN_DONE;
     parsec_task_t *this_task = (parsec_task_t *)cb_data;
-    rc = __parsec_complete_execution(this_task->taskpool->context->virtual_processes[0]->execution_streams[0],
-                                     this_task);
+    /* This callback runs on whichever thread detects the termination of the
+     * inner taskpool, not necessarily on the master: complete the task with
+     * the execution stream of the calling thread, never with a stream that
+     * another thread may be using. */
+    rc = __parsec_complete_execution(parsec_my_execution_stream(), this_task);
 
     return rc;
 }
