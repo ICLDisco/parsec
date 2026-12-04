@@ -1,0 +1,46 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/*
+ * One task per tile, modifying the tile of descA in place and saving it into
+ * descS:
+ *
+ *     RW A <- descA(m, n)
+ *          -> descS(m, n)
+ *
+ * Applies operation OP. The tile of descA is changed in place, so it went
+ * through OP too. The copy into descS is made by the runtime after the task is
+ * complete (the final write of a flow to another tile than the one it came
+ * from goes through the communication engine): a later taskpool must not
+ * change the tile of descA before that copy is done. CPU only.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "auto_merge_ops.h"
+
+%}
+
+descA    [type = "parsec_tiled_matrix_t*"]
+descS    [type = "parsec_tiled_matrix_t*" aligned = descA]
+OP       [type = "int"]
+NB_VIOL  [type = "int32_t*"]
+
+SAVE(m, n)
+  m = 0 .. descA->mt-1
+  n = 0 .. descA->nt-1
+
+: descA(m, n)
+
+RW A <- descA(m, n)
+     -> descS(m, n)
+
+BODY
+{
+    am_cpu_stage((int*)A, descA->mb * descA->nb, m, n, OP, 0, NB_VIOL);
+}
+END

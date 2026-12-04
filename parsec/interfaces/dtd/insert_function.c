@@ -2266,6 +2266,7 @@ parsec_dtd_create_task_classv(const char *name,
     task_params[0] = &symb_dtd_taskid;
     locals[0] = &symb_dtd_taskid;
     tc->data_affinity = NULL;
+    tc->rank_of_task = NULL;
     tc->initial_data = NULL;
     tc->final_data = (parsec_data_ref_fn_t *)NULL;
     *priority = NULL;

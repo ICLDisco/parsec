@@ -353,6 +353,8 @@ typedef struct parsec_data_ref_s {
 } parsec_data_ref_t;
 
 typedef int (parsec_data_ref_fn_t)(const parsec_task_t *task, parsec_data_ref_t *ref);
+/** The rank a task runs on, as its DSL places it */
+typedef uint32_t (parsec_task_rank_fn_t)(const parsec_task_t *task);
 
 #define PARSEC_HAS_IN_IN_DEPENDENCIES     0x0001
 #define PARSEC_HAS_OUT_OUT_DEPENDENCIES   0x0002
@@ -443,6 +445,8 @@ struct parsec_task_class_s {
     parsec_data_ref_fn_t        *initial_data;   /**< Populates an array of data references, of maximal size MAX_PARAM_COUNT */
     parsec_data_ref_fn_t        *final_data;     /**< Populates an array of data references, of maximal size MAX_PARAM_COUNT */
     parsec_data_ref_fn_t        *data_affinity;  /**< Populates an array of data references, of size 1 */
+    parsec_task_rank_fn_t       *rank_of_task;   /**< The rank the task runs on, decided as the DSL
+                                                  *   decides it, or NULL when the DSL does not say */
     parsec_key_fn_t             *key_functions;
     parsec_functionkey_fn_t     *make_key;
     parsec_printtask_fn_t       *task_snprintf;

@@ -657,17 +657,24 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
  *  Only accesses written as memory references in the JDF (`<- desc(...)`,
  *  `-> desc(...)`) are ordered: a task body that reaches into a collection
  *  through other means is not seen. Taskpools that are not PTG (DTD,
- *  compound) are neither ordered nor waited for. A taskpool added from inside
- *  a task of a merged taskpool and working on the same tiles (a recursive
- *  call) must opt out with parsec_taskpool_set_auto_merge(), or it would wait
- *  for the very task that started it; parsec_recursivecall() does so.
+ *  compound) are neither ordered nor waited for, nor are PTG taskpools that
+ *  count their own tasks or discover them (nb_local_tasks_fn, user-triggered
+ *  or dynamic termination detection; a warning says so). A taskpool added from inside a task of a merged
+ *  taskpool and working on the same tiles (a recursive call, or a nested
+ *  taskpool the task waits for) must opt out with
+ *  parsec_taskpool_set_auto_merge(), or it would wait for the very task that
+ *  started it; parsec_recursivecall() does so.
+ *
+ *  In a distributed run, every rank must add the merged taskpools in the same
+ *  order: each rank orders its own tiles by the order it saw.
  *
  *  The default comes from the MCA parameter runtime_auto_merge (0, off).
  *
  * @param[inout] context the context
  * @param[in] enable PARSEC_AUTO_MERGE_ON or PARSEC_AUTO_MERGE_OFF; applies to
  *            the taskpools added from now on
- * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, or PARSEC_ERR_NOT_SUPPORTED
+ *         when the context could not set up the merging
  */
 int parsec_context_set_auto_merge(parsec_context_t *context, int enable);
 
@@ -682,7 +689,8 @@ int parsec_context_set_auto_merge(parsec_context_t *context, int enable);
  * @param[inout] tp the taskpool
  * @param[in] enable PARSEC_AUTO_MERGE_ON, PARSEC_AUTO_MERGE_OFF, or
  *            PARSEC_AUTO_MERGE_DEFAULT to follow the context
- * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM (also once tp was added to
+ *         a context)
  */
 int parsec_taskpool_set_auto_merge(parsec_taskpool_t *tp, int enable);
 

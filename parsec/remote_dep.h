@@ -359,6 +359,8 @@ union dep_cmd_u {
         parsec_data_copy_t            *source;
         parsec_data_copy_t            *destination;
         parsec_dep_type_description_t layout;
+        struct parsec_data_s          *merge_held_src;  /**< tiles held for a merged taskpool */
+        struct parsec_data_s          *merge_held_dst;  /**< until the copy is done, or NULL */
     } memcpy;
     struct {
         parsec_taskpool_t    *taskpool;

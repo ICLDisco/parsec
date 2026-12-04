@@ -687,10 +687,13 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 
     PARSEC_DATA_COPY_RETAIN(src);
     remote_dep_inc_flying_messages(tp);
-    /* The write lands in dst after the task that asked for it is complete: a
-     * merged taskpool holds the tile until it has. Given back where the
-     * command completes, in remote_dep_nothread_memcpy(). */
-    (void)parsec_merge_hold(tp, dst);
+    /* The copy runs after the task that asked for it is complete: a merged
+     * taskpool holds both tiles until it is done, the one written so that no
+     * earlier access lands after it, the one read so that no later taskpool
+     * overwrites it under the read. Given back where the command completes,
+     * in remote_dep_nothread_memcpy(). */
+    item->cmd.memcpy.merge_held_src = parsec_merge_hold(tp, src);
+    item->cmd.memcpy.merge_held_dst = parsec_merge_hold(tp, dst);
 
     parsec_dequeue_push_back(&dep_cmd_queue, (parsec_list_item_t*) item);
 }
@@ -1947,10 +1950,9 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
     }
 
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
-    /* Symmetric with the hold of parsec_remote_dep_memcpy(): the destination
-     * is a copy of the same tile, and the tile can only be released by this
-     * very command while it is held. */
-    parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.destination->original);
+    /* What parsec_remote_dep_memcpy() held, and only that */
+    parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_src);
+    parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_dst);
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
     (void)es;
     return rc;

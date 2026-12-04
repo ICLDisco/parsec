@@ -289,12 +289,8 @@ static void merge_visit_task(merge_enum_t *ctx)
     uint32_t from_memory;
     int n;
 
-    if( NULL != tc->data_affinity ) {
-        parsec_data_ref_t ref;
-        tc->data_affinity(ctx->task, &ref);
-        if( ref.dc->rank_of_key(ref.dc, ref.key) != (uint32_t)ctx->my_rank )
-            return;  /* runs elsewhere */
-    }
+    if( tc->rank_of_task(ctx->task) != (uint32_t)ctx->my_rank )
+        return;  /* runs elsewhere */
     ctx->nb_tasks++;
     n = merge_static_accesses(ctx->tp, tc, ctx->task->locals, acc, &from_memory);
     for( int i = 0; (i < n) && (PARSEC_SUCCESS == ctx->rc); i++ ) {
@@ -459,7 +455,7 @@ int parsec_context_set_auto_merge(parsec_context_t *context, int enable)
 
 int parsec_taskpool_set_auto_merge(parsec_taskpool_t *tp, int enable)
 {
-    if( (NULL == tp) || (NULL != tp->merge) ||
+    if( (NULL == tp) || (NULL != tp->context) || (NULL != tp->merge) ||
         ((PARSEC_AUTO_MERGE_ON != enable) && (PARSEC_AUTO_MERGE_OFF != enable) &&
          (PARSEC_AUTO_MERGE_DEFAULT != enable)) )
         return PARSEC_ERR_BAD_PARAM;
@@ -498,12 +494,20 @@ int parsec_merge_context_init(parsec_context_t *context)
     return PARSEC_SUCCESS;
 }
 
-static void merge_warn_leftover_tile(void *item, void *cb_data)
+static void merge_drop_leftover_tile(void *item, void *cb_data)
 {
     parsec_merge_tile_t *tile = (parsec_merge_tile_t*)item;
-    int *nb = (int*)cb_data;
-    (*nb)++;
-    (void)tile;
+    parsec_merge_tracker_t *tracker = (parsec_merge_tracker_t*)cb_data;
+
+    /* The blocks belong to taskpools that never terminated, and stay theirs */
+    parsec_hash_table_nolock_remove(&tracker->tiles, tile->ht_item.key);
+    free(tile);
+}
+
+static void merge_count_leftover_tile(void *item, void *cb_data)
+{
+    (*(int*)cb_data)++;
+    (void)item;
 }
 
 void parsec_merge_context_fini(parsec_context_t *context)
@@ -512,10 +516,11 @@ void parsec_merge_context_fini(parsec_context_t *context)
     int nb = 0;
 
     if( NULL == tracker ) return;
-    parsec_hash_table_for_all(&tracker->tiles, merge_warn_leftover_tile, &nb);
+    parsec_hash_table_for_all(&tracker->tiles, merge_count_leftover_tile, &nb);
     if( 0 != nb ) {
         parsec_warning("Automatic taskpool merging: %d tiles are still claimed by taskpools "
                        "that never terminated", nb);
+        parsec_hash_table_for_all(&tracker->tiles, merge_drop_leftover_tile, tracker);
     }
     parsec_hash_table_fini(&tracker->tiles);
     pthread_mutex_destroy(&tracker->register_lock);
@@ -560,6 +565,15 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     for( uint32_t i = 0; i < tp->nb_task_classes; i++ ) {
         const parsec_task_class_t *tc = tp->task_classes_array[i];
         if( !merge_tracks_class(tp, tc) ) continue;
+        if( NULL == tc->rank_of_task ) {
+            /* Which tasks run here must be known as PTG knows it: a task that
+             * runs here but was not counted would release what other tasks
+             * still use. The generated code says so only where PTG walks the
+             * execution space itself, to count its tasks: a taskpool that
+             * counts its own, or discovers them, is left out of the ordering. */
+            rc = PARSEC_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
         merge_enum_t ctx = { .tp = tp, .tc = tc, .task = &task, .counts = &counts,
                              .writer_known = 0, .writer = 0, .visiting = visiting,
                              .my_rank = context->my_rank, .nb_tasks = 0, .rc = PARSEC_SUCCESS };
@@ -627,9 +641,19 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     return PARSEC_SUCCESS;
 
   fail:
-    parsec_warning("Automatic taskpool merging could not count the accesses of taskpool %s (%u): "
-                   "it will not be ordered (error %d)",
-                   (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id, rc);
+    if( PARSEC_ERR_NOT_SUPPORTED != rc ) {
+        /* The other ranks may well have counted theirs: running this one
+         * unordered here would give wrong results without a word. */
+        parsec_fatal("Automatic taskpool merging could not count the accesses of taskpool %s (%u) "
+                     "on rank %d (error %d)",
+                     (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id,
+                     context->my_rank, rc);
+    }
+    /* Decided by the generated task classes alone, so the same on
+     * every rank: the taskpool is left out of the ordering everywhere. */
+    parsec_warning("Automatic taskpool merging leaves taskpool %s (%u) unordered: it does not let "
+                   "PTG count its tasks, or one of its task classes does not say on which rank its tasks run",
+                   (NULL != tp->taskpool_name) ? tp->taskpool_name : "", tp->taskpool_id);
     free(counts.slots);
     free(visiting);
     if( NULL != rec ) {

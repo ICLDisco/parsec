@@ -2141,6 +2141,58 @@ static void jdf_generate_affinity( const jdf_t *jdf, const jdf_function_entry_t 
     string_arena_free(sa5);
 }
 
+/**
+ * The rank a task runs on, computed exactly as the predicate of the task class
+ * (F_pred) computes it: rank_of() of the collection of the affinity, called
+ * with the indices of the affinity. Unlike data_affinity, it does not need the
+ * collection to have data_key or rank_of_key.
+ */
+static void jdf_generate_rank_of_task( const jdf_t *jdf, const jdf_function_entry_t *f, const char *name)
+{
+    string_arena_t *sa1 = string_arena_new(64);
+    string_arena_t *sa2 = string_arena_new(64);
+    string_arena_t *sa3 = string_arena_new(64);
+    string_arena_t *sa4 = string_arena_new(64);
+    string_arena_t *sa5 = string_arena_new(64);
+    assignment_info_t ai;
+    expr_info_t info = EMPTY_EXPR_INFO;
+    const jdf_call_t *data_affinity = f->predicate;
+
+    assert( NULL == data_affinity->var );
+    coutput("static inline uint32_t %s(const %s *this_task)\n"
+            "{\n"
+            "    const __parsec_%s_internal_taskpool_t *__parsec_tp = (const __parsec_%s_internal_taskpool_t*)this_task->taskpool;\n",
+            name, parsec_get_name(jdf, f, "task_t"),
+            jdf_basename, jdf_basename);
+
+    info.sa = sa5;
+    info.prefix = "";
+    info.suffix = "";
+    info.assignments = "&this_task->locals";
+
+    ai.sa = sa2;
+    ai.holder = "this_task->locals.";
+    ai.expr = NULL;
+    coutput("%s\n"
+            "%s\n"
+            "  return ((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s)->rank_of((parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, %s);\n"
+            "}\n",
+            UTIL_DUMP_LIST(sa1, f->locals, next,
+                           dump_local_assignments, &ai, "", "  ", "\n", "\n"),
+            UTIL_DUMP_LIST_FIELD(sa3, f->locals, next, name,
+                                 dump_string, NULL, "", "  (void)", ";\n", ";"),
+            data_affinity->func_or_mem, data_affinity->func_or_mem,
+            UTIL_DUMP_LIST(sa4, data_affinity->parameters, next,
+                           dump_expr, (void*)&info,
+                           "", "", ", ", ""));
+
+    string_arena_free(sa1);
+    string_arena_free(sa2);
+    string_arena_free(sa3);
+    string_arena_free(sa4);
+    string_arena_free(sa5);
+}
+
 #if 0
 static void jdf_generate_initfinal_data_for_call(const jdf_call_t *call,
                                                  string_arena_t* sa,
@@ -4250,6 +4302,21 @@ static void jdf_generate_one_function( const jdf_t *jdf, jdf_function_entry_t *f
     sprintf(prefix, "affinity_of_%s_%s", jdf_basename, f->fname);
     jdf_generate_affinity(jdf, f, prefix);
     string_arena_add_string(sa, "  .data_affinity = (parsec_data_ref_fn_t*)%s,\n", prefix);
+    /* Only where PTG walks the execution space itself to count the local tasks,
+     * asking rank_of() at every point: a taskpool that counts its own tasks,
+     * or discovers them, may have an execution space far beyond what it runs
+     * (and a rank_of() that builds what it is asked about). */
+    if( (0 == (f->user_defines & JDF_HAS_UD_NB_LOCAL_TASKS)) &&
+        (0 == (f->user_defines & JDF_HAS_DYNAMIC_TERMDET)) &&
+        (0 == (f->user_defines & JDF_HAS_USER_TRIGGERED_TERMDET)) ) {
+        /* prefix still names the affinity for initial_data and final_data */
+        char *rank_name = NULL;
+        int len = asprintf(&rank_name, "rank_of_task_%s_%s", jdf_basename, f->fname);
+        assert(len > 0); (void)len;
+        jdf_generate_rank_of_task(jdf, f, rank_name);
+        string_arena_add_string(sa, "  .rank_of_task = (parsec_task_rank_fn_t*)%s,\n", rank_name);
+        free(rank_name);
+    }
 
     /**
      * As of 05/2020 I disabled the generation of the initial_data and final_data
