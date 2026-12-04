@@ -17,21 +17,6 @@
 #include "parsec/execution_stream.h"
 #include "parsec/data_distribution.h"
 
-#if defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID)
-/* Name of a datatype for the debug output. MPI can tell it, and the local
- * engine's types are known by their handle. */
-static void parsec_reshape_type_name(parsec_datatype_t type, char *name, size_t size)
-{
-#if defined(PARSEC_HAVE_MPI)
-    int len;
-    if( MPI_SUCCESS == MPI_Type_get_name(type, name, &len) ) {
-        return;
-    }
-#endif  /* defined(PARSEC_HAVE_MPI) */
-    snprintf(name, size, "0x%" PRIxPTR, (uintptr_t)type);
-}
-#endif  /* defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID) */
-
 #define PARSEC_UNFULFILLED_RESHAPE_PROMISE 0
 #define PARSEC_FULFILLED_RESHAPE_PROMISE   1
 
@@ -276,9 +261,9 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
     char type_name_src[MAX_TASK_STRLEN] = "NULL";
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
     if(data->local.src_datatype != PARSEC_DATATYPE_NULL)
-        parsec_reshape_type_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
+        parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
     if(data->local.dst_datatype != PARSEC_DATATYPE_NULL)
-        parsec_reshape_type_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
+        parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "RESHAPE_PROMISE CREATE %s %s [%p:..:%p -> ..:%p] fut %p dtt %s -> %s",
                          type_string, orig_string, data_src, data_src->dtt,
@@ -610,9 +595,9 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     char type_name_src[MAX_TASK_STRLEN] = "NULL";
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
     char type_name_data[MAX_TASK_STRLEN] = "NULL";
-    if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
-    if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
-    if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+    if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
+    if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
+    if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE CREATE %s %s %s [%p:%s:%p -> %s:%p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
@@ -690,9 +675,9 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
         char type_name_src[MAX_TASK_STRLEN] = "NULL";
         char type_name_dst[MAX_TASK_STRLEN] = "NULL";
         char type_name_data[MAX_TASK_STRLEN] = "NULL";
-        if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
-        if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
-        if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_reshape_type_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+        if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
+        if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
+        if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
 
         PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                              "th%d RESHAPE_PROMISE CREATE %s %s [%s:%p:%p -> %p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",

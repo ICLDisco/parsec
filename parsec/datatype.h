@@ -160,6 +160,20 @@ int parsec_type_contiguous(parsec_datatype_t dtt);
  *         PARSEC_ERROR otherwise, including when it cannot tell.
  */
 int parsec_type_contiguous_in_order(parsec_datatype_t dtt);
+
+/**
+ * Routine to name a datatype in a message meant for a human, a debug trace for
+ * instance. The name is whatever the selected backend knows the type by. When
+ * it has none to offer, or no backend is installed, the name is the handle in
+ * hexadecimal. In every case @p name receives a NUL-terminated string, so the
+ * result may be ignored when the name is all that matters.
+ * @param[in]  type datatype
+ * @param[out] name buffer that receives the name
+ * @param[in]  size size of name, in bytes, at least 1
+ * @return PARSEC_SUCCESS if the backend named the type,
+ *         PARSEC_ERR_NOT_SUPPORTED if name holds the handle instead.
+ */
+int parsec_type_get_name(parsec_datatype_t type, char *name, size_t size);
 END_C_DECLS
 
 /** @} */

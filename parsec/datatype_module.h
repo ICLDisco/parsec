@@ -63,6 +63,8 @@ typedef int (*parsec_datatype_module_create_resized_fn_t)(parsec_datatype_t oldt
                                                           parsec_datatype_t *newtype);
 typedef int (*parsec_datatype_module_contiguous_fn_t)(parsec_datatype_t type);
 typedef int (*parsec_datatype_module_contiguous_in_order_fn_t)(parsec_datatype_t type);
+typedef int (*parsec_datatype_module_get_name_fn_t)(parsec_datatype_t type,
+                                                    char *name, size_t size);
 
 typedef struct parsec_datatype_module_s {
     parsec_datatype_module_size_fn_t                 size;
@@ -79,6 +81,8 @@ typedef struct parsec_datatype_module_s {
     /* Optional, may be NULL: see parsec_type_contiguous_in_order(). Without
      * it, broadcast forwards of partial payloads are larger. */
     parsec_datatype_module_contiguous_in_order_fn_t  contiguous_in_order;
+    /* Optional, may be NULL: see parsec_type_get_name(). */
+    parsec_datatype_module_get_name_fn_t             get_name;
 } parsec_datatype_module_t;
 
 /**
