@@ -14,6 +14,10 @@ parsec_addtest_executable(C nested_wait_callback)
 target_ptg_sources(nested_wait_callback PRIVATE "nested_wait_callback.jdf")
 target_link_libraries(nested_wait_callback PRIVATE tests_common tests_runtime_common)
 
+parsec_addtest_executable(C recursive_completion)
+target_ptg_sources(recursive_completion PRIVATE "recursive_completion.jdf")
+target_link_libraries(recursive_completion PRIVATE tests_common tests_runtime_common)
+
 if( PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER )
   parsec_addtest_executable(C gpu_manager_hold SOURCES gpu_manager_hold.c gpu_manager_hold_kernels.cu)
   target_link_libraries(gpu_manager_hold PRIVATE tests_common tests_runtime_common)

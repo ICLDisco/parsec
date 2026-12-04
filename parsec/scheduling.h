@@ -229,16 +229,23 @@ extern struct parsec_sched_module_s *parsec_current_scheduler;
 parsec_task_t *__parsec_taskpool_nb_tasks_handback(parsec_execution_stream_t *es,
                                                    parsec_task_t *task, int *distance);
 
+/* Publish every decrement the stream holds. Publishing may end the taskpool and
+ * run its completion callback here, and the callback may complete a task of
+ * another taskpool, whose decrement the stream then holds (a recursive
+ * taskpool completes the task that started it, parsec/recursive.h): publish
+ * until the stream holds none, so that a caller never goes on holding a
+ * decrement it did not see. */
 static inline void parsec_taskpool_nb_tasks_flush(parsec_execution_stream_t *es)
 {
-    parsec_taskpool_t *tp = es->nb_tasks_deferred_tp;
-    int32_t d = es->nb_tasks_deferred;
+    parsec_taskpool_t *tp;
 
-    if( NULL == tp ) return;
-    /* reset first: publishing the last decrement may terminate and free tp */
-    es->nb_tasks_deferred_tp = NULL;
-    es->nb_tasks_deferred = 0;
-    if( 0 != d ) tp->tdm.module->taskpool_addto_nb_tasks(tp, d);
+    while( NULL != (tp = es->nb_tasks_deferred_tp) ) {
+        int32_t d = es->nb_tasks_deferred;
+        /* reset first: publishing the last decrement may terminate and free tp */
+        es->nb_tasks_deferred_tp = NULL;
+        es->nb_tasks_deferred = 0;
+        if( 0 != d ) tp->tdm.module->taskpool_addto_nb_tasks(tp, d);
+    }
 }
 
 static inline void parsec_taskpool_nb_tasks_done(parsec_execution_stream_t *es, parsec_taskpool_t *tp)
