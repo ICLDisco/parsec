@@ -88,6 +88,23 @@ extern parsec_sched_module_t *parsec_current_scheduler;
 /* Global mempool for all tiles */
 parsec_mempool_t *parsec_dtd_tile_mempool = NULL;
 
+/*
+ * Read a field that other threads change with atomic operations
+ * (task_window_size, window_frames) without ordering anything else: a plain
+ * load, but one the compiler neither tears, merges with another, nor hoists
+ * out of a loop, and not a data race for the C11 memory model or
+ * ThreadSanitizer.
+ */
+static inline int32_t
+parsec_dtd_load_relaxed_int32(volatile int32_t *location)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(location, __ATOMIC_RELAXED);
+#else
+    return *location;
+#endif
+}
+
 static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t *es, parsec_task_t *this_task);
 
 static parsec_data_key_t parsec_dtd_tile_new_dc_data_key(parsec_data_collection_t *d, ...)
@@ -781,7 +798,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
      * invoked by those tasks. The frames blocked here, this one included, are
      * not counted against the threshold (see above).
      */
-    while(tp->nb_tasks > task_threshold_count + dtd_tp->window_frames) {
+    while(tp->nb_tasks > task_threshold_count + parsec_dtd_load_relaxed_int32(&dtd_tp->window_frames)) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
             nanosleep(&rqtp, NULL);
@@ -3147,7 +3164,7 @@ int
 parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp)
 {
     parsec_dtd_stream_window_t *sw = parsec_dtd_stream_window(dtd_tp, parsec_my_execution_stream());
-    int32_t w = *(volatile int32_t*)&dtd_tp->task_window_size;
+    int32_t w = parsec_dtd_load_relaxed_int32(&dtd_tp->task_window_size);
 
     if( NULL != sw ) {
         if( ++sw->inserted < (uint32_t)w ) return 0;
