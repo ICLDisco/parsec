@@ -496,6 +496,11 @@ repeat:
 
         if (NULL != new_ring) {
             ring = new_ring;
+            /* new_ring holds the tasks other threads pushed in the meantime.
+             * Their own calls already applied their distance, and the
+             * distance of this call is not theirs: merge them by priority
+             * alone. */
+            distance = 0;
             goto repeat;
         }
     }
@@ -593,6 +598,11 @@ repeat:
 
         if (NULL != new_ring) {
             ring = new_ring;
+            /* new_ring holds the tasks other threads pushed in the meantime.
+             * Their own calls already applied their distance, and the
+             * distance of this call is not theirs: merge them by priority
+             * alone. */
+            distance = 0;
             goto repeat;
         }
     }
@@ -683,6 +693,11 @@ repeat:
 
         if (NULL != new_ring) {
             ring = new_ring;
+            /* new_ring holds the tasks other threads pushed in the meantime.
+             * Their own calls already applied their distance, and the
+             * distance of this call is not theirs: merge them by priority
+             * alone. */
+            distance = 0;
             /* keep the lock */
             goto repeat;
         }

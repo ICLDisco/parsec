@@ -17,6 +17,11 @@
  * exactly once, in priority order. In paranoid builds the LIFO also checks
  * that every task it hands out had been attached to it.
  *
+ * The rounds run twice: with stream 0 merging at distance 0, then at
+ * distance 8. The distance of a merge applies to the tasks of that call
+ * only: the tasks the other thread pushed in the meantime must still come
+ * out in priority order, ahead of the queued ones.
+ *
  * The race cannot be forced, only made likely: the test reports how many
  * pushes happened while stream 0 was scheduling, and passes without proving
  * anything if none did (e.g., on a single core).
@@ -34,7 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NB_ROUNDS   10
+#define NB_ROUNDS   10      /* for each merge distance */
 #define NB_QUEUED   2000    /* queued before the race: each merge walks them */
 #define NB_PUSHED  20000    /* scheduled on stream 0 by the other thread */
 #define NB_MERGED   2000    /* at most, scheduled by stream 0 itself */
@@ -44,6 +49,9 @@
 #define PRIO_PUSHED 1000
 #define PRIO_QUEUED  100
 #define PRIO_MERGED    0
+
+/* the distances at which stream 0 merges; the other thread pushes at 0 */
+static const int merge_distances[] = { 0, 8 };
 
 typedef struct {
     parsec_execution_stream_t *es;
@@ -84,7 +92,8 @@ static parsec_task_t *new_task(int id, int priority)
     return task;
 }
 
-static int run_round(parsec_execution_stream_t *es, int round, int *nb_overlaps)
+static int run_round(parsec_execution_stream_t *es, int merge_distance,
+                     int round, int *nb_overlaps)
 {
     parsec_task_t **tasks = malloc(NB_TASKS * sizeof(parsec_task_t*));
     char *selected = calloc(NB_TASKS, 1);
@@ -114,7 +123,8 @@ static int run_round(parsec_execution_stream_t *es, int round, int *nb_overlaps)
     /* each of these walks the whole LIFO, giving the other thread time to push */
     while( nb_merged < NB_MERGED && 0 == race.done ) {
         parsec_atomic_fetch_inc_int32(&race.merging);
-        parsec_current_scheduler->module.schedule(es, tasks[NB_QUEUED + NB_PUSHED + nb_merged], 0);
+        parsec_current_scheduler->module.schedule(es, tasks[NB_QUEUED + NB_PUSHED + nb_merged],
+                                                  merge_distance);
         parsec_atomic_fetch_inc_int32(&race.merging);
         nb_merged++;
     }
@@ -159,15 +169,15 @@ static int run_round(parsec_execution_stream_t *es, int round, int *nb_overlaps)
         error = "more tasks than scheduled";
     }
     if( NULL != error ) {
-        fprintf(stderr, "FAIL round %d: %s (%d of %d selected, %d pushes during a merge%s)\n",
-                round, error, nb_got, nb_expected, race.nb_overlaps,
+        fprintf(stderr, "FAIL distance %d round %d: %s (%d of %d selected, %d pushes during a merge%s)\n",
+                merge_distance, round, error, nb_got, nb_expected, race.nb_overlaps,
                 nb_left > NB_TASKS ? ", and the queue does not empty" :
                 nb_left > 0 ? ", and tasks were still queued" : "");
         return 1;
     }
 
-    printf("ok   round %d: %d tasks, %d merged by stream 0, %d of the %d pushes during one of these\n",
-           round, nb_got, nb_merged, race.nb_overlaps, NB_PUSHED);
+    printf("ok   distance %d round %d: %d tasks, %d merged by stream 0, %d of the %d pushes during one of these\n",
+           merge_distance, round, nb_got, nb_merged, race.nb_overlaps, NB_PUSHED);
     *nb_overlaps += race.nb_overlaps;
     return 0;
 }
@@ -193,8 +203,11 @@ int main(int argc, char *argv[])
         fprintf(stderr, "FAIL the selected scheduler is %s, not llp\n", sched_name);
         failed = 1;
     } else {
-        for( int r = 0; r < NB_ROUNDS && 0 == failed; r++ ) {
-            failed += run_round(parsec_my_execution_stream(), r, &nb_overlaps);
+        for( size_t d = 0; d < sizeof(merge_distances) / sizeof(merge_distances[0]); d++ ) {
+            for( int r = 0; r < NB_ROUNDS && 0 == failed; r++ ) {
+                failed += run_round(parsec_my_execution_stream(), merge_distances[d],
+                                    r, &nb_overlaps);
+            }
         }
         if( 0 == failed && 0 == nb_overlaps ) {
             printf("note no push happened while stream 0 was scheduling: "
