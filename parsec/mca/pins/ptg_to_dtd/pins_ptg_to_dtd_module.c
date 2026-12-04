@@ -230,11 +230,15 @@ tile_manage_for_testing(parsec_data_t *data, parsec_data_key_t key, int arena_in
 {
     uint64_t data_ptr = (uint64_t)(uintptr_t)data;
     /* One table holds the tiles of every collection, so the data pointer names
-     * the tile: it is unique while the data lives, and user space addresses
-     * stay below 2^47. The key's low bits, above bit 47, keep telling apart
-     * temporaries that a later allocation placed at the same address. */
-    assert( 0 == (data_ptr >> 47) );
-    uint64_t combined_key = data_ptr ^ ((uint64_t)key << 47);
+     * the tile: it is unique while the data lives. User space addresses fit in
+     * 48 bits on x86-64 and aarch64, so the pointer takes the low 48 bits and
+     * the low 16 bits of the key the high ones: they tell apart temporaries,
+     * whose keys come from a counter, that a later allocation placed at a
+     * freed address. */
+    if( 0 != (data_ptr >> 48) ) {
+        parsec_fatal("ptg_to_dtd: data %p is above 2^48 and cannot name a tile", (void*)data);
+    }
+    uint64_t combined_key = data_ptr | ((uint64_t)key << 48);
 
     parsec_dtd_tile_t *tile = parsec_dtd_tile_find(__dc, combined_key);
     if( NULL == tile ) {
