@@ -263,6 +263,18 @@ struct hook_info {
 };
 
 /**
+ * Insertions of one execution stream into one DTD taskpool since the stream
+ * last checked the taskpool's insertion window, alone on its cache line so
+ * that streams inserting into the same taskpool share none
+ * (parsec_dtd_record_local_task_inserted()).
+ */
+#define PARSEC_DTD_CACHE_LINE 64
+typedef struct parsec_dtd_stream_window_s {
+    uint32_t inserted;
+    char     pad[PARSEC_DTD_CACHE_LINE - sizeof(uint32_t)];
+} parsec_dtd_stream_window_t;
+
+/**
  * Internal DTD taskpool
  */
 struct parsec_dtd_taskpool_s {
@@ -273,8 +285,12 @@ struct parsec_dtd_taskpool_s {
     int32_t                      task_window_size;
     int32_t                      task_threshold_size;
     int                          total_tasks_to_be_exec;
-    int32_t                      local_task_inserted;
+    int32_t                      local_task_inserted;  /**< insertions by threads that are not a stream of the context */
     volatile int32_t             window_frames;  /**< frames blocked in parsec_execute_and_come_back() */
+    int32_t                      stream_windows_stride;  /**< most streams in one virtual process */
+    int32_t                      stream_windows_nb_vp;   /**< virtual processes stream_windows has room for */
+    parsec_dtd_stream_window_t  *stream_windows;  /**< one per stream of the context, by vp_id * stride + th_id */
+    void                        *stream_windows_alloc;
     parsec_atomic_lock_t         task_class_lock;
     int64_t                      new_tile_keys;
     parsec_data_collection_t     new_tile_dc;
