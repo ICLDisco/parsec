@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <assert.h>
+#include <limits.h>
 #if defined(PARSEC_HAVE_SYS_TYPES_H)
 #include <sys/types.h>
 #endif
@@ -570,7 +571,11 @@ char * dump_expr(void **elem, void *arg)
             string_arena_add_string(sa, "%d", e->jdf_cst);
             break;
         case EXPR_TYPE_INT64:
-            string_arena_add_string(sa, "%"PRId64, e->jdf_cst64);
+            /* a literal that does not fit in an int keeps all its bits */
+            if( (e->jdf_cst64 > INT_MAX) || (e->jdf_cst64 < INT_MIN) )
+                string_arena_add_string(sa, "INT64_C(%"PRId64")", e->jdf_cst64);
+            else
+                string_arena_add_string(sa, "%"PRId64, e->jdf_cst64);
             break;
         case EXPR_TYPE_FLOAT:
             string_arena_add_string(sa, "%f", e->jdf_cstfloat);
@@ -2003,7 +2008,7 @@ static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_
         sprintf(subf, "rangemax_of_%s", JDF_OBJECT_ONAME(e));
         jdf_generate_range_max(jdf, f, e, subf);
 
-        if( e->op == JDF_RANGE && e->jdf_ta3->op == JDF_CST ) {
+        if( e->op == JDF_RANGE && JDF_EXPR_IS_INT32_CST(e->jdf_ta3) ) {
             coutput("static const parsec_expr_t %s = {\n"
                     "  .op = PARSEC_EXPR_OP_RANGE_CST_INCREMENT,\n"
                     "  .u_expr.range = {\n"
@@ -2026,8 +2031,8 @@ static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_
                     "};\n",
                     JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e), JDF_OBJECT_ONAME(e));
         }
-    } else if( is_index && (e->op == JDF_C_CODE || e->op == JDF_CST) &&
-               (PARSEC_RETURN_TYPE_INT32 == e->jdf_type) ) {
+    } else if( is_index && (e->op == JDF_CST ||
+                            (e->op == JDF_C_CODE && PARSEC_RETURN_TYPE_INT32 == e->jdf_type)) ) {
         jdf_generate_function_without_expression(jdf, f, e, JDF_OBJECT_ONAME(e), "_fct", "parsec_index_t");
         jdf_generate_index_expr_struct(JDF_OBJECT_ONAME(e));
     } else if (e->op == JDF_C_CODE || e->op == JDF_CST) {
@@ -2322,7 +2327,7 @@ static void jdf_generate_symbols( const jdf_t *jdf, const jdf_function_entry_t *
             string_arena_add_string(sa, ".max = &%s, ", exprname);
             jdf_generate_expression(jdf, f, v->expr->jdf_ta2, exprname, 1);
 
-            if( v->expr->jdf_ta3->op == JDF_CST ) {
+            if( JDF_EXPR_IS_INT32_CST(v->expr->jdf_ta3) ) {
                 string_arena_add_string(sa, ".cst_inc = %d, .expr_inc = NULL, ", v->expr->jdf_ta3->jdf_cst);
             } else {
                 sprintf(exprname, "incexpr_of_%s", JDF_OBJECT_ONAME(v));
@@ -3634,7 +3639,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                 coutput("%s    for(%s =  %s%s_start;\n",
                     indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
                 if( JDF_OP_IS_CST(vl->expr->jdf_ta3->op) ) {
-                    if( vl->expr->jdf_ta3->jdf_cst >= 0 ) {
+                    if( jdf_cst_value(vl->expr->jdf_ta3) >= 0 ) {
                         coutput("%s        %s <= %s%s_end;\n",
                             indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
                     } else {
@@ -5103,7 +5108,7 @@ jdf_generate_arena_string_from_datatype(string_arena_t *sa,
     info.prefix = "";
     info.suffix = "";
     info.assignments = "&this_task->locals, this_task ";
-    if( JDF_CST == datatype.type->op ) {
+    if( JDF_EXPR_IS_INT32_CST(datatype.type) ) {
         string_arena_add_string(sa, "%d", datatype.type->jdf_cst);
     } else if( (JDF_VAR == datatype.type->op) || (JDF_STRING == datatype.type->op) ) {
         string_arena_add_string(sa, "PARSEC_%s_%s_ADT", jdf_basename, datatype.type->jdf_var);

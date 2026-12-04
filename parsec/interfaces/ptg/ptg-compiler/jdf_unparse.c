@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
+#include <inttypes.h>
 
 #include "jdf.h"
 
@@ -128,7 +129,7 @@ static int jdf_expr_complete_unparse( const jdf_expr_t *e, FILE *out )
         break;
 
     case JDF_CST:
-        fprintf(out, "%d", e->jdf_cst);
+        fprintf(out, "%"PRId64, jdf_cst_value(e));
         break;
 
     case JDF_C_CODE:
@@ -252,13 +253,13 @@ static int jdf_datatransfer_type_unparse(jdf_datatransfer_type_t dt, FILE *out)
         err = jdf_expr_complete_unparse(dt.layout, out);
         if( 0 != err ) goto recover_and_exit;
 
-        if( !((JDF_CST == dt.count->op) && (1 == dt.count->jdf_cst)) ) {
+        if( !((JDF_CST == dt.count->op) && (1 == jdf_cst_value(dt.count))) ) {
             fprintf(out, "%s count = ", start); start[0] = '\0';
             err =  jdf_expr_complete_unparse(dt.count, out);
             if( 0 != err ) goto recover_and_exit;
         }
 
-        if( !((JDF_CST == dt.displ->op) && (0 == dt.displ->jdf_cst)) ) {
+        if( !((JDF_CST == dt.displ->op) && (0 == jdf_cst_value(dt.displ))) ) {
             fprintf(out, "%s displ = ", start); start[0] = '\0';
             err =  jdf_expr_complete_unparse(dt.displ, out);
             if( 0 != err ) goto recover_and_exit;

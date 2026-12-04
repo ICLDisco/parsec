@@ -20,6 +20,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
+#include <errno.h>
 
 #include "parsec/parsec_config.h"
 #include "jdf.h"
@@ -136,7 +137,12 @@ SIMCOST               { ECHO; return SIMCOST; }
 <comment>"*"+[^*/\n\r]* {  /* Eat '*'s not followed by a '/' */            }
 <comment>"*"+"/"      { YY_POP_STATE();  /* Done with the comment BLOCK */ }
 <*>{WHITE}+           {  /* Eat multiple white-spaces */                   }
-<*>[0-9]+             { YYLVAL(number) = atol(yytext);
+<*>[0-9]+             { errno = 0;
+                        YYLVAL(number64) = strtoll(yytext, NULL, 10);
+                        if( ERANGE == errno ) {
+                            jdf_fatal(current_lineno, "Integer literal %s does not fit in 64 bits\n", yytext);
+                            exit(-1);
+                        }
                         ECHO; return JDF_INT;                              }
 CTL                   { YYLVAL(number) = JDF_FLOW_TYPE_CTL;
                         ECHO; return DEPENDENCY_TYPE;                      }

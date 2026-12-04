@@ -36,6 +36,21 @@ set_tests_properties(dsl/ptg/ptgpp/output_NEW dsl/ptg/ptgpp/output_NEW_true dsl/
   )
 
 #
+# Integer literals past INT_MAX: they keep their value with PARSEC_64BIT_INDICES,
+# and parsec-ptgpp refuses them without
+#
+if(PARSEC_64BIT_INDICES)
+  parsec_addtest_cmd(dsl/ptg/ptgpp/big_literal ${SHM_TEST_CMD_LIST} dsl/ptg/ptgpp/big_literal)
+else(PARSEC_64BIT_INDICES)
+  parsec_addtest_cmd(dsl/ptg/ptgpp/big_literal
+    COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/big_literal.jdf -o big_literal -f big_literal)
+  set_tests_properties(dsl/ptg/ptgpp/big_literal
+    PROPERTIES
+    DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+    PASS_REGULAR_EXPRESSION "Integer literal 8589934592 does not fit in an int")
+endif(PARSEC_64BIT_INDICES)
+
+#
 # Test that a NULL cannot be forwarded
 #
 parsec_addtest_cmd(dsl/ptg/ptgpp/forward_RW_NULL   ${SHM_TEST_CMD_LIST}       dsl/ptg/ptgpp/jdf_forward_RW_NULL)

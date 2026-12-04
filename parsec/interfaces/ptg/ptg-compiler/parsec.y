@@ -24,6 +24,8 @@
 #endif  /* defined(PARSEC_HAVE_STRING_H) */
 #include <stdlib.h>
 #include <assert.h>
+#include <limits.h>
+#include <inttypes.h>
 
 #include "jdf.h"
 #include "string_arena.h"
@@ -87,6 +89,41 @@ static void yyerror(
 }
 
 #define new(type) (type*)calloc(1, sizeof(type))
+
+/**
+ * The constant of an integer literal. A value that fits in an int is kept in
+ * jdf_cst, as it always was; a larger one in jdf_cst64, so that it reaches the
+ * generated code intact. Without PARSEC_64BIT_INDICES the task parameters, the
+ * locals and the expressions computed from them are int, and such a literal
+ * could only be truncated: refuse it.
+ */
+static jdf_expr_t *jdf_int_literal(int64_t value)
+{
+    jdf_expr_t *e;
+
+#if !defined(PARSEC_64BIT_INDICES)
+    if( (value < INT_MIN) || (value > INT_MAX) ) {
+        jdf_fatal(current_lineno, "Integer literal %"PRId64" does not fit in an int; "
+                  "task parameters and locals are int unless PaRSEC is configured with "
+                  "PARSEC_64BIT_INDICES=ON\n", value);
+        return NULL;
+    }
+#endif  /* !defined(PARSEC_64BIT_INDICES) */
+    e = new(jdf_expr_t);
+    e->op = JDF_CST;
+    e->local_variables = NULL;
+    e->scope = -1;
+    e->alias = NULL;
+    if( (value >= INT_MIN) && (value <= INT_MAX) ) {
+        e->jdf_cst = (int32_t)value;
+        e->jdf_type = EXPR_TYPE_INT32;
+    } else {
+        e->jdf_cst64 = value;
+        e->jdf_type = EXPR_TYPE_INT64;
+    }
+    JDF_OBJECT_LINENO(e) = current_lineno;
+    return e;
+}
 
 jdf_def_list_t*
 jdf_create_properties_list( const char* name,
@@ -271,6 +308,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 
 %union {
     int                   number;
+    int64_t               number64;
     char*                 string;
     jdf_expr_operand_t    expr_op;
     jdf_external_entry_t *external_code;
@@ -329,7 +367,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 %type <number>PROPERTIES_ON
 %type <number>PROPERTIES_OFF
 %type <string>STRING
-%type <number>JDF_INT
+%type <number64>JDF_INT
 %type <number>DEPENDENCY_TYPE
 %type <number>DATA_NEW
 %type <number>DATA_NULL
@@ -1308,27 +1346,15 @@ expr_simple:  expr_simple EQUAL expr_simple
               }
        |      JDF_INT
               {
-                  jdf_expr_t *e = new(jdf_expr_t);
-                  e->op = JDF_CST;
-                  e->local_variables = NULL;
-                  e->scope = -1;
-                  e->alias = NULL;
-                  e->jdf_cst = $1;
-                  e->jdf_type = 0;
-                  $$ = e;
-                  JDF_OBJECT_LINENO($$) = current_lineno;
+                  $$ = jdf_int_literal($1);
+                  if( NULL == $$ )
+                      YYERROR;
               }
        |      MINUS JDF_INT
               {
-                  jdf_expr_t *e = new(jdf_expr_t);
-                  e->op = JDF_CST;
-                  e->local_variables = NULL;
-                  e->scope = -1;
-                  e->alias = NULL;
-                  e->jdf_cst = -$2;
-                  e->jdf_type = 0;
-                  $$ = e;
-                  JDF_OBJECT_LINENO($$) = current_lineno;
+                  $$ = jdf_int_literal(-$2);
+                  if( NULL == $$ )
+                      YYERROR;
               }
        |      STRING
               {

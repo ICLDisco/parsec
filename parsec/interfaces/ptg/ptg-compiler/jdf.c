@@ -642,14 +642,14 @@ static int jdf_sanity_check_dataflow_type_consistency(void)
                 }
                 if( dep->datatype_remote.type == dep->datatype_remote.layout ) {
                     if( (JDF_CST != dep->datatype_remote.count->op) ||
-                        ((JDF_CST == dep->datatype_remote.count->op) && (1 != dep->datatype_remote.count->jdf_cst))) {
+                        ((JDF_CST == dep->datatype_remote.count->op) && (1 != jdf_cst_value(dep->datatype_remote.count)))) {
                         jdf_warn(JDF_OBJECT_LINENO(dep),
                                  "Function %s: flow %s has the same layout and type but the count is not the"
                                  " expected constant 1. The generated code will abide by the input code.\n",
                                  f->fname, flow->varname);
                     }
                     if( (JDF_CST != dep->datatype_remote.displ->op) ||
-                        ((JDF_CST == dep->datatype_remote.displ->op) && (0 != dep->datatype_remote.displ->jdf_cst))) {
+                        ((JDF_CST == dep->datatype_remote.displ->op) && (0 != jdf_cst_value(dep->datatype_remote.displ)))) {
                         jdf_warn(JDF_OBJECT_LINENO(dep),
                                  "Function %s: flow %s has the same layout and type but the displacement is not the"
                                  " expected constant 0. The generated code will abide by the input code.\n",
@@ -658,14 +658,14 @@ static int jdf_sanity_check_dataflow_type_consistency(void)
                 }
                 if( dep->datatype_local.type == dep->datatype_local.layout ) {
                     if( (JDF_CST != dep->datatype_local.count->op) ||
-                        ((JDF_CST == dep->datatype_local.count->op) && (1 != dep->datatype_local.count->jdf_cst))) {
+                        ((JDF_CST == dep->datatype_local.count->op) && (1 != jdf_cst_value(dep->datatype_local.count)))) {
                         jdf_warn(JDF_OBJECT_LINENO(dep),
                                  "Function %s: flow %s has the same layout and type but the count is not the"
                                  " expected constant 1. The generated code will abide by the input code.\n",
                                  f->fname, flow->varname);
                     }
                     if( (JDF_CST != dep->datatype_local.displ->op) ||
-                        ((JDF_CST == dep->datatype_local.displ->op) && (0 != dep->datatype_local.displ->jdf_cst))) {
+                        ((JDF_CST == dep->datatype_local.displ->op) && (0 != jdf_cst_value(dep->datatype_local.displ)))) {
                         jdf_warn(JDF_OBJECT_LINENO(dep),
                                  "Function %s: flow %s has the same layout and type but the displacement is not the"
                                  " expected constant 0. The generated code will abide by the input code.\n",
@@ -1106,7 +1106,7 @@ static int jdf_compare_expr(const jdf_expr_t* ex1, const jdf_expr_t* ex2)
     if( (NULL == ex1) || (NULL == ex2) ) {ret = 1; goto print_and_return;}
     if( ex1->op != ex2->op ) {ret = 1; goto print_and_return;}
     if( JDF_OP_IS_CST(ex1->op) )
-    {ret = !(ex1->jdf_cst == ex2->jdf_cst); goto print_and_return;}
+    {ret = !(jdf_cst_value(ex1) == jdf_cst_value(ex2)); goto print_and_return;}
     if( JDF_OP_IS_STRING(ex1->op) || JDF_OP_IS_VAR(ex1->op) )
     {ret = strcmp(ex1->jdf_var, ex2->jdf_var); goto print_and_return;}
     if( JDF_OP_IS_C_CODE(ex1->op) )

@@ -1,0 +1,114 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/*
+ * Integer literals that do not fit in an int. With PARSEC_64BIT_INDICES a
+ * chain of NB tasks CHAIN(k), k = 2^33 .. 2^33 + (NB - 1) * 2^32 by steps of
+ * 2^32, runs in order, and each task checks that its k is the one after its
+ * predecessor's. The bounds, the step, the guards, a negative local and the
+ * call arguments are all literals past INT_MAX: truncated to 32 bits they
+ * would all be 0. Without the option parsec-ptgpp refuses the first of them.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "tests/tests_runtime.h"
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int64_t next_k = INT64_C(8589934592);  /* the k of the next task to run */
+static int nb_tasks = 0, nb_errors = 0;
+%}
+
+taskdist  [ type = "parsec_data_collection_t*" ]
+NB        [ type = int ]
+
+CHAIN(k)
+  k    = 8589934592 .. 8589934592 + (NB - 1) * 4294967296 .. 4294967296
+  back = -4294967296
+
+: taskdist(0)
+
+CTL X <- (k > 8589934592) ? X CHAIN(k + back)
+      -> (k < 8589934592 + (NB - 1) * 4294967296) ? X CHAIN(k - back)
+
+BODY
+{
+    if( (int64_t)k != next_k ) {
+        fprintf(stderr, "big_literal: CHAIN(%" PARSEC_INDEX_PRI ") ran where CHAIN(%" PRId64 ") was expected\n",
+                k, next_k);
+        nb_errors++;
+    }
+    if( (int64_t)back != -INT64_C(4294967296) ) {
+        fprintf(stderr, "big_literal: CHAIN(%" PARSEC_INDEX_PRI ") has back = %" PARSEC_INDEX_PRI "\n", k, back);
+        nb_errors++;
+    }
+    next_k = (int64_t)k + INT64_C(4294967296);
+    nb_tasks++;
+}
+END
+
+extern "C" %{
+
+/* Every task runs on rank 0 */
+static uint32_t rank_of(parsec_data_collection_t *desc, ...)
+{
+    (void)desc;
+    return 0;
+}
+
+static int32_t vpid_of(parsec_data_collection_t *desc, ...)
+{
+    (void)desc;
+    return 0;
+}
+
+static parsec_data_key_t data_key(parsec_data_collection_t *desc, ...)
+{
+    (void)desc;
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_big_literal_taskpool_t *tp;
+    parsec_data_collection_t taskdist;
+    int rank = 0, world = 1, rc;
+    const int nb = 10;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_data_collection_init(&taskdist, world, rank);
+    taskdist.rank_of  = rank_of;
+    taskdist.vpid_of  = vpid_of;
+    taskdist.data_key = data_key;
+
+    tp = parsec_big_literal_new(&taskdist, nb);
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    if( 0 == rank && nb_tasks != nb ) {
+        fprintf(stderr, "big_literal: %d tasks ran, expected %d\n", nb_tasks, nb);
+        nb_errors++;
+    }
+    printf("big_literal: rank %d of %d, %d tasks, %d errors\n", rank, world, nb_tasks, nb_errors);
+
+    parsec_taskpool_free(&tp->super);
+    parsec_data_collection_destroy(&taskdist);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == nb_errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+%}

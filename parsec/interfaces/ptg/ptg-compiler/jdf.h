@@ -468,6 +468,18 @@ typedef struct jdf_expr {
 #define EXPR_TYPE_FLOAT   2
 #define EXPR_TYPE_DOUBLE  3
 
+/**
+ * An integer literal that fits in an int is a JDF_CST of type EXPR_TYPE_INT32
+ * held in jdf_cst; a larger one is of type EXPR_TYPE_INT64 held in jdf_cst64.
+ * jdf_cst_value() reads either; JDF_EXPR_IS_INT32_CST() tells whether the
+ * constant can be stored in an int field of the generated structures.
+ */
+#define JDF_EXPR_IS_INT32_CST(e) ((JDF_CST == (e)->op) && (EXPR_TYPE_INT32 == (e)->jdf_type))
+static inline int64_t jdf_cst_value(const jdf_expr_t *e)
+{
+    return (EXPR_TYPE_INT64 == e->jdf_type) ? e->jdf_cst64 : (int64_t)e->jdf_cst;
+}
+
 char *malloc_and_dump_jdf_expr_list( const jdf_expr_t *e );
 
 #define JDF_COUNT_LIST_ENTRIES(LIST, TYPEOF, NEXT, COUNT)    \
