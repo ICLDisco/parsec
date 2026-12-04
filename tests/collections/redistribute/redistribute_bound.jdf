@@ -151,8 +151,8 @@ TL_col = %{ return parsec_imin(nb_Y_inner, nb_T_INNER-j_start); %}
 BR_row = (i_start + mb_Y_inner - 1) % mb_T_INNER + 1
 BR_col = (j_start + nb_Y_inner - 1) % nb_T_INNER + 1
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descY(m_Y, n_Y)
 
@@ -202,8 +202,8 @@ TL_col = %{ return parsec_imin(nb_T_inner, nb_Y_INNER-j_start); %}
 BR_row = (i_start + mb_T_inner - 1) % mb_Y_INNER + 1
 BR_col = (j_start + nb_T_inner - 1) % nb_Y_INNER + 1
 
-rank_Y = %{ return descY->super.rank_of(&descY->super, m_Y, n_Y); %}
-rank_T = %{ return descT->super.rank_of(&descT->super, m_T, n_T); %}
+rank_Y = %{ return PARSEC_DC_RANK_OF(&descY->super, m_Y, n_Y); %}
+rank_T = %{ return PARSEC_DC_RANK_OF(&descT->super, m_T, n_T); %}
 
 : descT(m_T, n_T)
 

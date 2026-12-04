@@ -124,7 +124,7 @@ BODY
     parsec_data_collection_t* dc = &dA->super.super;
     a[0] = M;
     a[1] = N;
-    a[2] = dc->rank_of(dc, M, N);
+    a[2] = PARSEC_DC_RANK_OF(dc, M, N);
 END
 
 FILL_CA(M, N)
@@ -140,7 +140,7 @@ BODY
     parsec_data_collection_t* dc = &dCA->super.super;
     ca[0] = M;
     ca[1] = N;
-    ca[2] = dc->rank_of(dc, M, N);
+    ca[2] = PARSEC_DC_RANK_OF(dc, M, N);
 END
 
 /* Note how there is no FILL_VA: it shares storage with A */

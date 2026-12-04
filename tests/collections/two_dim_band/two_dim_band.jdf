@@ -79,7 +79,7 @@ CTL ctl <- ctl L_Allocate(m, n)
 BODY
 {
     CORE_two_dim_band(Y, descY->mb, descY->nb);
-    if( print_rank ) printf("rank_L %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, n, descY->super.myrank, descY->super.rank_of(&descY->super, m, n ));
+    if( print_rank ) printf("rank_L %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, n, descY->super.myrank, PARSEC_DC_RANK_OF(&descY->super, m, n));
 }
 END
 
@@ -132,7 +132,7 @@ CTL ctl <- ctl U_Allocate(m, n)
 BODY
 {
     CORE_two_dim_band(Y, descY->mb, descY->nb);
-    if( print_rank ) printf("rank_U %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, n, descY->super.myrank, descY->super.rank_of(&descY->super, m, n ));
+    if( print_rank ) printf("rank_U %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, n, descY->super.myrank, PARSEC_DC_RANK_OF(&descY->super, m, n));
 }
 END
 
@@ -183,7 +183,7 @@ CTL ctl <- ctl D_Allocate(m)
 BODY
 {
     CORE_two_dim_band(Y, descY->mb, descY->nb);
-    if( print_rank ) printf("rank_D %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, m, descY->super.myrank, descY->super.rank_of(&descY->super, m, m ));
+    if( print_rank ) printf("rank_D %" PARSEC_INDEX_PRI " %" PARSEC_INDEX_PRI " : %d %d\n", m, m, descY->super.myrank, PARSEC_DC_RANK_OF(&descY->super, m, m));
 }
 END
 
