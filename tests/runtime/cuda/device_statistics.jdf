@@ -234,8 +234,11 @@ check_interval(const char *name, const uint64_t *start, uint64_t ntiles,
         }
         if(gpu_total[stat] != expected[stat]) {
             fprintf(stderr, "%s: %s devices have %" PRIu64 " %s, "
-                    "expected %" PRIu64 "\n",
-                    name, gpu_name, gpu_total[stat], stat_names[stat], expected[stat]);
+                    "expected %" PRIu64 "%s\n",
+                    name, gpu_name, gpu_total[stat], stat_names[stat], expected[stat],
+                    (PARSEC_DEVICE_STAT_EVICTIONS == stat) ?
+                    " (the exact counts assume all the tiles fit on the device;"
+                    " a small device memory setting makes it evict)" : "");
             errors++;
         }
     }
