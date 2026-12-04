@@ -34,7 +34,7 @@ const parsec_termdet_base_component_t parsec_termdet_local_component = {
        about the component itself */
 
     {
-        PARSEC_TERMDET_BASE_VERSION_2_0_0,
+        PARSEC_TERMDET_BASE_VERSION_2_1_0,
 
         /* Component name, options and version */
         "local",

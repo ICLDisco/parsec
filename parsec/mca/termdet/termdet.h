@@ -341,11 +341,14 @@ typedef struct parsec_termdet_monitor_s {
 } parsec_termdet_monitor_t;
 
 /**
- * Macro for use in components that are of type termdet
+ * Macro for use in components that are of type termdet.
+ *
+ * 2.1.0: the module ends with nb_tasks_ends_taskpool. A module that leaves it
+ * out is not asked to keep task-count decrements, as with 2.0.0.
  */
-#define PARSEC_TERMDET_BASE_VERSION_2_0_0 \
+#define PARSEC_TERMDET_BASE_VERSION_2_1_0 \
     MCA_BASE_VERSION_2_0_0, \
-    "termdet", 2, 0, 0
+    "termdet", 2, 1, 0
 
 /** @} */
 
