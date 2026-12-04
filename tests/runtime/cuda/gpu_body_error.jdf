@@ -1,0 +1,137 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/**
+ * A CUDA body that fails.
+ *
+ * The body returns PARSEC_HOOK_RETURN_ERROR. The device manager cleans the
+ * task out, takes it off the device, and gives up on the device, and the
+ * hook returns the error. The run must then stop in parsec_fatal(), with a
+ * message that names the task class that failed.
+ *
+ * Taking the task off the device leaves it with no selected device, so
+ * nothing after the hook may read the task's device: __parsec_execute() did,
+ * and the run died of a segmentation fault before the message was printed.
+ *
+ * The ctest passes when the message is printed. A run that goes on as if the
+ * body had succeeded prints "TEST FAILED" and returns 1, and without a CUDA
+ * device the test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(PARSEC_HAVE_MPI)
+#include <mpi.h>
+#endif
+
+%}
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+FAILING(k)
+  k = 0 .. 0
+
+: descA(0, 0)
+
+RW A <- descA(0, 0)
+     -> descA(0, 0)
+
+BODY [type=CUDA]
+{
+    (void)A;
+    fprintf(stderr, "FAILING(%d): the CUDA body returns PARSEC_HOOK_RETURN_ERROR\n", k);
+    return PARSEC_HOOK_RETURN_ERROR;
+}
+END
+
+extern "C" %{
+
+#define TILE_SIZE 16
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_gpu_body_error_taskpool_t *tp;
+    int rank = 0, world = 1, nb_gpus = 0, rc;
+
+#if defined(PARSEC_HAVE_MPI)
+    {
+        int provided;
+        MPI_Init_thread(NULL, NULL, MPI_THREAD_SERIALIZED, &provided);
+    }
+    MPI_Comm_size(MPI_COMM_WORLD, &world);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+#endif
+
+    parsec = parsec_init(-1, &argc, &argv);
+    if( NULL == parsec ) {
+        fprintf(stderr, "parsec_init failed\n");
+        return 1;
+    }
+
+    for( unsigned int i = 0; i < parsec_nb_devices; i++ ) {
+        if( PARSEC_DEV_CUDA == parsec_mca_device_get(i)->type )
+            nb_gpus++;
+    }
+    if( 0 == nb_gpus ) {
+        if( 0 == rank )
+            fprintf(stderr, "Warning: test disabled because there is no CUDA device in this run\n");
+        parsec_fini(&parsec);
+#if defined(PARSEC_HAVE_MPI)
+        MPI_Finalize();
+#endif
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* One tile, on rank 0 */
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_SIZE, TILE_SIZE, TILE_SIZE, TILE_SIZE,
+                                    0, 0, TILE_SIZE, TILE_SIZE,
+                                    world, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz * sizeof(double));
+    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles *
+                         (size_t)descA.super.bsiz * sizeof(double));
+
+    tp = parsec_gpu_body_error_new((parsec_tiled_matrix_t*)&descA);
+    if( NULL == tp ) {
+        fprintf(stderr, "parsec_gpu_body_error_new failed\n");
+        return 1;
+    }
+    parsec_matrix_adt_define_square(&tp->arenas_datatypes[PARSEC_gpu_body_error_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_SIZE);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    /* Only reached if the failed body did not stop the run */
+    fprintf(stderr, "TEST FAILED: the run went on after its CUDA body returned PARSEC_HOOK_RETURN_ERROR\n");
+
+    parsec_matrix_arena_datatype_destruct_free_type(&tp->arenas_datatypes[PARSEC_gpu_body_error_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)tp);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    parsec_fini(&parsec);
+#if defined(PARSEC_HAVE_MPI)
+    MPI_Finalize();
+#endif
+    return 1;
+}
+
+%}
