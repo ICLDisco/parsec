@@ -551,10 +551,11 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     size_t nb_tasks = 0, nb_waiting = 0;
     int want, rc = PARSEC_SUCCESS;
 
+    /* Queued already, with the compound it belongs to */
+    if( NULL != tp->merge ) return PARSEC_SUCCESS;
     want = (PARSEC_AUTO_MERGE_DEFAULT == tp->auto_merge) ? context->auto_merge : tp->auto_merge;
     if( PARSEC_AUTO_MERGE_OFF == want ) return PARSEC_SUCCESS;
     if( NULL == tracker ) return PARSEC_SUCCESS;
-    assert(NULL == tp->merge);
     if( PARSEC_TASKPOOL_TYPE_PTG != tp->taskpool_type ) {
         /* Only a PTG taskpool can say up front which tiles it touches */
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output,
@@ -678,6 +679,25 @@ int parsec_merge_taskpool_register(parsec_context_t *context, parsec_taskpool_t 
     if( NULL != rec ) {
         free(rec->blocks);
         free(rec);
+    }
+    return rc;
+}
+
+int parsec_merge_taskpool_register_ahead(parsec_context_t *context, parsec_taskpool_t *tp)
+{
+    parsec_context_t *saved = tp->context;
+    int rc;
+
+    /* The generated code asks the context of the taskpool for the rank of
+     * this process, and the taskpool is not given to the context yet. Nothing
+     * else sees the taskpool before it is. */
+    tp->context = context;
+    rc = parsec_merge_taskpool_register(context, tp);
+    tp->context = saved;
+    if( PARSEC_ERR_NOT_SUPPORTED == rc ) {
+        /* Refused for good: not worth a second look, nor a second warning,
+         * when the taskpool is given to the context */
+        tp->auto_merge = PARSEC_AUTO_MERGE_OFF;
     }
     return rc;
 }

@@ -24,6 +24,11 @@
  * and the bodies that see a tile out of order are counted as violations. With
  * it (-o 1, the default) there must be none, and every tile must end up with
  * the value the sequence gives it.
+ *
+ * With -c n, the first n taskpools are composed (parsec_compose()) into one
+ * compound taskpool, given to the context before the others: its taskpools
+ * come first all the same, though the context only sees each of them once
+ * the one before it is complete.
  */
 
 #include "parsec/runtime.h"
@@ -70,6 +75,7 @@ static void usage(const char *name)
             "  -g 0|1   let the map run on GPUs (default 1)\n"
             "  -a       add the taskpools before starting the context (default: after)\n"
             "  -w       wait for each taskpool before adding the next (the barrier baseline)\n"
+            "  -c n     compose the first n taskpools into one, added first (default 0: none)\n"
             "  -v       report the counts of automatic merging\n",
             name);
 }
@@ -82,11 +88,11 @@ int main(int argc, char *argv[])
     parsec_datatype_t dt;
     int rank = 0, world = 1, rc, ch;
     int mt = 8, nt = 8, nb = 16, P = -1, K = 3, J = 3, delay = 2000, repeat = 1;
-    int merge = 1, use_gpu = 1, add_first = 0, barrier = 0, verbose = 0;
+    int merge = 1, use_gpu = 1, add_first = 0, barrier = 0, verbose = 0, nb_composed = 0;
     const char *seq = "MCBM";
     int32_t nb_viol = 0;
 
-    while( -1 != (ch = getopt(argc, argv, "M:N:b:P:s:k:j:d:r:o:g:awvh")) ) {
+    while( -1 != (ch = getopt(argc, argv, "M:N:b:P:s:k:j:d:r:o:g:c:awvh")) ) {
         switch(ch) {
         case 'M': mt = atoi(optarg); break;
         case 'N': nt = atoi(optarg); break;
@@ -101,13 +107,15 @@ int main(int argc, char *argv[])
         case 'g': use_gpu = atoi(optarg); break;
         case 'a': add_first = 1; break;
         case 'w': barrier = 1; break;
+        case 'c': nb_composed = atoi(optarg); break;
         case 'v': verbose = 1; break;
         case 'h': default: usage(argv[0]); exit(1);
         }
     }
     for( int i = 1; i <= argc - optind; i++ ) argv[i] = argv[optind + i - 1];
     argc = argc - optind + 1;
-    if( (mt < 1) || (nt < 1) || (nb < 1) || (K < 1) || (J < 1) || (repeat < 1) ) {
+    if( (mt < 1) || (nt < 1) || (nb < 1) || (K < 1) || (J < 1) || (repeat < 1) ||
+        (nb_composed < 0) || (nb_composed > (int)strlen(seq) * repeat) || (barrier && (nb_composed > 1)) ) {
         usage(argv[0]);
         exit(1);
     }
@@ -220,12 +228,23 @@ int main(int argc, char *argv[])
         if( !use_gpu ) parsec_mca_device_taskpool_restrict(tps[t], PARSEC_DEV_CPU);
     }
 
+    /* The context is given the compound in place of the taskpools it holds */
+    parsec_taskpool_t *compound = NULL;
+    parsec_taskpool_t **added = (parsec_taskpool_t**)calloc(nb_tp, sizeof(parsec_taskpool_t*));
+    int nb_added = 0;
+    if( nb_composed > 1 ) {
+        compound = tps[0];
+        for( int t = 1; t < nb_composed; t++ ) compound = parsec_compose(compound, tps[t]);
+        added[nb_added++] = compound;
+    }
+    for( int t = (nb_composed > 1) ? nb_composed : 0; t < nb_tp; t++ ) added[nb_added++] = tps[t];
+
     parsec_tests_barrier(parsec);
     double start = am_wtime();
     if( barrier ) {
         /* One context_wait per taskpool: ordered, but nothing overlaps */
-        for( int t = 0; t < nb_tp; t++ ) {
-            rc = parsec_context_add_taskpool(parsec, tps[t]);
+        for( int t = 0; t < nb_added; t++ ) {
+            rc = parsec_context_add_taskpool(parsec, added[t]);
             PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
             rc = parsec_context_start(parsec);
             PARSEC_CHECK_ERROR(rc, "parsec_context_start");
@@ -237,8 +256,8 @@ int main(int argc, char *argv[])
             rc = parsec_context_start(parsec);
             PARSEC_CHECK_ERROR(rc, "parsec_context_start");
         }
-        for( int t = 0; t < nb_tp; t++ ) {
-            rc = parsec_context_add_taskpool(parsec, tps[t]);
+        for( int t = 0; t < nb_added; t++ ) {
+            rc = parsec_context_add_taskpool(parsec, added[t]);
             PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
         }
         if( add_first ) {
@@ -282,14 +301,16 @@ int main(int argc, char *argv[])
     rc = parsec_tests_allreduce(parsec, NULL, counts, 2, parsec_datatype_int32_t, PARSEC_TESTS_REDUCE_SUM);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
     if( 0 == rank ) {
-        printf("auto_merge %s%s: sequence %s x%d (%d taskpools, %d operations) on %dx%d tiles of %dx%d, "
+        printf("auto_merge %s%s: sequence %s x%d (%d taskpools, %d composed, %d operations) on %dx%d tiles of %dx%d, "
                "%d rank(s), %d GPU(s) %s: %d violations, %d wrong tiles, %.3f s\n",
                merge ? "on" : "off", barrier ? " (one wait per taskpool)" : "",
-               seq, repeat, nb_tp, nb_ops, mt, nt, nb, nb, world,
+               seq, repeat, nb_tp, (nb_composed > 1) ? nb_composed : 0, nb_ops, mt, nt, nb, nb, world,
                nb_gpus, use_gpu ? "used" : "unused", counts[0], counts[1], elapsed);
     }
 
     for( int t = 0; t < nb_tp; t++ ) parsec_taskpool_free(tps[t]);
+    if( NULL != compound ) parsec_taskpool_free(compound);
+    free(added);
     free(tps);
     parsec_data_free(dcA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&dcA);

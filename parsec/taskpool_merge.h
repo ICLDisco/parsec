@@ -66,10 +66,21 @@ void parsec_merge_context_fini(parsec_context_t *context);
 /**
  * Called by parsec_context_add_taskpool() before the startup hook. When auto
  * merge applies to tp, counts its accesses and queues them behind the ones of
- * the taskpools added before it. Does nothing otherwise.
+ * the taskpools added before it. Does nothing otherwise, or when tp is queued
+ * already.
  */
 int  parsec_merge_taskpool_register(parsec_context_t *context,
                                     parsec_taskpool_t *tp);
+
+/**
+ * Same as parsec_merge_taskpool_register(), for a taskpool that is not given
+ * to the context yet but must come before whatever is given to it from now on:
+ * the taskpools of a compound, given to the context one after the other as
+ * the previous one completes, are queued when the compound is given to it.
+ * Registering tp again when it is given to the context does nothing.
+ */
+int  parsec_merge_taskpool_register_ahead(parsec_context_t *context,
+                                          parsec_taskpool_t *tp);
 
 /**
  * Called when a merged taskpool terminates. Every local task is complete and

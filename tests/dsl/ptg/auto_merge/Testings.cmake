@@ -13,6 +13,9 @@ parsec_addtest_cmd(dsl/ptg/auto_merge:added_first ${SHM_TEST_CMD_LIST} dsl/ptg/a
 # Taskpools over local-indexed definitions, with two flows on one tile, a
 # control flow, NEW and NULL, between the others
 parsec_addtest_cmd(dsl/ptg/auto_merge:local ${SHM_TEST_CMD_LIST} dsl/ptg/auto_merge/auto_merge -g 0 -d 500 -s MLCLBL -r 2)
+# compose(M, C) given to the context before B, M, ...: the chain comes before
+# them, though the context only sees it once the first map is complete
+parsec_addtest_cmd(dsl/ptg/auto_merge:compose ${SHM_TEST_CMD_LIST} dsl/ptg/auto_merge/auto_merge -g 0 -d 500 -s MCBM -r 2 -c 2)
 if( MPI_C_FOUND )
   # The users of a broadcast run on other ranks: the tile is sent while a later
   # taskpool waits to overwrite it

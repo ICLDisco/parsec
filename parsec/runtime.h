@@ -656,14 +656,22 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
  *
  *  Only accesses written as memory references in the JDF (`<- desc(...)`,
  *  `-> desc(...)`) are ordered: a task body that reaches into a collection
- *  through other means is not seen. Taskpools that are not PTG (DTD,
- *  compound) are neither ordered nor waited for. Nor are PTG taskpools that
- *  count their own tasks or discover them (nb_local_tasks_fn, user-triggered
- *  or dynamic termination detection), or that have a task class with a
- *  dependency to or from memory that defines its own local indices
- *  (`-> [k = ...] descA(k, n)`): each rank refuses those from their
- *  description alone, with a warning naming the task class, and runs them as
- *  if merging were off. A taskpool added from inside a task of a merged
+ *  through other means is not seen. Taskpools that are not PTG (DTD) are
+ *  neither ordered nor waited for. A compound (parsec_compose()) is ordered
+ *  through the taskpools it holds: they take their place, in their order,
+ *  when the compound is given to the context, before any taskpool given to
+ *  the context after it, although each one only starts once the previous one
+ *  is complete. Whether each of them is merged is decided then, so
+ *  parsec_taskpool_set_auto_merge() has to be called on them before.
+ *
+ *  PTG taskpools that count their own tasks or discover them
+ *  (nb_local_tasks_fn, user-triggered or dynamic termination detection), or
+ *  that have a task class with a dependency to or from memory that defines
+ *  its own local indices (`-> [k = ...] descA(k, n)`), are not ordered: each
+ *  rank refuses them from their description alone, with a warning naming the
+ *  task class, and runs them as if merging were off.
+ *
+ *  A taskpool added from inside a task of a merged
  *  taskpool and working on the same tiles (a recursive call, or a nested
  *  taskpool the task waits for) must opt out with
  *  parsec_taskpool_set_auto_merge(), or it would wait for the very task that
@@ -687,8 +695,8 @@ int parsec_context_set_auto_merge(parsec_context_t *context, int enable);
  *
  * @details
  *  Overrides the choice of the context for this taskpool. Must be called
- *  before the taskpool is added to the context. See
- *  parsec_context_set_auto_merge().
+ *  before the taskpool is added to the context, or before the compound that
+ *  holds it is. See parsec_context_set_auto_merge().
  *
  * @param[inout] tp the taskpool
  * @param[in] enable PARSEC_AUTO_MERGE_ON, PARSEC_AUTO_MERGE_OFF, or
