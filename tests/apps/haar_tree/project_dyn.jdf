@@ -75,7 +75,7 @@ BODY
       double sl, sr;
 
       if( verbose > 0 ) {
-          int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
+          int rank = PARSEC_DC_RANK_OF((parsec_data_collection_t*)treeA, n, l);
           fprintf(stdout, "CREATE_NODE( %" PARSEC_INDEX_PRI " , %" PARSEC_INDEX_PRI " ) on rank %d\n", n, l, rank);
       } 
 
@@ -90,7 +90,7 @@ BODY
     }   
 
     if( verbose > 0 ) {
-        int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
+        int rank = PARSEC_DC_RANK_OF((parsec_data_collection_t*)treeA, n, l);
         fprintf(stderr, "PROJECT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d, err = %g, larger_than_thresh = %" PARSEC_INDEX_PRI "\n", n, l, rank, err, this_task->locals.larger_than_thresh.value);
     }
 

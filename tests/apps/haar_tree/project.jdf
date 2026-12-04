@@ -135,7 +135,7 @@ BODY
 {
   /* The root node has to delete all remaining tasks*/
     if( verbose ) {
-        int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
+        int rank = PARSEC_DC_RANK_OF((parsec_data_collection_t*)treeA, n, l);
         fprintf(stderr, "CALLING END_PROPAGATE(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 }
@@ -167,7 +167,7 @@ BODY
     double d;
 
     if( verbose ) {
-        int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
+        int rank = PARSEC_DC_RANK_OF((parsec_data_collection_t*)treeA, n, l);
         fprintf(stderr, "CALLING PROJECT(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
     }
 
@@ -186,7 +186,7 @@ BODY
         double sl, sr;
 
         if( verbose ) {
-            int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
+            int rank = PARSEC_DC_RANK_OF((parsec_data_collection_t*)treeA, n, l);
             fprintf(stderr, "CALLING CREATE_NODE(%" PARSEC_INDEX_PRI ", %" PARSEC_INDEX_PRI ") on rank %d\n", n, l, rank);
         }
 
