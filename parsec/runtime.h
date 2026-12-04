@@ -102,7 +102,7 @@ typedef struct parsec_dep_context_s {
 } parsec_dep_context_t;
 
 /** The context of a description the runtime knows nothing more about */
-extern const parsec_dep_context_t parsec_dep_context_none;
+PARSEC_DECLSPEC extern const parsec_dep_context_t parsec_dep_context_none;
 
 /**
  * @brief Prototype of the allocator function

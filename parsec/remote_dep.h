@@ -207,7 +207,7 @@ extern parsec_execution_stream_t parsec_comm_es;
  * one arena element. A tile arena holds a short receive in one element, an
  * arena of small elements holds it in as many as it takes.
  */
-size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote);
+PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote);
 
 /**
  * [type = AUTO]: the datatype and the count a dependency receives, from the
@@ -216,8 +216,8 @@ size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote);
  * them), as bytes otherwise; a size of 0 (no data, or no context) gives no
  * datatype and a count of 0, a control.
  */
-parsec_datatype_t parsec_dep_auto_datatype(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
-uint64_t          parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
+PARSEC_DECLSPEC parsec_datatype_t parsec_dep_auto_datatype(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
+PARSEC_DECLSPEC uint64_t          parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout);
 
 /**
  * The count an output dependency without a datatype sends a copy with. Such a
@@ -228,7 +228,7 @@ uint64_t          parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, par
  * generated code calls it only for the default count: an explicit
  * count_remote, 1 included, is sent as written.
  */
-uint64_t          parsec_dep_copy_count(const parsec_data_copy_t *copy, uint64_t count);
+PARSEC_DECLSPEC uint64_t          parsec_dep_copy_count(const parsec_data_copy_t *copy, uint64_t count);
 extern int parsec_param_comm_thread_multiple;
 
 #ifdef DISTRIBUTED
