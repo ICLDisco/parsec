@@ -3020,7 +3020,10 @@ remote_dep_comm_get_end_cb(parsec_comm_engine_t *ce,
  * @brief Called in the context of the communication thread once a change in the
  * configuration has been noticed. This allows the full reconfiguration of the
  * communication engine, including the allocation of the necessary structures on
- * the correct memory node.
+ * the correct memory node. In a single-process run there is no communication
+ * thread, and remote_dep_dequeue_on() calls it instead, on the thread that
+ * turns the engine on (parsec_context_start(), a wait or test entry point, or
+ * the DTD lazy start).
  * 
  * @param context 
  * @return int mostly PARSEC_SUCCESS

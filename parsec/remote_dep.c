@@ -794,7 +794,11 @@ parsec_remote_dep_context_t parsec_remote_dep_context;
 int parsec_remote_dep_inited = 0;
 
 /* THIS FUNCTION MUST NOT BE CALLED WHILE REMOTE DEP IS ON.
- * NOT THREAD SAFE (AND SHOULD NOT BE) */
+ * NOT THREAD SAFE (AND SHOULD NOT BE)
+ * In a single-process run remote_dep_dequeue_on() calls it, through
+ * parsec_remote_dep_reconfigure(), each time the engine is turned on. That is
+ * safe because no command is in flight on one process at that point, and once
+ * the context is allocated at a size that fits it changes nothing. */
 void remote_deps_allocation_init(int np, int max_output_deps)
 {
     /* First, if we have already allocated the list but it is now too tight,
