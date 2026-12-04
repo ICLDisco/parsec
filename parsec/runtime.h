@@ -681,6 +681,16 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
  *  In a distributed run, every rank must add the merged taskpools in the same
  *  order: each rank orders its own tiles by the order it saw.
  *
+ *  A tile is a parsec_data_t, compared by address: collections that hand out
+ *  different parsec_data_t for the same memory (aliases, views of one matrix,
+ *  a data_of() that builds a new one at each call) are not ordered with each
+ *  other. A memory reference counts on the rank of the context that rank_of()
+ *  names, while a task runs where its collection's myrank matches rank_of():
+ *  a collection whose myrank is not the rank of the process in the context
+ *  (a replicated collection, nodes = 1 and myrank = 0 on every rank, which
+ *  runs every task everywhere on local copies; a collection over a subset of
+ *  the ranks) is not ordered on the ranks where the two differ.
+ *
  *  The default comes from the MCA parameter runtime_auto_merge (0, off).
  *
  * @param[inout] context the context
