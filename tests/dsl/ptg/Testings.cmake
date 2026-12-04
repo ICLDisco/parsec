@@ -72,6 +72,16 @@ if( MPI_C_FOUND )
       parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpudirect:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -d=1 -- --mca device_cuda_enabled 1 --mca mpi_gpu_aware 3 --mca runtime_comm_short_limit 0)
     endif(PARSEC_MPI_IS_GPU_AWARE)
   endif(PARSEC_HAVE_CUDA)
+  # AUTO bytes on the even processes, AUTO doubles (-m=0) or a padded receive
+  # (-m=1) on the odd ones, each topology forwarding to both, eager and
+  # rendezvous (16 payloads of up to 4KiB)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:star:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 0)
+  if( PARSEC_DIST_COLLECTIVES )
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:chain:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 1)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:chain:rdv:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 1 --mca runtime_comm_short_limit 0)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 2)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:rdv:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 2 --mca runtime_comm_short_limit 0)
+  endif( PARSEC_DIST_COLLECTIVES )
   # a payload received packed and another one of the same flow received
   # exactly, on the same process, in both orders; with -b=256 both payloads
   # always come in the activation message

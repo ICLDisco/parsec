@@ -68,6 +68,11 @@ parsec_addtest_executable(C receive_auto_fwd)
 target_link_libraries(receive_auto_fwd PRIVATE tests_runtime_common)
 target_ptg_sources(receive_auto_fwd PRIVATE "receive_auto_fwd.jdf")
 
+# AUTO data broadcast, and forwarded along the broadcast tree
+parsec_addtest_executable(C receive_auto_bcast)
+target_link_libraries(receive_auto_bcast PRIVATE tests_runtime_common)
+target_ptg_sources(receive_auto_bcast PRIVATE "receive_auto_bcast.jdf")
+
 # a packed payload and an exact one from the same flow, on the same process
 parsec_addtest_executable(C receive_packed_exact)
 target_link_libraries(receive_packed_exact PRIVATE tests_runtime_common)
