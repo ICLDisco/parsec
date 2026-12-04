@@ -274,6 +274,7 @@ struct parsec_dtd_taskpool_s {
     int32_t                      task_threshold_size;
     int                          total_tasks_to_be_exec;
     int32_t                      local_task_inserted;
+    volatile int32_t             window_frames;  /**< frames blocked in parsec_execute_and_come_back() */
     parsec_atomic_lock_t         task_class_lock;
     int64_t                      new_tile_keys;
     parsec_data_collection_t     new_tile_dc;

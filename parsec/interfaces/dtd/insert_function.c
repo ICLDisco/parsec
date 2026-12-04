@@ -703,10 +703,13 @@ extern int __parsec_task_progress(parsec_execution_stream_t *es,
  * threshold size.
  *
  * A task that inserts tasks also comes here, inside its body, and the tasks it
- * runs here may insert tasks too. A stream that is already helping does not
- * help again lower in its own stack: each blocked task still counts in
- * tp->nb_tasks, so once more of them were nested than the threshold, none
- * could ever return. Nested insertions go on without throttling instead.
+ * runs here may insert tasks and come here again, lower in the same stack or
+ * on other streams. Each task blocked here still counts in tp->nb_tasks, so
+ * waiting for the count to reach the threshold would never end once more
+ * tasks were blocked here than the threshold. The taskpool counts the frames
+ * blocked here (window_frames) and each waits until the count is at most the
+ * threshold plus that number: when every task left is blocked here, all of
+ * them return, while every frame, nested or not, still throttles.
  *
  * @param[in]   tp
  *                  PaRSEC dtd taskpool
@@ -717,14 +720,14 @@ void
 parsec_execute_and_come_back(parsec_taskpool_t *tp,
                              int task_threshold_count)
 {
+    parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
     uint64_t misses_in_a_row;
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_task_t *task;
     int rc, distance;
     struct timespec rqtp;
 
-    if( es->dtd_helping ) return;
-    es->dtd_helping = 1;
+    (void)parsec_atomic_fetch_inc_int32(&dtd_tp->window_frames);
 
     rqtp.tv_sec = 0;
     misses_in_a_row = 1;
@@ -742,9 +745,10 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     }
 
     /* we wait for all tasks inserted in the taskpool but not for the communication
-     * invoked by those tasks.
+     * invoked by those tasks. The frames blocked here, this one included, are
+     * not counted against the threshold (see above).
      */
-    while(tp->nb_tasks > task_threshold_count) {
+    while(tp->nb_tasks > task_threshold_count + dtd_tp->window_frames) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
             nanosleep(&rqtp, NULL);
@@ -765,7 +769,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
-    es->dtd_helping = 0;
+    (void)parsec_atomic_fetch_dec_int32(&dtd_tp->window_frames);
 }
 
 /* **************************************************************************** */
@@ -1623,6 +1627,7 @@ parsec_dtd_taskpool_new(void)
     __tp->task_window_size = 1;
     __tp->task_threshold_size = parsec_dtd_threshold_size;
     __tp->local_task_inserted = 0;
+    __tp->window_frames = 0;
     __tp->enqueue_flag = 0;
     __tp->new_tile_keys = 0;
 

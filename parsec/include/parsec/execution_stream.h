@@ -79,7 +79,6 @@ struct parsec_execution_stream_s {
                                                     *   those are allocated using this mempool */
     uint32_t dtd_tasks_inserted; /**< Tasks this stream inserted into DTD taskpools, for the
                                   *   insertion window (parsec_dtd_record_local_task_inserted) */
-    int32_t  dtd_helping;        /**< Non-zero while this stream is in parsec_execute_and_come_back() */
 };
 
 /**
