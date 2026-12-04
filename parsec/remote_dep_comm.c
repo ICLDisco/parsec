@@ -691,9 +691,11 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 }
 
 /**
- * Number of arena elements needed to receive (dst_count, dst_datatype).
+ * Number of arena elements needed to receive (dst_count, dst_datatype) at
+ * dst_displ.
  *
- * A typed receive counts arena elements. A byte-stream receive does not: the
+ * A typed receive counts arena elements, and takes more when the receive
+ * placed at dst_displ ends past them. A byte-stream receive does not: the
  * mixed-datatype fallback in remote_dep_comm_retrieve_datatype() receives
  * dst_count bytes of PARSEC_DATATYPE_PACKED, and the eager path in
  * remote_dep_comm_recv_activate() unpacks a payload that is not a whole
@@ -711,18 +713,30 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 static inline uint64_t
 remote_dep_arena_count(const parsec_dep_type_description_t* data)
 {
-    uint64_t bytes;
+    uint64_t bytes, displ, count;
+    ptrdiff_t lb = 0, extent = 0;
 
     assert(NULL != data->arena);
     if( (0 == data->arena->elem_size) || (0 == data->dst_count) ) {
         return data->dst_count;
     }
+    displ = (uint64_t)((data->dst_displ > 0) ? data->dst_displ : 0);
     if( (PARSEC_DATATYPE_PACKED != data->dst_datatype) &&
         (parsec_datatype_int8_t != data->dst_datatype) &&
         (parsec_datatype_uint8_t != data->dst_datatype) ) {
-        return data->dst_count;
+        /* Both paths write dst_count elements of dst_datatype starting at
+         * dst_displ, which dst_count elements of an arena whose element is
+         * exactly that type do not hold. A type the backend cannot measure
+         * keeps dst_count. */
+        if( (PARSEC_SUCCESS != parsec_type_extent(data->dst_datatype, &lb, &extent)) ||
+            (extent <= 0) ) {
+            return data->dst_count;
+        }
+        bytes = displ + (uint64_t)((lb > 0) ? lb : 0) + data->dst_count * (uint64_t)extent;
+        count = (bytes + data->arena->elem_size - 1) / data->arena->elem_size;
+        return (count > data->dst_count) ? count : data->dst_count;
     }
-    bytes = data->dst_count + (uint64_t)((data->dst_displ > 0) ? data->dst_displ : 0);
+    bytes = data->dst_count + displ;
     return (bytes + data->arena->elem_size - 1) / data->arena->elem_size;
 }
 
