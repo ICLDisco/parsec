@@ -140,6 +140,12 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
 static void parsec_data_destruct(parsec_data_t* obj )
 {
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Destruct data %p", obj);
+    /* A release that leaves the data in place gives its references back while
+     * it holds the lock, and lets go of the lock after: the last reference may
+     * have gone in between (see parsec_data_release_self_contained_data_ext).
+     * Wait for it before the memory goes. */
+    parsec_atomic_lock(&obj->lock);
+    parsec_atomic_unlock(&obj->lock);
     parsec_data_release_copies(obj, 0);
     for( uint32_t i = 0; i < parsec_nb_devices; i++ )
         assert(NULL == obj->device_copies[i]);
@@ -868,10 +874,23 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
          * conclude the data is still in use, while we have already concluded
          * the same because of its own. Neither would take the data down, and
          * the data and its copies, holding one another, would never go away.
-         * The attached copies keep the data alive past this point. */
-        (void)parsec_atomic_fetch_add_int32(&data->super.obj_reference_count, -(extra_refs + 1));
-        parsec_atomic_unlock(&data->lock);
-        return rc;
+         *
+         * Copies are detached without the lock (parsec_data_copy_detach), so
+         * the references that kept the data may all be gone by now. Never take
+         * the count to zero here, where the destructor would not run: if ours
+         * are the only references left, take the data down below instead.
+         * Whoever drops the last reference after us cannot free the data
+         * before we let go of the lock, since its destructor takes it first.
+         */
+        int32_t refs = data->super.obj_reference_count;
+        while( refs > extra_refs + 1 ) {
+            if( parsec_atomic_cas_int32(&data->super.obj_reference_count,
+                                        refs, refs - (extra_refs + 1)) ) {
+                parsec_atomic_unlock(&data->lock);
+                return rc;
+            }
+            refs = data->super.obj_reference_count;
+        }
     }
     parsec_atomic_unlock(&data->lock);
     /* Nothing else holds the data, or it has no copy left to keep it alive:
