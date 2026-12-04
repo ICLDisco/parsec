@@ -466,13 +466,19 @@ parsec_dtd_taskpool_destructor(parsec_dtd_taskpool_t *tp)
     if(NULL != tp->super.context) { /* Initialized only if taskpool startup hook ran */
         /* The taskpool is just out of a wait and is ready to receive new tasks at this time, so it has a termination detector */
         assert(NULL != tp->super.tdm.module);
-        /* The taskpool is NOT READY, because every time we leave wait(), we reinitialize the termination detector. */
-        assert( tp->super.tdm.module->taskpool_state(&tp->super) == PARSEC_TERM_TP_NOT_READY );
+        /* The taskpool is NOT READY, because every time we leave wait(), we reinitialize the termination detector.
+         * The exception is a taskpool added to a context that was already waiting, and freed before that wait
+         * ended: on_enter_wait() made it ready, it terminated at once (it had nothing to do), and nobody
+         * re-armed its termination detector yet. The termination callback already accounted for it. */
+        parsec_termdet_taskpool_state_t state = tp->super.tdm.module->taskpool_state(&tp->super);
+        assert( PARSEC_TERM_TP_NOT_READY == state || PARSEC_TERM_TP_TERMINATED == state );
         /* But there should be 0 event on this taskpool at this time */
         assert( tp->super.nb_pending_actions == 0 && tp->super.nb_tasks == 0);
-        /* So, we can safely stop monitoring this taskpool, and trigger taskpool termination detection */
+        /* So, we can safely stop monitoring this taskpool, and trigger taskpool termination detection,
+         * unless the termination detector already did it. */
         tp->super.tdm.module->unmonitor_taskpool(&tp->super);
-        parsec_taskpool_termination_detected(&tp->super);
+        if( PARSEC_TERM_TP_NOT_READY == state )
+            parsec_taskpool_termination_detected(&tp->super);
 
         parsec_dtd_data_collection_fini(&tp->new_tile_dc);
         parsec_data_collection_destroy(&tp->new_tile_dc);
