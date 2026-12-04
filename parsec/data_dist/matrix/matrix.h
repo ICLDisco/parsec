@@ -321,7 +321,20 @@ int parsec_redistribute_dtd(parsec_context_t *parsec,
  * Macro to get the block leading dimension
  */
 #define BLKLDD( _desc_, _m_ ) ( (_desc_)->storage == PARSEC_MATRIX_TILE ? (_desc_)->mb : (_desc_)->llm )
+#if defined(PARSEC_64BIT_INDICES)
+/* PARSEC_DC_DATA_KEY builds its array of indices with a compound literal,
+ * which C++ does not have: through a function, TILED_MATRIX_KEY stays
+ * usable from C++. */
+static inline parsec_data_key_t
+parsec_tiled_matrix_key(parsec_data_collection_t *dc, parsec_index_t m, parsec_index_t n)
+{
+    const parsec_index_t idx[2] = { m, n };
+    return parsec_dc_data_key_idx(dc, 2, idx);
+}
+#define TILED_MATRIX_KEY( _desc_, _m_, _n_ ) parsec_tiled_matrix_key( ((parsec_data_collection_t*)(_desc_)), (_m_), (_n_) )
+#else
 #define TILED_MATRIX_KEY( _desc_, _m_, _n_ ) ( PARSEC_DC_DATA_KEY( ((parsec_data_collection_t*)(_desc_)), (_m_), (_n_) ) )
+#endif  /* defined(PARSEC_64BIT_INDICES) */
 
 /**
  * Helper functions to allocate and retrieve pointers to the parsec_data_t and
