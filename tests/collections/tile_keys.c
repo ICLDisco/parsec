@@ -7,11 +7,16 @@
 /*
  * Tile keys of the tiled matrix collections.
  *
- * For every distribution, the key data_key() gives a tile, the key data_of()
- * stores in the tile, and the tile data_of_key() finds must agree, and the
- * key must be the tile's position n * lmt + m in the whole matrix. The
- * collections own no memory (mat stays NULL) and the test plays rank 0 of a
- * process grid of any size, so one process can look at very large matrices.
+ * For the block-cyclic, k-cyclic, symmetric block-cyclic, SBC and tabular
+ * distributions, whole and as submatrices, the key data_key() gives a tile,
+ * the key data_of() stores in the tile, and the tile data_of_key() finds
+ * must agree, and the key must be the tile's position n * lmt + m in the
+ * whole matrix; the vector and hash distributions are checked the same way
+ * below. The band distributions, the k-view of a block-cyclic matrix and
+ * subtile are not checked here: their data hold the key the collection
+ * they view gives them, not data_key() of the view. The collections own no
+ * memory (mat stays NULL) and the test plays rank 0 of a process grid of
+ * any size, so one process can look at very large matrices.
  *
  * Keys of 2^31 and more need PARSEC_64BIT_INDICES: those cases run in
  * such builds, and with -L in the others, where they show the 32-bit keys.
@@ -183,22 +188,24 @@ static void check_block_cyclic(const char *name, int mb, int nb, int lm, int ln,
     parsec_tiled_matrix_destroy(&dc.super);
 }
 
+/* A symmetric submatrix starts on the diagonal (i = j), so that its own
+ * triangle is the one stored. */
 static void check_sym(const char *name, int mb, int nb, int lm, int ln,
-                      int P, int Q, int uplo)
+                      int i, int m, int n, int P, int Q, int uplo)
 {
     parsec_matrix_sym_block_cyclic_t dc;
     parsec_matrix_sym_block_cyclic_init(&dc, TYPE, 0, mb, nb, lm, ln,
-                                        0, 0, lm, ln, P, Q, uplo);
+                                        i, i, m, n, P, Q, uplo);
     check_columns(name, &dc.super, uplo);
     parsec_tiled_matrix_destroy(&dc.super);
 }
 
 static void check_sbc(const char *name, int mb, int nb, int lm, int ln,
-                      int nodes, int r, int uplo)
+                      int i, int m, int n, int nodes, int r, int uplo)
 {
     parsec_matrix_sbc_t dc;
     if( PARSEC_SUCCESS != parsec_matrix_sbc_init(&dc, TYPE, 0, mb, nb, lm, ln,
-                                                 0, 0, lm, ln, nodes, r, uplo) ) {
+                                                 i, i, m, n, nodes, r, uplo) ) {
         nb_errors++;
         fprintf(stderr, "%s: parsec_matrix_sbc_init failed\n", name);
         return;
@@ -861,10 +868,14 @@ int main(int argc, char *argv[])
     check_block_cyclic("block-cyclic submatrix", 10, 9, 1000, 900, 20, 27, 700, 600, 4, 2, 1, 1);
     check_block_cyclic("k-cyclic", 10, 9, 1000, 900, 0, 0, 1000, 900, 2, 2, 3, 2);
     check_block_cyclic("k-cyclic submatrix", 10, 9, 1000, 900, 20, 27, 700, 600, 2, 2, 3, 2);
-    check_sym("sym lower", 10, 10, 1000, 1000, 2, 2, PARSEC_MATRIX_LOWER);
-    check_sym("sym upper", 10, 10, 1000, 1000, 2, 2, PARSEC_MATRIX_UPPER);
-    check_sbc("sbc lower", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_LOWER);
-    check_sbc("sbc upper", 10, 10, 600, 600, 3, 3, PARSEC_MATRIX_UPPER);
+    check_sym("sym lower", 10, 10, 1000, 1000, 0, 1000, 1000, 2, 2, PARSEC_MATRIX_LOWER);
+    check_sym("sym upper", 10, 10, 1000, 1000, 0, 1000, 1000, 2, 2, PARSEC_MATRIX_UPPER);
+    check_sym("sym lower submatrix", 10, 10, 1000, 1000, 30, 700, 700, 2, 2, PARSEC_MATRIX_LOWER);
+    check_sym("sym upper submatrix", 10, 10, 1000, 1000, 30, 700, 700, 2, 2, PARSEC_MATRIX_UPPER);
+    check_sbc("sbc lower", 10, 10, 600, 600, 0, 600, 600, 3, 3, PARSEC_MATRIX_LOWER);
+    check_sbc("sbc upper", 10, 10, 600, 600, 0, 600, 600, 3, 3, PARSEC_MATRIX_UPPER);
+    check_sbc("sbc lower submatrix", 10, 10, 600, 600, 40, 500, 500, 3, 3, PARSEC_MATRIX_LOWER);
+    check_sbc("sbc upper submatrix", 10, 10, 600, 600, 40, 500, 500, 3, 3, PARSEC_MATRIX_UPPER);
     check_tabular();
 
     /* Sizes that used to be computed in 32 bits, in every build */
@@ -886,8 +897,8 @@ int main(int argc, char *argv[])
         check_block_cyclic("block-cyclic, 2^33 tiles", 1, 1, lm, 8, 0, 0, lm, 8, P, 1, 1, 1);
         check_block_cyclic("block-cyclic submatrix, 2^33 tiles", 1, 1, lm, 8, P, 1, lm - P, 7, P, 1, 1, 1);
         check_block_cyclic("k-cyclic, 2^33 tiles", 1, 1, lm, 8, 0, 0, lm, 8, P / 2, 1, 2, 2);
-        check_sym("sym lower, 2^33 tiles", 1, 1, lm, 8, P, 1, PARSEC_MATRIX_LOWER);
-        check_sbc("sbc upper, 2^33 tiles", 1, 1, lm, 8, 1, 2, PARSEC_MATRIX_UPPER);
+        check_sym("sym lower, 2^33 tiles", 1, 1, lm, 8, 0, lm, 8, P, 1, PARSEC_MATRIX_LOWER);
+        check_sbc("sbc upper, 2^33 tiles", 1, 1, lm, 8, 0, lm, 8, 1, 2, PARSEC_MATRIX_UPPER);
     }
 #if defined(PARSEC_64BIT_INDICES)
     check_large_extents();
