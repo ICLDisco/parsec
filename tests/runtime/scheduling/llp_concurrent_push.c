@@ -17,8 +17,9 @@
  * exactly once, in priority order. In paranoid builds the LIFO also checks
  * that every task it hands out had been attached to it.
  *
- * The rounds run twice: with stream 0 merging at distance 0, then at
- * distance 8. The distance of a merge applies to the tasks of that call
+ * The rounds run with stream 0 merging at distance 0, at distance 8, and
+ * at distance NB_QUEUED, which starts every merge of stream 0 past the
+ * queued tasks. The distance of a merge applies to the tasks of that call
  * only: the tasks the other thread pushed in the meantime must still come
  * out in priority order, ahead of the queued ones.
  *
@@ -51,7 +52,7 @@
 #define PRIO_MERGED    0
 
 /* the distances at which stream 0 merges; the other thread pushes at 0 */
-static const int merge_distances[] = { 0, 8 };
+static const int merge_distances[] = { 0, 8, NB_QUEUED };
 
 typedef struct {
     parsec_execution_stream_t *es;
