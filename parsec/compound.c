@@ -7,6 +7,7 @@
 #include "parsec/parsec_config.h"
 #include "parsec/parsec_internal.h"
 #include "parsec/scheduling.h"
+#include "parsec/taskpool_merge.h"
 #include "parsec/utils/debug.h"
 
 /**
@@ -43,6 +44,26 @@ static int parsec_composed_taskpool_cb( parsec_taskpool_t* o, void* cbdata )
     return PARSEC_SUCCESS;
 }
 
+/**
+ * The taskpools of a compound come before whatever is given to the context
+ * after the compound, though the context is only given each of them once the
+ * previous one is complete: automatic merging queues them all, in order, when
+ * the compound is given to the context, and those of the compounds it holds.
+ */
+static void
+parsec_compound_merge_ahead( parsec_context_t *context,
+                             parsec_taskpool_t *tp )
+{
+    if( PARSEC_TASKPOOL_TYPE_COMPOUND == tp->taskpool_type ) {
+        parsec_compound_taskpool_t* compound = (parsec_compound_taskpool_t*)tp;
+        for( int i = 0; i < compound->nb_taskpools; i++ ) {
+            parsec_compound_merge_ahead(context, compound->taskpool_array[i]);
+        }
+        return;
+    }
+    (void)parsec_merge_taskpool_register_ahead(context, tp);
+}
+
 static void
 parsec_compound_taskpool_startup( parsec_context_t *context,
                                   parsec_taskpool_t *tp,
@@ -50,6 +71,7 @@ parsec_compound_taskpool_startup( parsec_context_t *context,
 {
     parsec_compound_taskpool_t* compound = (parsec_compound_taskpool_t*)tp;
 
+    parsec_compound_merge_ahead(context, tp);
     compound->ctx = context;
     compound->super.tdm.module->taskpool_set_runtime_actions(&compound->super, compound->nb_taskpools);
     PARSEC_DEBUG_VERBOSE(30, parsec_debug_output, "Compound taskpool %p starting with %d taskpools",
