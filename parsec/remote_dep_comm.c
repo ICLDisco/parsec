@@ -1950,9 +1950,13 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
     }
 
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
-    /* What parsec_remote_dep_memcpy() held, and only that */
-    parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_src);
-    parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_dst);
+    /* What parsec_remote_dep_memcpy() held, and only that. A reshape command
+     * comes through here too, and keeps its task and future where a copy
+     * keeps what it held: only a copy has holds to give back. */
+    if( DEP_MEMCPY == item->action ) {
+        parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_src);
+        parsec_merge_unhold(cmd->memcpy.taskpool, cmd->memcpy.merge_held_dst);
+    }
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
     (void)es;
     return rc;
