@@ -745,7 +745,8 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
      * copy. The lock covers the decision and the teardown. Releasing the last
      * copy also destroys the data, and with it the lock we still have to
      * unlock, so hold a reference of our own for the duration and discount it
-     * along with the caller's.
+     * along with the caller's. Both are given back before the call returns
+     * (see below for when).
      */
     PARSEC_OBJ_RETAIN(data);
     parsec_atomic_lock(&data->lock);
@@ -860,7 +861,23 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
     }
     parsec_warning("Release copy %p from self-contained data %p had %d more copies than present in device_copies", copy, data, nb_copies);
   unlock:
+    if( !rc && (0 != data->nb_copies) ) {
+        /* The data stays. Give back our reference and the caller's before
+         * letting go of the lock, not after: a release that takes the lock
+         * next counts every reference it finds, and finding these it would
+         * conclude the data is still in use, while we have already concluded
+         * the same because of its own. Neither would take the data down, and
+         * the data and its copies, holding one another, would never go away.
+         * The attached copies keep the data alive past this point. */
+        (void)parsec_atomic_fetch_add_int32(&data->super.obj_reference_count, -(extra_refs + 1));
+        parsec_atomic_unlock(&data->lock);
+        return rc;
+    }
     parsec_atomic_unlock(&data->lock);
+    /* Nothing else holds the data, or it has no copy left to keep it alive:
+     * these may be its last references. */
+    if( 0 != extra_refs )
+        (void)parsec_atomic_fetch_add_int32(&data->super.obj_reference_count, -extra_refs);
     PARSEC_OBJ_RELEASE(data);
     return rc;
 }
