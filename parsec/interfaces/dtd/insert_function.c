@@ -777,6 +777,10 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     int rc, distance;
     struct timespec rqtp;
 
+    /* A thread that is not an execution stream cannot help run tasks: it goes
+     * back to inserting without waiting. */
+    if( NULL == es ) return;
+
     (void)parsec_atomic_fetch_inc_int32(&dtd_tp->window_frames);
 
     rqtp.tv_sec = 0;
