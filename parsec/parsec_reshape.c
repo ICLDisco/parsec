@@ -330,22 +330,21 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
 
     data->data = tmp; /* restore the contents of the dep_data_description */
 
-#if (defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID)) && defined(PARSEC_HAVE_MPI)
+#if defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID)
     char type_string[MAX_TASK_STRLEN]="UNFULFILLED";
     char orig_string[MAX_TASK_STRLEN]="NESTED";
     char type_name_src[MAX_TASK_STRLEN] = "NULL";
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
-    int len;
     if(data->local.src_datatype != PARSEC_DATATYPE_NULL)
-        MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
+        parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
     if(data->local.dst_datatype != PARSEC_DATATYPE_NULL)
-        MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
+        parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "RESHAPE_PROMISE CREATE %s %s [%p:..:%p -> ..:%p] fut %p dtt %s -> %s",
                          type_string, orig_string, data_src, data_src->dtt,
                          data->local.dst_datatype,
                          *future, type_name_src, type_name_dst);
-#endif  /* (defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID)) && defined(PARSEC_HAVE_MPI) */
+#endif  /* defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID) */
 }
 
 
@@ -707,10 +706,9 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     char type_name_src[MAX_TASK_STRLEN] = "NULL";
     char type_name_dst[MAX_TASK_STRLEN] = "NULL";
     char type_name_data[MAX_TASK_STRLEN] = "NULL";
-    int len;
-    if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
-    if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
-    if(data->data->dtt!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->data->dtt, type_name_data, &len);
+    if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
+    if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
+    if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE CREATE %s %s %s [%p:%s:%p -> %s:%p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
@@ -788,10 +786,9 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
         char type_name_src[MAX_TASK_STRLEN] = "NULL";
         char type_name_dst[MAX_TASK_STRLEN] = "NULL";
         char type_name_data[MAX_TASK_STRLEN] = "NULL";
-        int len;
-        if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.src_datatype, type_name_src, &len);
-        if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->local.dst_datatype, type_name_dst, &len);
-        if(data->data->dtt!=PARSEC_DATATYPE_NULL) MPI_Type_get_name(data->data->dtt, type_name_data, &len);
+        if(data->local.src_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.src_datatype, type_name_src, MAX_TASK_STRLEN);
+        if(data->local.dst_datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.dst_datatype, type_name_dst, MAX_TASK_STRLEN);
+        if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
 
         PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                              "th%d RESHAPE_PROMISE CREATE %s %s [%s:%p:%p -> %p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
