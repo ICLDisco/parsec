@@ -917,9 +917,11 @@ static char *dump_profiling_init(void **elem, void *arg)
 
     JDF_COUNT_LIST_ENTRIES(f->locals, jdf_variable_list_t, next, nb_locals);
     profiling_convertor_params = string_arena_new(64);
-    /* A C string concatenation: the type of a local comes from parsec_index.h */
+    /* A C string concatenation: the fields of parsec_task_prof_info_t come
+     * from profiling.h and the type of a local from parsec_index.h, as the
+     * generated code is compiled */
     UTIL_DUMP_LIST_FIELD(profiling_convertor_params, f->locals, next, name, dump_string, NULL,
-                         "\"" PARSEC_TASK_PROF_INFO_CONVERTOR, ";",
+                         "PARSEC_TASK_PROF_INFO_CONVERTOR \"", ";",
                          "{\" PARSEC_INDEX_PROF_TYPE \"}", "{\" PARSEC_INDEX_PROF_TYPE \"}\"");
 
     string_arena_add_string(info->sa,
