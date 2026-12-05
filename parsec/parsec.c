@@ -422,7 +422,7 @@ static void parsec_vp_init( parsec_vp_t *vp,
 static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** pargv[],
                                                const parsec_config_t* config );
 
-parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
+parsec_context_t* parsec_init_nb_cores( int nb_cores, int* pargc, char** pargv[] )
 {
     return parsec_init_internal(nb_cores, pargc, pargv, NULL);
 }
@@ -431,6 +431,12 @@ parsec_context_t* parsec_init_config( int* pargc, char** pargv[], parsec_config_
 {
     /* No number of cores: the configuration, then the MCA parameter, decide */
     return parsec_init_internal(-1, pargc, pargv, config);
+}
+
+/* For callers that bind to the symbol: the macro of runtime.h calls the functions above */
+parsec_context_t* (parsec_init)( int nb_cores, int* pargc, char** pargv[] )
+{
+    return parsec_init_internal(nb_cores, pargc, pargv, NULL);
 }
 
 static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** pargv[],

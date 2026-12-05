@@ -13,6 +13,8 @@ Unreleased
  - `parsec_config_t`: per-object key/value configuration, keyed by MCA parameter
    names and overriding them. See `parsec_init_config()` and
    `parsec_context_get_config()`.
+ - `parsec_init(&argc, &argv, config)`: `parsec_init()` also takes a
+   configuration, selected by the type of its first argument.
 
  - DTD: `PARSEC_ATOMIC_WRITE`, an access type with INOUT semantics towards the
    accesses before and after it, but that does not order consecutive

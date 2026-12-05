@@ -2,7 +2,7 @@
  * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 
-/* Coverage for parsec_config_t and parsec_init_config().
+/* Coverage for parsec_config_t and the two forms of parsec_init().
  *
  * The store is tested alone first: copy-on-write, and that a handle copies
  * no key until it is modified. Then one context is created, as selected by the
@@ -13,6 +13,7 @@
  *   nullcfg   no configuration
  *   badvalue  a key that is not an integer is ignored, with a warning
  *   legacy    parsec_init(nb_cores, ...): the argument wins over the MCA parameter
+ *   symbol    the function parsec_init, reached without the macro
  *
  * Usage: kv_config <mode> [-- <parsec parameters>]
  */
@@ -275,7 +276,7 @@ int main(int argc, char *argv[])
         /* the command line asks for 2 cores, the configuration for 3 */
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "3"));
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "some_other_key", "kept"));
-        context = parsec_init_config(&pargc, &pargv, config);
+        context = parsec_init(&pargc, &pargv, config);
         CHECK(NULL != context);
         /* the handle can be changed after init */
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "5"));
@@ -283,22 +284,26 @@ int main(int argc, char *argv[])
     } else if( 0 == strcmp(mode, "fallback") ) {
         /* no key for the number of cores: the command line decides */
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "some_other_key", "kept"));
-        context = parsec_init_config(&pargc, &pargv, config);
+        context = parsec_init(&pargc, &pargv, config);
         expected_cores = 2; expected_nkeys = 1;
     } else if( 0 == strcmp(mode, "nullcfg") ) {
-        context = parsec_init_config(&pargc, &pargv, NULL);
+        context = parsec_init(&pargc, &pargv, NULL);
         expected_cores = 2;
     } else if( 0 == strcmp(mode, "badvalue") ) {
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "many"));
-        context = parsec_init_config(&pargc, &pargv, config);
+        context = parsec_init(&pargc, &pargv, config);
         expected_cores = 2; expected_nkeys = 1; expected_cores_key = "many";
     } else if( 0 == strcmp(mode, "legacy") ) {
         /* the command line asks for 3 cores, the argument for 2: the argument wins */
         int nb_cores = 2;
         context = parsec_init(nb_cores, &pargc, &pargv);
         expected_cores = 2;
+    } else if( 0 == strcmp(mode, "symbol") ) {
+        parsec_context_t *(*init)(int, int*, char***) = parsec_init;
+        context = init(2, &pargc, &pargv);
+        expected_cores = 2;
     } else {
-        fprintf(stderr, "Usage: %s config|fallback|nullcfg|badvalue|legacy [-- <parsec parameters>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s config|fallback|nullcfg|badvalue|legacy|symbol [-- <parsec parameters>]\n", argv[0]);
         (void)parsec_config_free(&config);
         return EXIT_FAILURE;
     }

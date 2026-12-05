@@ -197,6 +197,10 @@ typedef enum parsec_hook_return_e {
  * be initialized again once finalized. An application that needs either must
  * initialize the process runtime itself.
  *
+ * parsec_init(pargc, pargv, config) is also accepted, and means
+ * parsec_init_config(): the form follows the type of the first argument (a
+ * pointer is a configuration). It is a macro in C, an overload in C++.
+ *
  * @param[in]    nb_cores the number of cores to use
  * @param[inout] pargc a pointer to the number of arguments passed in pargv
  * @param[inout] pargv an argv-like NULL terminated array of arguments to pass to
@@ -223,6 +227,27 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[]);
  * @return the newly created PaRSEC context
  */
 parsec_context_t* parsec_init_config( int* pargc, char** pargv[], parsec_config_t* config);
+
+/** parsec_init() with a number of cores, which the macro below selects. */
+parsec_context_t* parsec_init_nb_cores( int nb_cores, int* pargc, char** pargv[]);
+
+#if !defined(__cplusplus)
+#  if defined(__GNUC__) || defined(__clang__)
+#    define PARSEC_INIT_EXTENSION __extension__  /* _Generic, in C99 mode too */
+#  else
+#    define PARSEC_INIT_EXTENSION
+#  endif
+#  if (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)) || defined(__GNUC__) || defined(__clang__)
+/* A pointer (even NULL) as the first argument selects the configuration form,
+ * anything else is a number of cores. */
+#    define parsec_init(first, second, third)                                  \
+         PARSEC_INIT_EXTENSION _Generic((first),                               \
+                                        int*:    parsec_init_config,           \
+                                        void*:   parsec_init_config,           \
+                                        default: parsec_init_nb_cores)         \
+             ((first), (second), (third))
+#  endif
+#endif  /* !defined(__cplusplus) */
 
 /**
  * @brief Obtain the configuration of a PaRSEC context
@@ -825,6 +850,13 @@ char* parsec_snprintf_assignments(char* str, size_t size,
 /**  @} */
 
 END_C_DECLS
+
+#if defined(__cplusplus)
+static inline parsec_context_t* parsec_init( int* pargc, char** pargv[], parsec_config_t* config )
+{
+    return parsec_init_config(pargc, pargv, config);
+}
+#endif  /* defined(__cplusplus) */
 
 /* Temporary support for deprecated features. */
 #include "parsec/deprecated.h"
