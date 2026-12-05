@@ -57,30 +57,42 @@ static const int merge_distances[] = { 0, 8, NB_QUEUED };
 typedef struct {
     parsec_execution_stream_t *es;
     parsec_task_t **tasks;      /* the NB_PUSHED tasks to schedule */
-    volatile int32_t go;
-    volatile int32_t done;
-    volatile int32_t merging;   /* odd while stream 0 is in schedule() */
-    int nb_overlaps;            /* pushes done within one schedule() of stream 0 */
+    /* The two threads share these three, and access them with atomic
+     * operations only: flag_raise() or an atomic increment to write,
+     * shared_read() to read. */
+    int32_t go;
+    int32_t done;
+    int32_t merging;            /* odd while stream 0 is in schedule() */
+    int nb_overlaps;            /* pushes done within one schedule() of stream 0;
+                                 * the pushing thread's, read after it is joined */
 } race_t;
+
+/* An atomic read. The atomic layer has no plain load: add zero. */
+static inline int32_t shared_read(int32_t *value)
+{
+    return parsec_atomic_fetch_add_int32(value, 0);
+}
+
+static inline void flag_raise(int32_t *flag)
+{
+    (void)parsec_atomic_fetch_inc_int32(flag);
+}
 
 static void *pusher(void *arg)
 {
     race_t *race = (race_t*)arg;
     int32_t before;
 
-    while( 0 == race->go ) parsec_atomic_rmb();
+    while( 0 == shared_read(&race->go) ) /* wait for stream 0 */;
 
     for( int i = 0; i < NB_PUSHED; i++ ) {
-        before = race->merging;
-        parsec_atomic_rmb();
+        before = shared_read(&race->merging);
         parsec_current_scheduler->module.schedule(race->es, race->tasks[i], 0);
-        parsec_atomic_rmb();
-        if( (before & 1) && before == race->merging ) {
+        if( (before & 1) && before == shared_read(&race->merging) ) {
             race->nb_overlaps++;
         }
     }
-    parsec_atomic_wmb();
-    race->done = 1;
+    flag_raise(&race->done);
     return NULL;
 }
 
@@ -119,10 +131,9 @@ static int run_round(parsec_execution_stream_t *es, int merge_distance,
         nb_expected = NB_QUEUED;
         goto empty_queue;
     }
-    parsec_atomic_wmb();
-    race.go = 1;
+    flag_raise(&race.go);
     /* each of these walks the whole LIFO, giving the other thread time to push */
-    while( nb_merged < NB_MERGED && 0 == race.done ) {
+    while( nb_merged < NB_MERGED && 0 == shared_read(&race.done) ) {
         parsec_atomic_fetch_inc_int32(&race.merging);
         parsec_current_scheduler->module.schedule(es, tasks[NB_QUEUED + NB_PUSHED + nb_merged],
                                                   merge_distance);
