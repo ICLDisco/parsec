@@ -70,7 +70,8 @@ const parsec_termdet_module_t parsec_termdet_fourcounter_module = {
         parsec_termdet_fourcounter_outgoing_message_pack,
         parsec_termdet_fourcounter_incoming_message_start,
         parsec_termdet_fourcounter_incoming_message_end,
-        parsec_termdet_fourcounter_write_stats
+        parsec_termdet_fourcounter_write_stats,
+        1 /* nb_tasks_ends_taskpool */
     }
 };
 
