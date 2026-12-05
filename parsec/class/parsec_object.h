@@ -10,6 +10,7 @@
  * Copyright (c) 2004-2005 The Regents of the University of California.
  *                         All rights reserved.
  * Copyright (c) 2007      Cisco Systems, Inc.  All rights reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -360,6 +361,26 @@ static inline parsec_object_t *parsec_obj_new_debug(parsec_object_t* object, con
     ((type *)PARSEC_OBJ_NEW_RECORD(parsec_obj_new_wallocator(PARSEC_OBJ_CLASS(type), (allocator))))
 
 /**
+ * Data copies are not retained or released like any other object: the data
+ * they belong to keeps track of how many of its copies are in use, so every
+ * retain and release of a copy has to go through PARSEC_DATA_COPY_RETAIN and
+ * PARSEC_DATA_COPY_RELEASE (see parsec/data_internal.h). Refuse to compile the
+ * generic macros below on a data copy. Does nothing for C++ or for compilers
+ * without _Generic.
+ */
+struct parsec_data_copy_s;
+#if !defined(__cplusplus) && (defined(__GNUC__) || defined(__clang__))
+#define PARSEC_OBJ_NOT_A_DATA_COPY(object)                                 \
+    _Static_assert(_Generic((object),                                      \
+                            struct parsec_data_copy_s*: 0,                 \
+                            const struct parsec_data_copy_s*: 0,           \
+                            default: 1),                                   \
+                   "retain and release data copies with PARSEC_DATA_COPY_RETAIN/RELEASE")
+#else
+#define PARSEC_OBJ_NOT_A_DATA_COPY(object) (void)0
+#endif
+
+/**
  * Retain an object (by incrementing its reference count)
  *
  * @param object        Pointer to the object
@@ -367,13 +388,18 @@ static inline parsec_object_t *parsec_obj_new_debug(parsec_object_t* object, con
 #if defined(PARSEC_DEBUG_PARANOID)
 #define PARSEC_OBJ_RETAIN(object)                                              \
     do {                                                                \
+        PARSEC_OBJ_NOT_A_DATA_COPY(object);                             \
         assert(NULL != ((parsec_object_t *) (object))->obj_class);        \
         assert(PARSEC_OBJ_MAGIC_ID == ((parsec_object_t *) (object))->obj_magic_id); \
         parsec_obj_update((parsec_object_t *) (object), 1);                 \
         assert(((parsec_object_t *) (object))->obj_reference_count >= 0); \
     } while (0)
 #else
-#define PARSEC_OBJ_RETAIN(object)  parsec_obj_update((parsec_object_t *) (object), 1);
+#define PARSEC_OBJ_RETAIN(object)                                              \
+    do {                                                                \
+        PARSEC_OBJ_NOT_A_DATA_COPY(object);                             \
+        parsec_obj_update((parsec_object_t *) (object), 1);             \
+    } while (0)
 #endif
 
 /**
@@ -420,24 +446,45 @@ static inline void parsec_obj_release_internal(parsec_object_t *object)
  *
  * @param object        Pointer to the object
  */
-#if defined(PARSEC_DEBUG_PARANOID)
 #define PARSEC_OBJ_RELEASE(object)                                     \
-    do {                                                        \
-        assert(NULL != ((parsec_object_t *) (object))->obj_class);        \
+    do {                                                               \
+        int32_t remaining_;                                            \
+        PARSEC_OBJ_NOT_A_DATA_COPY(object);                            \
+        PARSEC_OBJ_RELEASE_REMAINING(object, remaining_);              \
+        (void)remaining_;                                              \
+    } while (0)
+
+/**
+ * Release an object like PARSEC_OBJ_RELEASE, which is built on it, and also
+ * store in REMAINING (an int32_t lvalue) the value of the reference count once
+ * this release is accounted for, at no cost over a plain release. REMAINING is
+ * 0 if the object was destroyed, in which case the pointer is set to NULL as
+ * well. The object must not be dereferenced to look at the count afterwards,
+ * as another thread may have destroyed it by then.
+ *
+ * Unlike PARSEC_OBJ_RELEASE it does not refuse a data copy: it is what
+ * PARSEC_DATA_COPY_RELEASE is made of.
+ */
+#if defined(PARSEC_DEBUG_PARANOID)
+#define PARSEC_OBJ_RELEASE_REMAINING(object, remaining)                \
+    do {                                                               \
+        assert(NULL != ((parsec_object_t *) (object))->obj_class);     \
         assert(PARSEC_OBJ_MAGIC_ID == ((parsec_object_t *) (object))->obj_magic_id); \
-        if (0 == parsec_obj_update((parsec_object_t *) (object), -1)) {     \
+        (remaining) = parsec_obj_update((parsec_object_t *) (object), -1); \
+        if (0 == (remaining)) {                                        \
             PARSEC_OBJ_REMEMBER_FILE_AND_LINENO( object, __FILE__, __LINE__ ); \
-            parsec_obj_release_internal((parsec_object_t*)object);  \
-            object = NULL;                                      \
-        }                                                       \
+            parsec_obj_release_internal((parsec_object_t*)object);     \
+            object = NULL;                                             \
+        }                                                              \
     } while (0)
 #else
-#define PARSEC_OBJ_RELEASE(object)                                     \
-    do {                                                        \
-        if (0 == parsec_obj_update((parsec_object_t *) (object), -1)) {     \
-            parsec_obj_release_internal((parsec_object_t*)object); \
-            object = NULL;                                      \
-        }                                                       \
+#define PARSEC_OBJ_RELEASE_REMAINING(object, remaining)                \
+    do {                                                               \
+        (remaining) = parsec_obj_update((parsec_object_t *) (object), -1); \
+        if (0 == (remaining)) {                                        \
+            parsec_obj_release_internal((parsec_object_t*)object);     \
+            object = NULL;                                             \
+        }                                                              \
     } while (0)
 #endif
 

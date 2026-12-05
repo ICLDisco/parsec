@@ -522,7 +522,7 @@ parsec_arena_internal_copy_new(parsec_arena_t *arena,
     return copy;
   free_and_return:
     if( NULL != copy )
-        PARSEC_OBJ_RELEASE(copy);
+        PARSEC_DATA_COPY_RELEASE_NOCHECK(copy);
     if( NULL == data)
         PARSEC_OBJ_RELEASE(ldata); /* release the locally allocated data */
     return NULL;
