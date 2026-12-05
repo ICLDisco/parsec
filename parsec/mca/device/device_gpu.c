@@ -3780,7 +3780,8 @@ parsec_device_release_copy_now(parsec_device_gpu_module_t *gpu_device, parsec_da
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
                          "GPU[%d:%s]: disposed of handed over data copy %p",
                          gpu_device->super.device_index, gpu_device->super.name, copy);
-    PARSEC_OBJ_RELEASE(copy);
+    /* Already detached from its data, there is nothing to look for in it */
+    PARSEC_DATA_COPY_RELEASE_NOCHECK(copy);
 }
 
 static int

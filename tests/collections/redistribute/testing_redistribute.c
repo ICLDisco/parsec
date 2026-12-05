@@ -13,6 +13,7 @@
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 #include "parsec/mca/device/cuda/device_cuda.h"
+#include "parsec/data_internal.h"
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
 typedef struct testing_redistribute_matrix_s {
@@ -340,7 +341,7 @@ testing_redistribute_make_device_resident(testing_redistribute_matrix_t *matrix)
                 gpu_copy->release_cb = testing_redistribute_cuda_release;
                 status = cudaMalloc(&gpu_copy->device_private, data_size);
                 if( cudaSuccess != status ) {
-                    PARSEC_OBJ_RELEASE(gpu_copy);
+                    PARSEC_DATA_COPY_RELEASE_NOCHECK(gpu_copy);  /* not attached to its data yet */
                     fprintf(stderr, "ERROR: cudaMalloc(%zu) failed: %s\n",
                             data_size, cudaGetErrorString(status));
                     return PARSEC_ERROR;

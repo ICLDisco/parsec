@@ -2,7 +2,7 @@
  * Copyright (c) 2019-2024 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
- * Copyright (c) 2024      NVIDIA Corporation.  All rights reserved.
+ * Copyright (c) 2024-2026 NVIDIA Corporation.  All rights reserved.
  */
 
 #include "parsec.h"
@@ -93,7 +93,7 @@ __parsec_nvlink_destructor( parsec_nvlink_taskpool_t* nvlink_taskpool)
 #endif
             gpu_copy->device_private = NULL;
             parsec_data_copy_detach(dta, gpu_copy, device->device_index);
-            PARSEC_OBJ_RELEASE(gpu_copy);
+            PARSEC_DATA_COPY_RELEASE_NOCHECK(gpu_copy);
             g++;
         }
     }
