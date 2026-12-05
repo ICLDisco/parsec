@@ -716,6 +716,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_task_t *task;
     int rc, distance;
+    int32_t outer_loop;
     struct timespec rqtp;
 
     rqtp.tv_sec = 0;
@@ -738,6 +739,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
      * keeps, or it would run up to PARSEC_NB_TASKS_DEFER_MAX tasks past the
      * threshold before going back to inserting.
      */
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
     while(parsec_taskpool_nb_tasks_seen(es, tp) > task_threshold_count) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
@@ -760,7 +762,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
-    parsec_taskpool_nb_tasks_flush(es);
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 }
 
 /* **************************************************************************** */

@@ -716,6 +716,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
     parsec_context_t* parsec_context = es->virtual_process->parsec_context;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop;
 
     /* Any thread may get here: a task is allowed to submit a nested taskpool
      * and poll it, in which case a worker drives this. Only the master owes the
@@ -729,6 +730,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
         parsec_fatal("Main thread entered parsec_taskpool_test, while a scheduler is not selected yet!");
         return -1;
     }
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
 
     if( tp->tdm.module->taskpool_state(tp) != PARSEC_TERM_TP_TERMINATED ) {
 #if defined(DISTRIBUTED)
@@ -750,7 +752,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
-    parsec_taskpool_nb_tasks_flush(es);
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     PARSEC_PINS(es, SELECT_END, NULL);
 
@@ -762,6 +764,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
     uint64_t misses_in_a_row;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop;
     struct timespec rqtp;
 
     rqtp.tv_sec = 0;
@@ -779,6 +782,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
         parsec_fatal("Main thread entered parsec_taskpool_wait, while a scheduler is not selected yet!");
         return -1;
     }
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
 
 #if defined(DISTRIBUTED)
     progress_comms = progress_comms && (1 == parsec_communication_engine_up) &&
@@ -822,7 +826,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
-    parsec_taskpool_nb_tasks_flush(es);
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     if( NULL != tp->on_leave_wait ) tp->on_leave_wait(tp, tp->on_leave_wait_data);
 
@@ -866,6 +870,7 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
     int32_t my_barrier_counter = parsec_context->__parsec_internal_finalization_counter;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
     struct timespec rqtp;
 
     rqtp.tv_sec = 0;
@@ -951,6 +956,9 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
             nbiterations++;
         }
     }
+    /* The round is over: hold nothing, and keep nothing until the next round
+     * (a worker) or the next scheduling loop (the master). */
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     parsec_rusage_per_es(es, true);
 

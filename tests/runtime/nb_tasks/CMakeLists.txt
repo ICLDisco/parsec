@@ -18,6 +18,10 @@ parsec_addtest_executable(C callback_adds_taskpool)
 target_ptg_sources(callback_adds_taskpool PRIVATE "callback_adds_taskpool.jdf")
 target_link_libraries(callback_adds_taskpool PRIVATE tests_common tests_runtime_common)
 
+parsec_addtest_executable(C complete_outside_loop)
+target_ptg_sources(complete_outside_loop PRIVATE "complete_outside_loop.jdf")
+target_link_libraries(complete_outside_loop PRIVATE tests_common tests_runtime_common)
+
 parsec_addtest_executable(C recursive_completion)
 target_ptg_sources(recursive_completion PRIVATE "recursive_completion.jdf")
 target_link_libraries(recursive_completion PRIVATE tests_common tests_runtime_common)
