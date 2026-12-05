@@ -256,6 +256,103 @@ parsec_taskpool_wait(tp);
 parsec_dtd_task_class_release(tp, scale_tc);
 ```
 
+Declaring a Task Class Once
+---------------------------
+
+An explicit task class describes its parameters three times: in
+`parsec_dtd_create_task_class()`, in every insertion call, and in the body's
+`parsec_dtd_unpack_args()`. The three lists must agree on order, count and
+size, and nothing checks that they do. `parsec/interfaces/dtd/dtd_task_class_decl.h`
+(installed with the DTD headers) writes the list once, as an X-macro, and
+generates all three uses from it:
+
+```c
+#define SCALE_PARAMS(_)                                       \
+    _(INOUT, double, A,     PARSEC_AFFINITY)                  \
+    _(VALUE, double, alpha, 0              )
+
+PARSEC_DTD_DECLARE_TASK_CLASS(scale, SCALE_PARAMS);
+
+parsec_task_class_t *scale_tc = scale_task_class_new(tp, TILE_FULL);
+parsec_dtd_task_class_add_chore(tp, scale_tc, PARSEC_DEV_CPU, scale_cpu);
+
+scale_insert(tp, scale_tc, 0, PARSEC_DEV_CPU,
+             &(scale_args_t){ .A = tile, .alpha = 2.0 });
+```
+
+A body reads its parameters in whichever of three styles reads best, all of
+them from the same list: in place (`scale_values()` and `scale_flows()`), into
+one struct (`scale_unpack()`), or into bare locals
+(`PARSEC_DTD_UNPACK_LOCALS()`). A flow is handed out as the copy on the device
+the task runs on, so one body serves a CPU and an accelerator chore alike.
+
+Each by-value parameter (`PARSEC_VALUE`, `PARSEC_REF`, `PARSEC_SCRATCH`) starts
+on a `sizeof(void *)` boundary of the task's value block, whatever its own size,
+and is declared to the runtime with its true size. The generated structs mirror
+that layout, and the header rejects at compile time a parameter type that needs
+more alignment than that (`__int128`, an `_Alignas(16)` struct). A class declared
+this way can still be read with `parsec_dtd_unpack_args()`, and a hand-written
+class can be read with `parsec_dtd_task_values()` and
+`parsec_dtd_task_flow_ptr()`. The example `examples/interfaces/dtd/zgemm_decl.c`
+shows a real kernel written both ways.
+
+`scale_values_t` is for in-place access only. It ends in one extra member that
+lets the header check the layout, which makes its `sizeof` larger than the
+task's value block, so copying the whole struct (assigning it, passing it by
+value) reads past the block. Read the fields through the pointer
+`scale_values()` returns, and use `scale_unpack()` when a private copy is
+wanted.
+
+A parameter of kind `INFO` is a `VALUE` that is also saved in the profile of the
+task, under its name (`PARSEC_PROFILE_INFO`).
+
+The flags given to a parameter are checked when the file is compiled, and a
+mistake is an error naming the parameter:
+
+| Kind | Flags accepted |
+| ---- | -------------- |
+| `INPUT`, `INOUT`, `OUTPUT` | `PARSEC_AFFINITY`, `PARSEC_DONT_TRACK`, `PARSEC_PUSHOUT`, `PARSEC_PULLIN` |
+| `VALUE`, `INFO` | `PARSEC_AFFINITY`, on an integer type of `sizeof(int)` bytes: the runtime reads the rank from it as an `int` |
+| `REF`, `SCRATCH` | none |
+
+`PARSEC_PROFILE_INFO` is not among them, since the runtime expects a name after
+it that a flag cannot carry: use `INFO`. The per-insertion `NAME_flags` members
+hold the four flow flags only; the low 16 bits belong to the arena index given
+to `NAME_task_class_new()`.
+
+### What reading the arguments in place saves
+
+`tests/dsl/dtd/dtd_bench_arg_passing.c` measures empty tasks with 1 to 10
+`PARSEC_VALUE` int arguments and no data flows, inserted and run on one core, so
+what is left is the cost of describing, packing and unpacking the argument list.
+200,000 tasks per measurement, 30 repetitions, one core of an Intel Xeon
+Platinum 8480C, GCC 11.4, Release build (`-O3`). The table gives the
+least-squares slope over 1 to 10 arguments, in ns per argument, with its
+standard error:
+
+| Variant | Insert | Execute | Total |
+| ------- | -----: | ------: | ----: |
+| `parsec_dtd_insert_task`, `parsec_dtd_unpack_args` | 14.5 ± 0.1 | 7.1 ± 0.9 | 21.6 |
+| hand-written task class, `parsec_dtd_unpack_args` | 14.6 ± 0.3 | 6.9 ± 0.9 | 21.5 |
+| generated, copied into locals | 14.6 ± 0.3 | 1.0 ± 0.2 | 15.5 |
+| generated, read in place | 14.5 ± 0.3 | 1.1 ± 0.2 | 15.6 |
+
+Insertion costs the same in all four. Execution drops from about 7 to about 1 ns
+per argument: `parsec_dtd_unpack_args()` walks a per-task descriptor array,
+branches on the kind of each parameter and calls `memcpy` with a runtime length,
+none of which depends on anything but the class. Copying into locals costs the
+same as reading in place, since once the compiler knows the layout the copy is
+free, so the choice of style is about readability only. The fixed cost per task,
+about 475 ns for insertion and execution together, is the same for all four.
+
+The execution curves of the two `parsec_dtd_unpack_args()` variants zig-zag with
+the number of arguments, because the task size changes and a given run gets
+better or worse allocation luck at particular sizes. All four variants are
+measured inside the same process and in rotating order, so that luck is common
+to them, but it does move the absolute numbers between runs. Read the slope, not
+a single point. Run the benchmark with a task count and a repetition count
+(`dtd_bench_arg_passing 200000 30`) to reproduce the table.
+
 CPU and CUDA Incarnations
 -------------------------
 
@@ -433,6 +530,9 @@ The DTD tests are useful examples and regression anchors:
 | ---- | -------------------- |
 | `dtd_test_insert_task_interface` | Direct insertion, value parameters, references, and basic data flows. |
 | `dtd_test_explicit_task_creation` | Creating a task object before inserting it. |
+| `dtd_test_task_class_decl` | Task classes declared once with `PARSEC_DTD_DECLARE_TASK_CLASS`: every way of reading the parameters, odd-sized values, and classes with only flows, only scratch or no parameter. |
+| `dtd_decl_must_fail` | Declarations `PARSEC_DTD_DECLARE_TASK_CLASS` must reject at compile time, one test per case, each checking the message, and a control that must compile. |
+| `dtd_bench_arg_passing` | The cost of describing, packing and unpacking arguments, hand-written versus generated. |
 | `dtd_test_simple_gemm` | Explicit task classes with CPU and CUDA chores, arena registration, GPU device pointers, and flush-all. |
 | `dtd_test_cuda_task_insert` | Device masks on explicit task-class insertion and CUDA-only chores. |
 | `dtd_test_new_tile` | DTD-created temporary tiles and CPU/GPU chores over those tiles. |

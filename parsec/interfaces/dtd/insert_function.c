@@ -229,6 +229,25 @@ parsec_dtd_align_up_size(size_t size, size_t alignment)
     return (size + alignment - 1) & ~(alignment - 1);
 }
 
+/* Each by-value parameter (VALUE, REF, SCRATCH) starts on a sizeof(void *)
+ * boundary of the value block, whatever the size of the one before it. The size
+ * a parameter declares is therefore its true size, and the padding is a
+ * property of the layout rather than of the declaration. */
+static inline size_t
+parsec_dtd_value_slot_start(size_t offset)
+{
+    return parsec_dtd_align_up_size(offset, sizeof(void *));
+}
+
+/* The same rule applied to the cursor that walks the value block of a task. The
+ * block itself starts sizeof(void *)-aligned, so aligning the offset and
+ * aligning the address come to the same thing. */
+static inline void *
+parsec_dtd_value_slot_cursor(void *cursor)
+{
+    return (void *)(uintptr_t)parsec_dtd_align_up_size((uintptr_t)cursor, sizeof(void *));
+}
+
 static inline int
 parsec_dtd_task_class_has_mempools(const parsec_dtd_task_class_t *dtd_tc)
 {
@@ -756,6 +775,19 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
  *
  * @ingroup DTD_INTERFACE
  */
+void *
+parsec_dtd_task_flow_ptr(const parsec_task_t *this_task, int flow_index)
+{
+    /* A body must be handed the copy that lives on the device it was
+     * scheduled on. The device layer elects that copy into data_out
+     * before the body runs, and leaves data_out NULL for a task that
+     * stayed on the host, where data_in is the copy to work on.
+     */
+    parsec_data_copy_t *copy = this_task->data[flow_index].data_out;
+    if( NULL == copy ) copy = this_task->data[flow_index].data_in;
+    return PARSEC_DATA_COPY_GET_PTR(copy);
+}
+
 static void
 parsec_dtd_unpack_args_internal(parsec_task_t *this_task, va_list arguments)
 {
@@ -779,14 +811,7 @@ parsec_dtd_unpack_args_internal(parsec_task_t *this_task, va_list arguments)
             *tmp_ref = current_param->pointer_to_tile;
         } else if( parsec_dtd_access_is_flow(current_param->op_type) ) {
             void **tmp_ref = (void **)tmp_arg;
-            /* A body must be handed the copy that lives on the device it was
-             * scheduled on. The device layer elects that copy into data_out
-             * before the body runs, and leaves data_out NULL for a task that
-             * stayed on the host, where data_in is the copy to work on.
-             */
-            parsec_data_copy_t *copy = this_task->data[data_idx].data_out;
-            if( NULL == copy ) copy = this_task->data[data_idx].data_in;
-            *tmp_ref = PARSEC_DATA_COPY_GET_PTR(copy);
+            *tmp_ref = parsec_dtd_task_flow_ptr(this_task, data_idx);
             data_idx++;
         } else {
             parsec_warning("/!\\ Flag is not recognized in parsec_dtd_unpack_args /!\\.\n");
@@ -804,6 +829,23 @@ parsec_dtd_unpack_args(parsec_task_t *this_task, ...)
     va_start(arguments, this_task);
     parsec_dtd_unpack_args_internal(this_task, arguments);
     va_end(arguments);
+}
+
+/* The value block follows the parameter descriptors, so it inherits their
+ * alignment: this is what makes the block sizeof(void *)-aligned. */
+_Static_assert(0 == (sizeof(parsec_dtd_task_param_t) % sizeof(void *)),
+               "the DTD value block would not be aligned on sizeof(void *)");
+
+void *
+parsec_dtd_task_values(parsec_task_t *this_task)
+{
+    parsec_dtd_task_t *task = (parsec_dtd_task_t *)this_task;
+    parsec_dtd_task_class_t *tc = (parsec_dtd_task_class_t *)this_task->task_class;
+
+    if( 0 == tc->value_block_size || !parsec_dtd_task_is_local(task) ) {
+        return NULL;
+    }
+    return GET_VALUE_BLOCK(GET_HEAD_OF_PARAM_LIST(task), tc->count_of_params);
 }
 
 #if defined(PARSEC_PROF_TRACE)
@@ -2236,9 +2278,10 @@ parsec_dtd_create_task_classv(const char *name,
             }
             flow_count++;
         } else {
-            total_size_of_param += params[i].size;
+            total_size_of_param = parsec_dtd_value_slot_start(total_size_of_param) + params[i].size;
         }
     }
+    total_size_of_param = parsec_dtd_value_slot_start(total_size_of_param);
     int action_mask_flow_bits = 0;
     while( (action_mask_flow_bits < (int)(sizeof(uint32_t) * CHAR_BIT)) &&
            (((uint32_t)1 << action_mask_flow_bits) < PARSEC_ACTION_RELEASE_LOCAL_DEPS) ) {
@@ -2949,11 +2992,13 @@ parsec_dtd_set_params_of_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *t
     } else if((tile_op_type & PARSEC_GET_OP_TYPE) == PARSEC_REF ) {
         assert(NULL != tile);
         assert(0 < arg_size);
+        *current_val = parsec_dtd_value_slot_cursor(*current_val);
         current_param->pointer_to_tile = (void *)tile;
         *current_val = ((char *)*current_val) + arg_size;
     } else if((tile_op_type & PARSEC_GET_OP_TYPE) == PARSEC_SCRATCH ) {
         assert(0 < arg_size);
         assert(parsec_dtd_task_is_local(this_task));
+        *current_val = parsec_dtd_value_slot_cursor(*current_val);
         if( NULL == tile ) {
             current_param->pointer_to_tile = *current_val;
         } else {
@@ -2967,6 +3012,7 @@ parsec_dtd_set_params_of_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *t
          */
         assert(0 != arg_size);
         assert(parsec_dtd_task_is_local(this_task));
+        *current_val = parsec_dtd_value_slot_cursor(*current_val);
         memcpy(*current_val, (void *)tile, arg_size);
         current_param->pointer_to_tile = *current_val;
         *current_val = ((char *)*current_val) + arg_size;

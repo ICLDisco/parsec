@@ -7,6 +7,7 @@ if( BUILD_PARSEC )
 
   install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/insert_function.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/dtd_task_class_decl.h
     DESTINATION ${PARSEC_INSTALL_INCLUDEDIR}/parsec/interfaces/dtd/)
 
   if( PARSEC_WITH_DEVEL_HEADERS )
