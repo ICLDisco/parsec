@@ -28,6 +28,9 @@ typedef int (*parsec_datatype_module_size_fn_t)(parsec_datatype_t type,
 typedef int (*parsec_datatype_module_extent_fn_t)(parsec_datatype_t type,
                                                   ptrdiff_t *lb,
                                                   ptrdiff_t *extent);
+typedef int (*parsec_datatype_module_true_extent_fn_t)(parsec_datatype_t type,
+                                                       ptrdiff_t *true_lb,
+                                                       ptrdiff_t *true_extent);
 typedef int (*parsec_datatype_module_free_fn_t)(parsec_datatype_t *type);
 typedef int (*parsec_datatype_module_create_contiguous_fn_t)(int count,
                                                              parsec_datatype_t oldtype,
@@ -79,6 +82,8 @@ typedef struct parsec_datatype_module_s {
     /* Optional, may be NULL: see parsec_type_contiguous_in_order(). Without
      * it, broadcast forwards of partial payloads are larger. */
     parsec_datatype_module_contiguous_in_order_fn_t  contiguous_in_order;
+    /* Optional, may be NULL: parsec_type_true_extent() then reports extent. */
+    parsec_datatype_module_true_extent_fn_t          true_extent;
 } parsec_datatype_module_t;
 
 /**
