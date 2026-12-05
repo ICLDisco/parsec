@@ -3404,6 +3404,10 @@ parsec_gpu_task_ring_release(parsec_gpu_task_t *ring)
  * pipeline left to keep busy: a device on its way out. The runtime currently
  * treats that as fatal; draining the rest of the device is a separate recovery
  * problem.
+ *
+ * Returns PARSEC_SUCCESS once the stream has drained. Otherwise the event
+ * could not be recorded or queried, nothing is known about the work still
+ * queued on the stream, and PARSEC_HOOK_RETURN_ERROR is returned.
  */
 static int
 parsec_gpu_stream_quiesce_after_failure(parsec_device_gpu_module_t *gpu_device,
@@ -4032,10 +4036,11 @@ parsec_gpu_task_again_exceeded(parsec_device_gpu_module_t *gpu_device,
  * ring, the ring is returned as the out_task parameter and chained into the
  * next stream by the caller's next invocation of this helper.
  *
- * Beware: this function does not generate errors by itself, instead
- * it propagates upward the return code of the progress function.
- * However, by convention the error code follows the parsec_hook_return_e
- * enum.
+ * Beware: apart from a failed event query (PARSEC_HOOK_RETURN_ERROR with a
+ * NULL out_task) or event record (PARSEC_HOOK_RETURN_ERROR with the task in
+ * out_task), this function does not generate errors by itself, instead it
+ * propagates upward the return code of the progress function. However, by
+ * convention the error code follows the parsec_hook_return_e enum.
  */
 static inline int
 parsec_device_progress_stream( parsec_device_gpu_module_t* gpu_device,
@@ -4105,9 +4110,16 @@ parsec_device_progress_stream( parsec_device_gpu_module_t* gpu_device,
             /* the task can be withdrawn by the system */
             return rc;
         }
-        if( 0 != rc ) {
-            return PARSEC_HOOK_RETURN_AGAIN;
+        if( 0 > rc ) {
+            /* A backend event error is fatal for this device (for example,
+             * CUDA reports an asynchronous illegal-memory-access here).
+             * Retrying the same event forever only floods the log and cannot
+             * make it valid. PARSEC_ERROR and PARSEC_HOOK_RETURN_AGAIN share
+             * the same value, so remap the error at this boundary. */
+            return PARSEC_HOOK_RETURN_ERROR;
         }
+        /* The oldest event is not ready yet. Fall through so that the
+         * remaining event slots of this stream can still be filled. */
     }
 
   grab_a_task:
@@ -4215,7 +4227,23 @@ parsec_device_progress_stream( parsec_device_gpu_module_t* gpu_device,
      * completion path must retry this same stage instead of advancing the task.
      */
     rc = gpu_device->event_record(gpu_device, stream, stream->start);
-    assert(PARSEC_SUCCESS == rc);
+    if( PARSEC_SUCCESS != rc ) {
+        /* Without its event, the completion of the work just queued cannot be
+         * tracked: the slot would still hold the event of an older submission,
+         * and hand the task back before its work is done. Fail the task as if
+         * its hook had failed after queueing work: hand it back with ERROR.
+         * On its way to disabling the device the manager tries to drain the
+         * stream, which needs one more event. If that fails too, it cannot
+         * know that the work queued here has stopped, so it leaves the
+         * device copies of the task in place rather than clean them out.
+         */
+        rc = task->last_status = PARSEC_HOOK_RETURN_ERROR;
+#if defined(PARSEC_PROF_TRACE)
+        parsec_gpu_profile_exec_ring_end(stream, task);
+#endif
+        *out_task = task;
+        return rc;
+    }
     stream->tasks[stream->start] = task;
     stream->start = (stream->start + 1) % stream->max_events;
     PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
@@ -4356,9 +4384,13 @@ parsec_gpu_stage_result_sort(int rc,
     }
 }
 
-/* Release the tasks in @p ring that a data movement stage withdrew from the
- * device while other tasks it returns keep this thread managing the device, so
- * the outstanding count cannot drop to zero here.
+/* Release the wrappers of the tasks in @p ring, and take them off the
+ * manager's outstanding count, when a data movement stage does not hand them
+ * to the manager: the tasks it withdrew from the device, and, when the stage
+ * also returns failed tasks, the ones that completed it, which go no further
+ * because the device is about to be disabled. Other tasks the stage returns
+ * keep this thread managing the device, so the outstanding count cannot drop
+ * to zero here.
  */
 static void
 parsec_gpu_release_withdrawn_tasks(parsec_device_gpu_module_t *gpu_device,
@@ -4387,8 +4419,9 @@ parsec_gpu_release_withdrawn_tasks(parsec_device_gpu_module_t *gpu_device,
  * Every call either completes the oldest event of the stream, or submits a
  * single ring, so that the caller progresses all stages evenly.
  *
- * Beware: this function does not generate errors by itself, instead it
- * propagates upward the return codes of the progress function.
+ * Beware: apart from a failed event query or event record, this function does
+ * not generate errors by itself, instead it propagates upward the return codes
+ * of the progress function.
  *
  * @returns
  *   PARSEC_HOOK_RETURN_DONE: *out_task is the ring of tasks that completed the
@@ -4397,9 +4430,9 @@ parsec_gpu_release_withdrawn_tasks(parsec_device_gpu_module_t *gpu_device,
  *                             device, and no task completed the stage.
  *   PARSEC_HOOK_RETURN_NEXT: tasks were delayed because of physical constraints,
  *                            and no task completed the stage. *out_task is NULL.
- *   PARSEC_HOOK_RETURN_AGAIN: the stream could not be queried. *out_task is NULL.
  *   PARSEC_HOOK_RETURN_ERROR or PARSEC_HOOK_RETURN_DISABLE: *out_task is the
- *                             ring of tasks that failed.
+ *                             ring of tasks that failed, or NULL if the stream
+ *                             could not be queried (always ERROR).
  */
 static int
 parsec_device_progress_stream_batch( parsec_device_gpu_module_t* gpu_device,
@@ -4467,9 +4500,14 @@ parsec_device_progress_stream_batch( parsec_device_gpu_module_t* gpu_device,
                 }
                 goto complete;
             }
-        } else if( 0 != rc ) {
-            return PARSEC_HOOK_RETURN_AGAIN;
+        } else if( 0 > rc ) {
+            /* As in parsec_device_progress_stream(): a backend event error is
+             * fatal for this device, and PARSEC_ERROR must not reach the
+             * caller as PARSEC_HOOK_RETURN_AGAIN, which has the same value. */
+            return PARSEC_HOOK_RETURN_ERROR;
         }
+        /* Otherwise the oldest event is not ready yet: fall through to fill
+         * the remaining event slots of this stream. */
     }
 
     if( NULL != stream->tasks[stream->start] ) {  /* no room on the stream */
@@ -4522,9 +4560,23 @@ parsec_device_progress_stream_batch( parsec_device_gpu_module_t* gpu_device,
                                          &error_ring, &error_rc);
         }
     }
+    if( (NULL != event_ring) &&
+        (PARSEC_SUCCESS != gpu_device->event_record(gpu_device, stream, stream->start)) ) {
+        /* Without their event, the completion of the work the tasks queued
+         * cannot be tracked, see parsec_device_progress_stream(). Fail them all
+         * with ERROR: the manager cleans them out only if it can drain the
+         * stream, and otherwise leaves their device copies in place. This
+         * is a device failure, so it overrides a DISABLE seen earlier.
+         */
+        error_rc = PARSEC_HOOK_RETURN_ERROR;
+        for( iter = event_ring; NULL != iter; iter = next ) {
+            next = parsec_gpu_task_ring_pop(iter);
+            parsec_gpu_stage_result_sort(PARSEC_HOOK_RETURN_ERROR, iter, &done_ring,
+                                         &async_ring, &error_ring, &error_rc);
+        }
+        event_ring = NULL;
+    }
     if( NULL != event_ring ) {
-        rc = gpu_device->event_record(gpu_device, stream, stream->start);
-        assert(PARSEC_SUCCESS == rc);
         stream->tasks[stream->start] = event_ring;
         stream->start = (stream->start + 1) % stream->max_events;
         PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
@@ -4541,6 +4593,19 @@ parsec_device_progress_stream_batch( parsec_device_gpu_module_t* gpu_device,
         parsec_gpu_stream_push_pending(stream, iter);
     }
     if( NULL != error_ring ) {
+        /* Only the failed tasks go back, and the manager disables the device
+         * and settles nothing but that ring. So give back here the wrappers
+         * of the tasks that completed the stage or were withdrawn along with
+         * them, and take them off the outstanding count, which the failed ring
+         * keeps above zero. The tasks that completed go no further: the
+         * scheduler treats the failure of a device as fatal.
+         */
+        if( NULL != async_ring ) {
+            parsec_gpu_release_withdrawn_tasks(gpu_device, async_ring);
+        }
+        if( NULL != done_ring ) {
+            parsec_gpu_release_withdrawn_tasks(gpu_device, done_ring);
+        }
         /* Hand the failed tasks back. Whether this is terminal is the manager's
          * call, and so is draining the stream: a DISABLE the manager can retry
          * elsewhere must not cost the device a full stop. */
@@ -5929,6 +5994,7 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
     int completed_transfers = 0;  /* transfers completed here, each counted at creation */
     int nb_evacuations = 0;
     int failed_batch_staged = 1;
+    int failed_stream_drained = 1;  /* the work queued on failed_stream is known to have stopped */
     parsec_hook_return_t failure_status = PARSEC_HOOK_RETURN_DISABLE;
 #if defined(PARSEC_DEBUG_NOISIER)
     char tmp[MAX_TASK_STRLEN];
@@ -6342,7 +6408,8 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
 
  disable_gpu:
     /* The scheduler currently treats device failure as fatal. Clean the batch
-     * that observed the failure before propagating its terminal status.
+     * that observed the failure, if its stream can be drained, and release it
+     * before propagating its terminal status.
      */
     if( NULL != failed_stream ) {
         /* The hook that failed may have queued work before it did, and the
@@ -6350,7 +6417,8 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
          * the one place the manager owes a full stop: the device is going away,
          * so there is no pipeline left for it to keep busy.
          */
-        (void)parsec_gpu_stream_quiesce_after_failure(gpu_device, failed_stream);
+        failed_stream_drained =
+            (PARSEC_SUCCESS == parsec_gpu_stream_quiesce_after_failure(gpu_device, failed_stream));
     }
     if( NULL != failed_batch ) {
         /* Only a batch that reached the device pipeline owns device copies.
@@ -6358,9 +6426,21 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
          * device copy installed by stage-in; on a task that never got that far
          * it is still the host copy, and detaching that from this device index
          * would corrupt the original.
+         *
+         * Nor can the copies be cleaned out while the stream may still write
+         * into them. When the stream could not be drained, typically because
+         * recording an event fails on this device, leave them as they are:
+         * still held by the failed tasks, so the device never hands them out
+         * again. This leaks them, which is the only safe choice on a path the
+         * scheduler treats as fatal.
          */
-        if( failed_batch_staged ) {
+        if( failed_batch_staged && failed_stream_drained ) {
             parsec_device_kernel_cleanout_ring(gpu_device, es, failed_batch);
+        } else if( failed_batch_staged ) {
+            parsec_warning("GPU[%d:%s]: stream %s could not be drained after the failure; "
+                           "the device copies of the failed tasks are left in place",
+                           gpu_device->super.device_index, gpu_device->super.name,
+                           failed_stream->name);
         }
         released_tasks = parsec_gpu_task_ring_release(failed_batch);
         /* The wrappers are gone, so they must also leave the manager's

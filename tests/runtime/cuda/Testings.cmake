@@ -48,6 +48,15 @@ if(PARSEC_HAVE_CUDA)
   if(TARGET cuda_rtt)
     parsec_addtest_cmd(runtime/cuda/rtt:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/cuda_rtt -g 1 -l 10 -m 4096 -- --mca device_cuda_enabled 1 --mca device_show_statistics 1)
   endif()
+  if(TARGET gpu_body_error)
+    # The device takes a task whose body failed off itself, so the task comes
+    # back from its hook with no device. The run must stop in parsec_fatal(),
+    # whose message names the task class. The regular expression makes ctest
+    # ignore the exit code of parsec_fatal(); a signal still fails the test.
+    parsec_addtest_cmd(runtime/cuda/gpu_body_error:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_body_error --mca device_cuda_enabled 1)
+    set_tests_properties(runtime/cuda/gpu_body_error:gpu PROPERTIES
+                         PASS_REGULAR_EXPRESSION "Executing task of class FAILING failed with parsec_hook_return_t error")
+  endif()
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/ptg_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
