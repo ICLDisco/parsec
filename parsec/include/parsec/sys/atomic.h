@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009-2022 The University of Tennessee and The University
+ * Copyright (c) 2009-2026 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  */
@@ -241,6 +241,32 @@ __int128_t parsec_atomic_fetch_dec_int128(volatile __int128_t* l)
 #      endif
 #    endif
 #  endif  /* defined(PARSEC_HAVE_INT128) */
+
+/* Load */
+
+/* Read a location that other threads change with the operations above. The
+ * load is atomic and orders nothing else (a relaxed load): it returns a value
+ * the location held, never a torn one, and the compiler neither merges it
+ * with another load nor hoists it out of a loop. It is not a data race with
+ * the atomic operations of the same backend, which a plain or volatile read
+ * is for the C11 one.
+ *
+ * A backend without a load of its own gets the builtin of the compiler when
+ * there is one. Otherwise it gets an atomic addition of zero, built from its
+ * own operations: atomic on every backend, but it writes the cache line.
+ */
+#  if !defined(PARSEC_ATOMIC_HAS_ATOMIC_LOAD_INT32)
+#    define PARSEC_ATOMIC_HAS_ATOMIC_LOAD_INT32
+ATOMIC_STATIC_INLINE
+int32_t parsec_atomic_load_int32(volatile int32_t* l)
+{
+#    if defined(__clang__) || (defined(__GNUC__) && ((__GNUC__ > 4) || ((4 == __GNUC__) && (__GNUC_MINOR__ >= 7))))
+    return __atomic_load_n(l, __ATOMIC_RELAXED);
+#    else
+    return parsec_atomic_fetch_add_int32(l, 0);
+#    endif
+}
+#  endif  /* !defined(PARSEC_ATOMIC_HAS_ATOMIC_LOAD_INT32) */
 
 /* Locks */
 

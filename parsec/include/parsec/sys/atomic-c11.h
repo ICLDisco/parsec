@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016-2024 The University of Tennessee and The University
+ * Copyright (c) 2016-2026 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  */
@@ -66,6 +66,16 @@ void parsec_atomic_rmb(void)
     parsec_mfence();
 #endif
  }
+
+/* Load */
+
+#define PARSEC_ATOMIC_HAS_ATOMIC_LOAD_INT32
+ATOMIC_STATIC_INLINE
+int32_t parsec_atomic_load_int32(volatile int32_t* location)
+{
+    return atomic_load_explicit( (_Atomic int32_t*)location,
+                                 PARSEC_ATOMIC_STDC_DEFAULT_MEMORDER );
+}
 
 /* Compare and Swap */
 
