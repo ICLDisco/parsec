@@ -77,6 +77,56 @@ jobs:
         name: CMake-error-log
         path: CMakeFiles/CMakeError.log
 
+  # Without MPI the local communication engine (comm/local) is the one built
+  # and selected, and every job above has MPI, so none of them covers it. Run
+  # the whole test suite, it is cheap.
+  no_mpi:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type : [ Debug, Release ]
+    name: "${{matrix.build_type}} Shared=ON Profile=OFF cpu no-MPI"
+    runs-on: [ "cpu", self-hosted ]
+    env:
+      BUILD_TYPE:  ${{matrix.build_type}}
+      SHARED_TYPE: ON
+      PROFILING:   OFF
+      DEVICE: cpu
+      NO_MPI: ON
+      SETUP: ${{github.workspace}}/.github/CI/env_setup.sh
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Build Environment ${{ runner.os }}
+      run: |
+            source $SETUP
+            cmake -E make_directory build
+
+    - name: Configure CMake
+      working-directory: build
+      run: |
+           source $SETUP
+           cmake $GITHUB_WORKSPACE $BUILD_CONFIG
+
+    - name: Build
+      working-directory: build
+      run: |
+           source $SETUP
+           cmake --build .
+
+    - name: Install
+      working-directory: build
+      run: |
+           source $SETUP
+           cmake --build . --target install
+
+    - name: Test
+      working-directory: build
+      run: |
+           source $SETUP
+           ctest --output-on-failure
+
   # Compile all the profiling substrates (binary, OTF2, NVTX, Score-P) and run
   # the profiling tests that use them, the jobs above only build the binary
   # format.
