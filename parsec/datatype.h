@@ -181,6 +181,18 @@ int parsec_type_contiguous_in_order(parsec_datatype_t dtt);
  *         PARSEC_ERR_NOT_SUPPORTED if name holds the handle instead.
  */
 int parsec_type_get_name(parsec_datatype_t type, char *name, size_t size);
+
+/**
+ * Routine to give a datatype a name, which parsec_type_get_name() then returns.
+ * It is a help for debugging and no more: a backend that cannot keep names
+ * ignores the request, and one with a limit on their length keeps the front of
+ * the name.
+ * @param[in] type datatype
+ * @param[in] name NUL-terminated name
+ * @return PARSEC_SUCCESS if the backend kept the name,
+ *         PARSEC_ERR_NOT_SUPPORTED if it did not, which is not worth reporting.
+ */
+int parsec_type_set_name(parsec_datatype_t type, const char *name);
 END_C_DECLS
 
 /** @} */
