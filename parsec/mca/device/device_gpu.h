@@ -233,6 +233,11 @@ struct parsec_gpu_task_s {
             uint64_t                       last_data_check_epoch;
             uint32_t                       nb_flows;
             parsec_gpu_flow_info_t        *flow_info;
+            /* The data a command keeps alive until the manager has acted on it
+             * (PARSEC_GPU_TASK_TYPE_D2D_COMPLETE). The copy the command names can
+             * be detached from its data in the meantime, when the DSL is done with
+             * the data, and the command has to find its way back to it. */
+            parsec_data_t                 *kept_data;
         };
         struct {
             parsec_data_copy_t            *copy;

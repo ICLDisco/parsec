@@ -3726,6 +3726,12 @@ parsec_device_send_transfercomplete_cmd_to_device(parsec_data_copy_t *copy,
     gpu_task->flow_info[0].source = NULL;
     gpu_task->stage_in  = parsec_default_gpu_stage_in;
     gpu_task->stage_out = parsec_default_gpu_stage_out;
+    /* The sender holds a reader of the copy, so the copy is still attached to its
+     * data and the data is in use. Once the sender is done it may be the last user:
+     * the DSL can destroy the data, which detaches its copies, before the manager
+     * gets to this command. Keep the data until then. */
+    gpu_task->kept_data = copy->original;
+    if( NULL != gpu_task->kept_data ) PARSEC_OBJ_RETAIN(gpu_task->kept_data);
     gpu_task->ec->data[0].data_in = copy;  /* We need to set not-null in data_in, so that the fake flow is
                                             * not ignored when popping the data from the fake task */
     gpu_task->ec->data[0].data_out = copy; /* We "free" data[i].data_out if its readers reaches 0 */
@@ -5247,6 +5253,39 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
             if( gpu_task->pushout & (1U << i) ) how_many++;
         }
         return how_many;
+    }
+
+    if (gpu_task->task_type == PARSEC_GPU_TASK_TYPE_D2D_COMPLETE) {
+        /* Hand back the reader the sender left on the copy. The copy may have
+         * been detached from its data since the command was queued, which is why
+         * the data comes from the command and not from the copy. */
+        parsec_data_t *kept_data = gpu_task->kept_data;
+        int current_readers;
+
+        gpu_copy = this_task->data[0].data_out;
+        gpu_task->kept_data = NULL;
+        /* A copy with no data was detached before the command was made, and
+         * nothing is left to protect it from. */
+        if( NULL != kept_data ) parsec_atomic_lock(&kept_data->lock);
+        current_readers = parsec_device_flow_release_data_out(gpu_device, gpu_task, 0, 1);
+        assert(current_readers >= 0);
+        if( (current_readers < 0) || (0 != current_readers) ||
+            (0 == (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED)) ) {
+            if( NULL != kept_data ) {
+                parsec_atomic_unlock(&kept_data->lock);
+                PARSEC_OBJ_RELEASE(kept_data);
+            }
+            return 0;
+        }
+        gpu_device->data_avail_epoch++;
+        if( NULL != kept_data ) {
+            parsec_atomic_unlock(&kept_data->lock);
+            /* Losing its last reader is the moment a self-contained input can be
+             * seen to have run out of uses (see below). The command's reference
+             * is the one the call needs, and gives back. */
+            parsec_data_release_self_contained_data_ext(kept_data, 1);
+        }
+        return 0;
     }
 
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
