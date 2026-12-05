@@ -245,6 +245,16 @@ comm_mpi_datatype_get_name(parsec_datatype_t type, char *name, size_t size)
     return PARSEC_SUCCESS;
 }
 
+static int
+comm_mpi_datatype_set_name(parsec_datatype_t type, const char *name)
+{
+    char mpi_name[MPI_MAX_OBJECT_NAME];
+
+    /* Names longer than MPI accepts are cut, not refused. */
+    snprintf(mpi_name, sizeof(mpi_name), "%s", name);
+    return (MPI_SUCCESS == MPI_Type_set_name(type, mpi_name)) ? PARSEC_SUCCESS : PARSEC_ERR_NOT_SUPPORTED;
+}
+
 const parsec_datatype_module_t parsec_comm_mpi_datatype_module = {
     .size                 = comm_mpi_datatype_size,
     .extent               = comm_mpi_datatype_extent,
@@ -259,4 +269,5 @@ const parsec_datatype_module_t parsec_comm_mpi_datatype_module = {
     .contiguous           = comm_mpi_datatype_contiguous,
     .contiguous_in_order  = comm_mpi_datatype_contiguous_in_order,
     .get_name             = comm_mpi_datatype_get_name,
+    .set_name             = comm_mpi_datatype_set_name,
 };

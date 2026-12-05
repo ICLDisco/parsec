@@ -229,3 +229,13 @@ parsec_type_get_name(parsec_datatype_t type, char *name, size_t size)
     snprintf(name, size, "0x%" PRIxPTR, (uintptr_t)type);
     return PARSEC_ERR_NOT_SUPPORTED;
 }
+
+int
+parsec_type_set_name(parsec_datatype_t type, const char *name)
+{
+    if( (NULL == parsec_datatype_selected_module) ||
+        (NULL == parsec_datatype_selected_module->set_name) ) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    return parsec_datatype_selected_module->set_name(type, name);
+}
