@@ -27,11 +27,14 @@
  *   PARSEC_DTD_DECLARE_TASK_CLASS(zgemm, ZGEMM_PARAMS);
  *
  * Each entry is (KIND, TYPE, NAME, CLASS_FLAGS):
- *   KIND        one of VALUE, REF, SCRATCH, INPUT, INOUT, OUTPUT
+ *   KIND        one of VALUE, INFO, REF, SCRATCH, INPUT, INOUT, OUTPUT.
+ *               INFO is a VALUE that is also saved in the profile of the task
+ *               (PARSEC_PROFILE_INFO), under its NAME.
  *   TYPE        the C type of the scalar, or the element type of the tile
  *   NAME        the field name, used identically at insertion and in the body
  *   CLASS_FLAGS flags fixed for every task of the class, e.g. PARSEC_AFFINITY
- *               or PARSEC_DONT_TRACK; 0 for none
+ *               or PARSEC_DONT_TRACK; 0 for none. See FLAGS below for which
+ *               are accepted where.
  *
  *
  * READING THE PARAMETERS BACK
@@ -86,7 +89,18 @@
  *
  * The sizes handed to the task class are the true sizes of the types, so a
  * class declared here can still be read with parsec_dtd_unpack_args(), shows
- * its values in debug output, and can use PARSEC_PROFILE_INFO.
+ * its values in debug output, and can save a parameter in the profile (kind
+ * INFO).
+ *
+ * NAME##_values_t is for in-place access only. It ends in one extra member, so
+ * that the offset of the end of the fields can be checked, and that member makes
+ * sizeof(NAME##_values_t) larger than the value block the runtime allocated.
+ * Use the pointer from NAME##_values() to read the fields, and never copy the
+ * whole struct (assigning it, passing it by value, memcpy of its sizeof): that
+ * reads past the end of the block. When a private copy is wanted, use
+ * NAME##_unpack(), which copies the fields one by one into a NAME##_body_t, or
+ * copy the fields you need. NAME##_values() returns NULL when the class has no
+ * by-value parameter, and for a task that is not local to this rank.
  *
  * This is the reason the parameter list has to be written once: the struct the
  * body reads and the sizes the runtime was given come out of the same list, so
@@ -95,10 +109,20 @@
  *
  * FLAGS
  *
- * The CLASS_FLAGS of an entry are fixed for every task of the class and may
- * hold PARSEC_AFFINITY, PARSEC_DONT_TRACK, PARSEC_PUSHOUT or PARSEC_PULLIN.
- * PARSEC_AFFINITY is only meaningful on a flow, or on a VALUE the size of an
- * int that holds a rank; it is rejected at compile time on a REF or a SCRATCH.
+ * The CLASS_FLAGS of an entry are fixed for every task of the class, and what
+ * an entry may hold depends on its kind. Anything else is a compile-time error
+ * naming the parameter:
+ *
+ *   INPUT, INOUT, OUTPUT   PARSEC_AFFINITY, PARSEC_DONT_TRACK, PARSEC_PUSHOUT,
+ *                          PARSEC_PULLIN
+ *   VALUE, INFO            PARSEC_AFFINITY, and then the type must be an integer
+ *                          type (or enum) of sizeof(int) bytes, because the
+ *                          runtime reads the rank of the task from it as an int
+ *   REF, SCRATCH           none
+ *
+ * The profile and region bits are not flags to be given here: the profile is
+ * asked for with the INFO kind, and the arena index is the one given to
+ * NAME_task_class_new().
  *
  * The NAME##_flags member of the insertion struct is for the same four flags,
  * applied to a single insertion. It is combined with the class flags, and the
@@ -111,7 +135,6 @@
  *   - one arena/region index is applied to every flow of the class;
  *   - SCRATCH is fixed-size (sizeof(TYPE)). Runtime-sized scratch needs a
  *     count expression that parsec_dtd_create_task_class() cannot take;
- *   - PARSEC_PROFILE_INFO is not exposed by the declaration list;
  *   - PARSEC_DTD_UNPACK_LOCALS can be used once per scope: two uses in the
  *     same scope declare the same helper names. Use one of the other two
  *     styles for the second class, or open a block.
@@ -176,6 +199,7 @@ BEGIN_C_DECLS
 /* Field in the insertion argument struct. The runtime copies sizeof(TYPE)
  * bytes out of it, so it needs no widening. */
 #define PARSEC_DTD__ARG_FIELD_VALUE(TYPE, NAME)   TYPE NAME;
+#define PARSEC_DTD__ARG_FIELD_INFO(TYPE, NAME)    TYPE NAME;
 #define PARSEC_DTD__ARG_FIELD_REF(TYPE, NAME)     TYPE *NAME;
 #define PARSEC_DTD__ARG_FIELD_SCRATCH(TYPE, NAME) /* runtime allocated, nothing to pass */
 #define PARSEC_DTD__ARG_FIELD_INPUT(TYPE, NAME)   parsec_dtd_tile_t *NAME; int NAME##_flags;
@@ -185,6 +209,7 @@ BEGIN_C_DECLS
 /* Field in the value block. Flows are not in it: their address is not known
  * until the task is scheduled. */
 #define PARSEC_DTD__VAL_FIELD_VALUE(TYPE, NAME)   PARSEC_DTD__SLOT(TYPE, NAME)
+#define PARSEC_DTD__VAL_FIELD_INFO(TYPE, NAME)    PARSEC_DTD__SLOT(TYPE, NAME)
 #define PARSEC_DTD__VAL_FIELD_REF(TYPE, NAME)     PARSEC_DTD__SLOT(TYPE *, NAME)
 #define PARSEC_DTD__VAL_FIELD_SCRATCH(TYPE, NAME) PARSEC_DTD__SLOT(TYPE, NAME)
 #define PARSEC_DTD__VAL_FIELD_INPUT(TYPE, NAME)
@@ -194,6 +219,7 @@ BEGIN_C_DECLS
 /* Bytes the kind takes in the value block, slot included. This is what the
  * runtime's layout adds up to, and so what NAME##_values_t must add up to. */
 #define PARSEC_DTD__VAL_BYTES_VALUE(TYPE)   PARSEC_DTD__SLOT_SIZE(TYPE)
+#define PARSEC_DTD__VAL_BYTES_INFO(TYPE)    PARSEC_DTD__SLOT_SIZE(TYPE)
 #define PARSEC_DTD__VAL_BYTES_REF(TYPE)     PARSEC_DTD__SLOT_SIZE(TYPE *)
 #define PARSEC_DTD__VAL_BYTES_SCRATCH(TYPE) PARSEC_DTD__SLOT_SIZE(TYPE)
 #define PARSEC_DTD__VAL_BYTES_INPUT(TYPE)   0
@@ -207,6 +233,7 @@ BEGIN_C_DECLS
 
 /* Field in the flows struct, and the fetch that fills it. */
 #define PARSEC_DTD__FLOW_FIELD_VALUE(TYPE, NAME)
+#define PARSEC_DTD__FLOW_FIELD_INFO(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FIELD_REF(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FIELD_SCRATCH(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FIELD_INPUT(TYPE, NAME)   TYPE *NAME;
@@ -214,6 +241,7 @@ BEGIN_C_DECLS
 #define PARSEC_DTD__FLOW_FIELD_OUTPUT(TYPE, NAME)  TYPE *NAME;
 
 #define PARSEC_DTD__FLOW_FETCH_VALUE(TYPE, NAME)
+#define PARSEC_DTD__FLOW_FETCH_INFO(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_REF(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_SCRATCH(TYPE, NAME)
 #define PARSEC_DTD__FLOW_FETCH_INPUT(TYPE, NAME)                                \
@@ -227,6 +255,7 @@ BEGIN_C_DECLS
  * copy that lives on the device the task was scheduled on; a scratch as a
  * pointer to its slot in the task's own value block. */
 #define PARSEC_DTD__BODY_FIELD_VALUE(TYPE, NAME)   TYPE NAME;
+#define PARSEC_DTD__BODY_FIELD_INFO(TYPE, NAME)    TYPE NAME;
 #define PARSEC_DTD__BODY_FIELD_REF(TYPE, NAME)     TYPE *NAME;
 #define PARSEC_DTD__BODY_FIELD_SCRATCH(TYPE, NAME) TYPE *NAME;
 #define PARSEC_DTD__BODY_FIELD_INPUT(TYPE, NAME)   TYPE *NAME;
@@ -235,6 +264,7 @@ BEGIN_C_DECLS
 
 /* Same, read out of the value block and the flows. */
 #define PARSEC_DTD__BODY_READ_VALUE(TYPE, NAME)   values__->NAME
+#define PARSEC_DTD__BODY_READ_INFO(TYPE, NAME)    values__->NAME
 #define PARSEC_DTD__BODY_READ_REF(TYPE, NAME)     values__->NAME
 #define PARSEC_DTD__BODY_READ_SCRATCH(TYPE, NAME) &values__->NAME
 #define PARSEC_DTD__BODY_READ_INPUT(TYPE, NAME)   flows__.NAME
@@ -243,6 +273,7 @@ BEGIN_C_DECLS
 
 /* Operation type recorded in the task class. */
 #define PARSEC_DTD__OP_VALUE    PARSEC_VALUE
+#define PARSEC_DTD__OP_INFO     (PARSEC_VALUE | PARSEC_PROFILE_INFO)
 #define PARSEC_DTD__OP_REF      PARSEC_VALUE
 #define PARSEC_DTD__OP_SCRATCH  PARSEC_SCRATCH
 #define PARSEC_DTD__OP_INPUT    PARSEC_INPUT
@@ -252,6 +283,7 @@ BEGIN_C_DECLS
 /* Only flows carry an arena/region index, and only flows are passed by
  * reference rather than occupying a slot in the value block. */
 #define PARSEC_DTD__ARENA_VALUE(A)   0
+#define PARSEC_DTD__ARENA_INFO(A)    0
 #define PARSEC_DTD__ARENA_REF(A)     0
 #define PARSEC_DTD__ARENA_SCRATCH(A) 0
 #define PARSEC_DTD__ARENA_INPUT(A)   (A)
@@ -260,25 +292,34 @@ BEGIN_C_DECLS
 
 /* The size declared to the task class is the true size of the value. */
 #define PARSEC_DTD__CLASS_SIZE_VALUE(TYPE)   ((int)sizeof(TYPE))
+#define PARSEC_DTD__CLASS_SIZE_INFO(TYPE)    ((int)sizeof(TYPE))
 #define PARSEC_DTD__CLASS_SIZE_REF(TYPE)     ((int)sizeof(TYPE *))
 #define PARSEC_DTD__CLASS_SIZE_SCRATCH(TYPE) ((int)sizeof(TYPE))
 #define PARSEC_DTD__CLASS_SIZE_INPUT(TYPE)   ((int)PASSED_BY_REF)
 #define PARSEC_DTD__CLASS_SIZE_INOUT(TYPE)   ((int)PASSED_BY_REF)
 #define PARSEC_DTD__CLASS_SIZE_OUTPUT(TYPE)  ((int)PASSED_BY_REF)
 
+/* The flags a data flow accepts, whether given to the class or to one
+ * insertion. The profile bit and the region and operation bits are deliberately
+ * not among them: the first is asked for with the INFO kind, the others are the
+ * arena index and the kind of the parameter. */
+#define PARSEC_DTD__FLOW_FLAGS                                                  \
+    ((int)(PARSEC_AFFINITY | PARSEC_DONT_TRACK | PARSEC_PUSHOUT | PARSEC_PULLIN))
+
 /* Per-insertion flags are combined with the class flags, whose low 16 bits are
- * the arena index. A region index or an operation type put here would be
- * mixed into them. */
+ * the arena index. A region index, an operation type or a profile bit put here
+ * would be mixed into them. */
 static inline int
 parsec_dtd__insertion_flags(int flags)
 {
-    assert(0 == (flags & (PARSEC_GET_REGION_INFO | PARSEC_GET_OP_TYPE)));
+    assert(0 == (flags & ~PARSEC_DTD__FLOW_FLAGS));
     return flags;
 }
 
 /* The (flags, pointer) pair the insertion vararg list expects. Per-insertion
  * flags exist only for flows; the class-level flags live in the task class. */
 #define PARSEC_DTD__INSERT_ARG_VALUE(TYPE, NAME)   PARSEC_DTD_EMPTY_FLAG, &args->NAME,
+#define PARSEC_DTD__INSERT_ARG_INFO(TYPE, NAME)    PARSEC_DTD_EMPTY_FLAG, &args->NAME,
 #define PARSEC_DTD__INSERT_ARG_REF(TYPE, NAME)     PARSEC_DTD_EMPTY_FLAG, &args->NAME,
 #define PARSEC_DTD__INSERT_ARG_SCRATCH(TYPE, NAME) PARSEC_DTD_EMPTY_FLAG, NULL,
 #define PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)                                \
@@ -288,18 +329,46 @@ parsec_dtd__insertion_flags(int flags)
 #define PARSEC_DTD__INSERT_ARG_OUTPUT(TYPE, NAME)                               \
     PARSEC_DTD__INSERT_ARG_INPUT(TYPE, NAME)
 
-/* Compile-time checks on one entry. An affinity read from a REF would be the
- * low bits of the pointer, and a SCRATCH has no value to read. */
-#define PARSEC_DTD__CHECK_VALUE(TYPE, NAME, FLAGS)
+/* Whether TYPE is an integer type, which is what a rank is read from. The
+ * builtin accepts any complete type, a struct included, so this can be
+ * evaluated for every VALUE whether or not it carries an affinity. Integer,
+ * character, enumeration and boolean types are classes 1 to 4. Where the
+ * builtin does not exist the size alone is checked. */
+#if defined(__GNUC__)
+#define PARSEC_DTD__IS_INTEGRAL(TYPE)                                           \
+    (1 <= __builtin_classify_type(*(TYPE *)0) &&                                \
+     4 >= __builtin_classify_type(*(TYPE *)0))
+#else
+#define PARSEC_DTD__IS_INTEGRAL(TYPE) 1
+#endif
+
+/* Compile-time checks on one entry, each naming the parameter. The runtime
+ * reads the rank of a task out of a VALUE as an int; out of a REF it would be
+ * the low bits of the pointer, and a SCRATCH has no value to read. */
+#define PARSEC_DTD__CHECK_BY_VALUE(TYPE, NAME, FLAGS)                           \
+    PARSEC_DTD__STATIC_ASSERT(0 == (((int)(FLAGS)) & ~((int)PARSEC_AFFINITY)),  \
+        "DTD parameter " #NAME ": a VALUE or INFO accepts only PARSEC_AFFINITY"); \
+    PARSEC_DTD__STATIC_ASSERT(0 == (((int)(FLAGS)) & (int)PARSEC_AFFINITY) ||   \
+        (sizeof(TYPE) == sizeof(int) && PARSEC_DTD__IS_INTEGRAL(TYPE)),         \
+        "DTD parameter " #NAME ": PARSEC_AFFINITY on a VALUE or INFO needs an " \
+        "integer type of sizeof(int) bytes, the runtime reads a rank from it");
+#define PARSEC_DTD__CHECK_VALUE(TYPE, NAME, FLAGS)                              \
+    PARSEC_DTD__CHECK_BY_VALUE(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_INFO(TYPE, NAME, FLAGS)                               \
+    PARSEC_DTD__CHECK_BY_VALUE(TYPE, NAME, FLAGS)
 #define PARSEC_DTD__CHECK_REF(TYPE, NAME, FLAGS)                                \
-    PARSEC_DTD__STATIC_ASSERT(0 == ((FLAGS) & PARSEC_AFFINITY),                 \
-        "PARSEC_AFFINITY cannot be given to a REF parameter: " #NAME);
+    PARSEC_DTD__STATIC_ASSERT(0 == ((int)(FLAGS)),                              \
+        "DTD parameter " #NAME ": a REF accepts no flag");
 #define PARSEC_DTD__CHECK_SCRATCH(TYPE, NAME, FLAGS)                            \
-    PARSEC_DTD__STATIC_ASSERT(0 == ((FLAGS) & PARSEC_AFFINITY),                 \
-        "PARSEC_AFFINITY cannot be given to a SCRATCH parameter: " #NAME);
-#define PARSEC_DTD__CHECK_INPUT(TYPE, NAME, FLAGS)
-#define PARSEC_DTD__CHECK_INOUT(TYPE, NAME, FLAGS)
-#define PARSEC_DTD__CHECK_OUTPUT(TYPE, NAME, FLAGS)
+    PARSEC_DTD__STATIC_ASSERT(0 == ((int)(FLAGS)),                              \
+        "DTD parameter " #NAME ": a SCRATCH accepts no flag");
+#define PARSEC_DTD__CHECK_FLOW(TYPE, NAME, FLAGS)                               \
+    PARSEC_DTD__STATIC_ASSERT(0 == (((int)(FLAGS)) & ~PARSEC_DTD__FLOW_FLAGS),  \
+        "DTD parameter " #NAME ": a data flow accepts only PARSEC_AFFINITY, "   \
+        "PARSEC_DONT_TRACK, PARSEC_PUSHOUT and PARSEC_PULLIN");
+#define PARSEC_DTD__CHECK_INPUT(TYPE, NAME, FLAGS)  PARSEC_DTD__CHECK_FLOW(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_INOUT(TYPE, NAME, FLAGS)  PARSEC_DTD__CHECK_FLOW(TYPE, NAME, FLAGS)
+#define PARSEC_DTD__CHECK_OUTPUT(TYPE, NAME, FLAGS) PARSEC_DTD__CHECK_FLOW(TYPE, NAME, FLAGS)
 
 /*
  * Per-entry expansions used by PARSEC_DTD_DECLARE_TASK_CLASS.
@@ -328,10 +397,21 @@ parsec_dtd__insertion_flags(int flags)
 #define PARSEC_DTD__EMIT_BODY_ASSIGN(KIND, TYPE, NAME, FLAGS) \
     body->NAME = PARSEC_DTD__BODY_READ_##KIND(TYPE, NAME);
 
-/* parsec_dtd_create_task_class() reads (int size, int op) pairs. */
+/* parsec_dtd_create_task_class() reads (int size, int op) pairs, and a
+ * PARSEC_PROFILE_INFO op is followed by the name the value goes by in the
+ * profile. */
+#define PARSEC_DTD__CLASS_EXTRA_VALUE(NAME)
+#define PARSEC_DTD__CLASS_EXTRA_INFO(NAME)    #NAME,
+#define PARSEC_DTD__CLASS_EXTRA_REF(NAME)
+#define PARSEC_DTD__CLASS_EXTRA_SCRATCH(NAME)
+#define PARSEC_DTD__CLASS_EXTRA_INPUT(NAME)
+#define PARSEC_DTD__CLASS_EXTRA_INOUT(NAME)
+#define PARSEC_DTD__CLASS_EXTRA_OUTPUT(NAME)
+
 #define PARSEC_DTD__EMIT_CLASS_ARG(KIND, TYPE, NAME, FLAGS)                \
     PARSEC_DTD__CLASS_SIZE_##KIND(TYPE),                                   \
-    PARSEC_DTD__OP_##KIND | (FLAGS) | PARSEC_DTD__ARENA_##KIND(arena_index),
+    PARSEC_DTD__OP_##KIND | (FLAGS) | PARSEC_DTD__ARENA_##KIND(arena_index), \
+    PARSEC_DTD__CLASS_EXTRA_##KIND(NAME)
 
 #define PARSEC_DTD__EMIT_INSERT_ARG(KIND, TYPE, NAME, FLAGS) \
     PARSEC_DTD__INSERT_ARG_##KIND(TYPE, NAME)

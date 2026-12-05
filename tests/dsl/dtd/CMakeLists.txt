@@ -34,6 +34,38 @@ parsec_addtest_executable(C dtd_test_tp_enqueue_dequeue SOURCES dtd_test_tp_enqu
 parsec_addtest_executable(C dtd_test_interleave_actions SOURCES dtd_test_interleave_actions.c)
 parsec_addtest_executable(C dtd_bench_arg_passing SOURCES dtd_bench_arg_passing.c)
 parsec_addtest_executable(C dtd_test_task_class_decl SOURCES dtd_test_task_class_decl.c)
+
+# Declarations that PARSEC_DTD_DECLARE_TASK_CLASS must refuse at compile time.
+# Each case is an object library, built only by its own test, which checks that
+# the build fails with the message that names the mistake. The control is the
+# same file with every flag in a place where it is allowed: it is built with the
+# tests, so a failure of a case cannot be the file's.
+function(parsec_dtd_decl_must_fail case message_regex)
+  string(TOLOWER ${case} case_name)
+  set(target dtd_decl_must_fail_${case_name})
+  add_library(${target} OBJECT EXCLUDE_FROM_ALL dtd_decl_must_fail.c)
+  target_compile_definitions(${target} PRIVATE CASE_${case}=1)
+  target_link_libraries(${target} PRIVATE parsec)
+  parsec_addtest_cmd(dsl/dtd/decl_must_fail:${case_name}
+    COMMAND ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -DTARGET=${target}
+            "-DEXPECTED=${message_regex}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/dtd_decl_must_fail.cmake)
+endfunction()
+
+add_library(dtd_decl_accepted OBJECT dtd_decl_must_fail.c)
+target_link_libraries(dtd_decl_accepted PRIVATE parsec)
+add_dependencies(parsec_build_tests dtd_decl_accepted)
+
+parsec_dtd_decl_must_fail(PROFILE_INFO_ON_VALUE      "accepts only PARSEC_AFFINITY")
+parsec_dtd_decl_must_fail(PROFILE_INFO_ON_FLOW       "data flow accepts only")
+parsec_dtd_decl_must_fail(REGION_BITS_ON_FLOW        "data flow accepts only")
+parsec_dtd_decl_must_fail(PUSHOUT_ON_VALUE           "accepts only PARSEC_AFFINITY")
+parsec_dtd_decl_must_fail(AFFINITY_ON_REF            "REF accepts no flag")
+parsec_dtd_decl_must_fail(AFFINITY_ON_SCRATCH        "SCRATCH accepts no flag")
+parsec_dtd_decl_must_fail(AFFINITY_ON_FLOAT          "needs an integer type")
+parsec_dtd_decl_must_fail(AFFINITY_ON_WIDE_INTEGER   "needs an integer type")
+parsec_dtd_decl_must_fail(AFFINITY_ON_STRUCT         "needs an integer type")
+parsec_dtd_decl_must_fail(AFFINITY_ON_INFO           "needs an integer type")
 if( PARSEC_HAVE_MPI )
   parsec_addtest_executable(C dtd_test_ce SOURCES dtd_test_ce.c)
   parsec_addtest_executable(C dtd_test_atomic_write_ranks SOURCES dtd_test_atomic_write_ranks.c)

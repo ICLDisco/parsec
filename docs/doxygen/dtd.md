@@ -290,15 +290,35 @@ Each by-value parameter (`PARSEC_VALUE`, `PARSEC_REF`, `PARSEC_SCRATCH`) starts
 on a `sizeof(void *)` boundary of the task's value block, whatever its own size,
 and is declared to the runtime with its true size. The generated structs mirror
 that layout, and the header rejects at compile time a parameter type that needs
-more alignment than that (`__int128`, an `_Alignas(16)` struct) and a
-`PARSEC_AFFINITY` on a `REF` or a `SCRATCH`. A class declared this way can still
-be read with `parsec_dtd_unpack_args()`, and a hand-written class can be read
-with `parsec_dtd_task_values()` and `parsec_dtd_task_flow_ptr()`. The example
-`examples/interfaces/dtd/zgemm_decl.c` shows a real kernel written both ways.
+more alignment than that (`__int128`, an `_Alignas(16)` struct). A class declared
+this way can still be read with `parsec_dtd_unpack_args()`, and a hand-written
+class can be read with `parsec_dtd_task_values()` and
+`parsec_dtd_task_flow_ptr()`. The example `examples/interfaces/dtd/zgemm_decl.c`
+shows a real kernel written both ways.
 
-The per-insertion `NAME_flags` members hold `PARSEC_PUSHOUT`, `PARSEC_PULLIN`,
-`PARSEC_AFFINITY` or `PARSEC_DONT_TRACK` only; the low 16 bits belong to the
-arena index given to `NAME_task_class_new()`.
+`scale_values_t` is for in-place access only. It ends in one extra member that
+lets the header check the layout, which makes its `sizeof` larger than the
+task's value block, so copying the whole struct (assigning it, passing it by
+value) reads past the block. Read the fields through the pointer
+`scale_values()` returns, and use `scale_unpack()` when a private copy is
+wanted.
+
+A parameter of kind `INFO` is a `VALUE` that is also saved in the profile of the
+task, under its name (`PARSEC_PROFILE_INFO`).
+
+The flags given to a parameter are checked when the file is compiled, and a
+mistake is an error naming the parameter:
+
+| Kind | Flags accepted |
+| ---- | -------------- |
+| `INPUT`, `INOUT`, `OUTPUT` | `PARSEC_AFFINITY`, `PARSEC_DONT_TRACK`, `PARSEC_PUSHOUT`, `PARSEC_PULLIN` |
+| `VALUE`, `INFO` | `PARSEC_AFFINITY`, on an integer type of `sizeof(int)` bytes: the runtime reads the rank from it as an `int` |
+| `REF`, `SCRATCH` | none |
+
+`PARSEC_PROFILE_INFO` is not among them, since the runtime expects a name after
+it that a flag cannot carry: use `INFO`. The per-insertion `NAME_flags` members
+hold the four flow flags only; the low 16 bits belong to the arena index given
+to `NAME_task_class_new()`.
 
 ### What reading the arguments in place saves
 
@@ -511,6 +531,7 @@ The DTD tests are useful examples and regression anchors:
 | `dtd_test_insert_task_interface` | Direct insertion, value parameters, references, and basic data flows. |
 | `dtd_test_explicit_task_creation` | Creating a task object before inserting it. |
 | `dtd_test_task_class_decl` | Task classes declared once with `PARSEC_DTD_DECLARE_TASK_CLASS`: every way of reading the parameters, odd-sized values, and classes with only flows, only scratch or no parameter. |
+| `dtd_decl_must_fail` | Declarations `PARSEC_DTD_DECLARE_TASK_CLASS` must reject at compile time, one test per case, each checking the message, and a control that must compile. |
 | `dtd_bench_arg_passing` | The cost of describing, packing and unpacking arguments, hand-written versus generated. |
 | `dtd_test_simple_gemm` | Explicit task classes with CPU and CUDA chores, arena registration, GPU device pointers, and flush-all. |
 | `dtd_test_cuda_task_insert` | Device masks on explicit task-class insertion and CUDA-only chores. |

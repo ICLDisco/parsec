@@ -170,6 +170,37 @@ nothing_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
     return PARSEC_HOOK_RETURN_DONE;
 }
 
+/* A rank given as a VALUE places the task, and a value of kind INFO is saved in
+ * the profile besides being read like any other. Both must also be readable by
+ * the hand-written reader, as the sizes declared are the true ones. */
+typedef enum { RANK_ENUM_FIRST = 0 } rank_enum_t;
+
+#define PLACED_PARAMS(_)                                                       \
+    _(VALUE, rank_enum_t, where, PARSEC_AFFINITY)                              \
+    _(INFO,  double,      step,  0              )                              \
+    _(INOUT, int32_t,     a,     0              )
+
+PARSEC_DTD_DECLARE_TASK_CLASS(placed, PLACED_PARAMS);
+
+static int
+placed_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    const placed_values_t *v = placed_values(this_task);
+    placed_flows_t         f = placed_flows(this_task);
+    rank_enum_t where;
+    double step;
+    int32_t *a;
+
+    parsec_dtd_unpack_args(this_task, &where, &step, &a);
+
+    CHECK(v->where == where, "placed where, in place and by unpack_args");
+    CHECK(0.25 == v->step && 0.25 == step, "placed step");
+    CHECK(a == f.a, "placed flow");
+    *f.a += 1000;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
 /* The runtime's layout without the generated interface: every by-value
  * parameter starts on a pointer boundary, however small the one before it. */
 static int
@@ -277,6 +308,11 @@ main(int argc, char **argv)
                                PARSEC_DTD_ARG_END);
     }
 
+    parsec_task_class_t *placed_tc = placed_task_class_new(dtd_tp, TILE_FULL);
+    parsec_dtd_task_class_add_chore(dtd_tp, placed_tc, PARSEC_DEV_CPU, placed_body);
+    placed_insert(dtd_tp, placed_tc, 0, PARSEC_DEV_CPU, &(placed_args_t){
+        .where = (rank_enum_t)rank, .step = 0.25, .a = tile });
+
     parsec_dtd_data_flush_all(dtd_tp, A);
 
     rc = parsec_taskpool_wait(dtd_tp);
@@ -284,13 +320,15 @@ main(int argc, char **argv)
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
-    /* Four mixed tasks add one each, the flows-only one adds ten. */
-    CHECK(114 == *tile_value, "final tile value");
+    /* Four mixed tasks add one each, the flows-only one adds ten, the placed
+     * one a thousand. */
+    CHECK(1114 == *tile_value, "final tile value");
 
     for( int i = 0; i < 4; i++ ) parsec_dtd_task_class_release(dtd_tp, mixed_tcs[i]);
     parsec_dtd_task_class_release(dtd_tp, flows_tc);
     parsec_dtd_task_class_release(dtd_tp, scratch_tc);
     parsec_dtd_task_class_release(dtd_tp, nothing_tc);
+    parsec_dtd_task_class_release(dtd_tp, placed_tc);
 
     parsec_taskpool_free(dtd_tp);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
