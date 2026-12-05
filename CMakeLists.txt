@@ -1316,7 +1316,7 @@ list(APPEND CMAKE_EXTRA_INCLUDE_FILES "parsec/parsec_config.h;parsec/sys/atomic.
 
 # We remove these definitions from the cache, as using the cache version
 # causes problems if switching options between two configure...
-unset(HAVE_PARSEC_OPAQUE_LIFO_SIZEOF CACHE)
+unset(HAVE_PARSEC_LIFO_OPAQUE_SIZEOF CACHE)
 unset(HAVE_PARSEC_LIFO_HEAD_OFFSET CACHE)
 check_type_size("parsec_lifo_t" PARSEC_LIFO_OPAQUE_SIZEOF)
 include(CheckStructureFieldOffset)
