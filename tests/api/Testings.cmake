@@ -1,5 +1,11 @@
 parsec_addtest_cmd(api/trim_chores ${SHM_TEST_CMD_LIST} api/trim_chores)
 parsec_addtest_cmd(api/init_fini ${SHM_TEST_CMD_LIST} api/init_fini)
+# The configuration, like the number of cores given to parsec_init(), wins over the MCA parameter
+parsec_addtest_cmd(api/kv_config:config ${SHM_TEST_CMD_LIST} api/kv_config config -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:fallback ${SHM_TEST_CMD_LIST} api/kv_config fallback -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:nullcfg ${SHM_TEST_CMD_LIST} api/kv_config nullcfg -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:badvalue ${SHM_TEST_CMD_LIST} api/kv_config badvalue -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:legacy ${SHM_TEST_CMD_LIST} api/kv_config legacy -- --mca runtime_num_cores 3)
 parsec_addtest_cmd(api/touch  ${SHM_TEST_CMD_LIST} api/touch_ex -v=5)
 parsec_addtest_cmd(api/touch:inline  ${SHM_TEST_CMD_LIST} api/touch_ex_inline -v=5)
 

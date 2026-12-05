@@ -10,6 +10,7 @@
 
 #include "parsec/parsec_config.h"
 #include "parsec/class/list.h"
+#include "parsec/utils/kv_config.h"
 
 BEGIN_C_DECLS
 
@@ -206,6 +207,39 @@ typedef enum parsec_hook_return_e {
  * @return the newly created PaRSEC context
  */
 parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[]);
+
+/**
+ * @brief Create a PaRSEC context from a configuration
+ *
+ * @details
+ * Like parsec_init(), but the properties of the context (e.g. the
+ * "runtime_num_cores" key) come from a configuration, and take precedence
+ * over the global MCA parameter of the same name. The context shares the
+ * keys: the caller can modify or release the handle afterwards.
+ *
+ * @param[inout] pargc see parsec_init()
+ * @param[inout] pargv see parsec_init()
+ * @param[in]    config the configuration, or NULL for none
+ * @return the newly created PaRSEC context
+ */
+parsec_context_t* parsec_init_config( int* pargc, char** pargv[], parsec_config_t* config);
+
+/**
+ * @brief Obtain the configuration of a PaRSEC context
+ *
+ * @details
+ * Returns the keys set for this context (none if it was created without a
+ * configuration; keys left to the global MCA parameters are not reported). No
+ * key is copied: the handle shares them with the context until it is modified,
+ * and modifying it never changes the context. It can be passed to
+ * parsec_init_config() to create a context differing in a few keys, and can
+ * outlive the context.
+ *
+ * @param[in]  context the PaRSEC context
+ * @param[out] config  the configuration, to release with parsec_config_free()
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, or PARSEC_ERR_OUT_OF_RESOURCE
+ */
+int parsec_context_get_config( parsec_context_t* context, parsec_config_t** config );
 
 /**
  * @brief Obtain the version number of the PaRSEC runtime

@@ -10,6 +10,10 @@ Unreleased
 
 ### Added
 
+ - `parsec_config_t`: per-object key/value configuration, keyed by MCA parameter
+   names and overriding them. See `parsec_init_config()` and
+   `parsec_context_get_config()`.
+
  - DTD: `PARSEC_ATOMIC_WRITE`, an access type with INOUT semantics towards the
    accesses before and after it, but that does not order consecutive
    `PARSEC_ATOMIC_WRITE` tasks on the same data: they can run concurrently,

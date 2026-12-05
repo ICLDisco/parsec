@@ -48,6 +48,7 @@
 #include "parsec/utils/debug.h"
 #include "parsec/utils/parsec_environ.h"
 #include "parsec/utils/mca_param_cmd_line.h"
+#include "parsec/utils/kv_config_internal.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/interfaces/interface.h"
 #include "parsec/sys/tls.h"
@@ -418,7 +419,22 @@ static void parsec_vp_init( parsec_vp_t *vp,
     }
 }
 
+static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** pargv[],
+                                               const parsec_config_t* config );
+
 parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
+{
+    return parsec_init_internal(nb_cores, pargc, pargv, NULL);
+}
+
+parsec_context_t* parsec_init_config( int* pargc, char** pargv[], parsec_config_t* config )
+{
+    /* No number of cores: the configuration, then the MCA parameter, decide */
+    return parsec_init_internal(-1, pargc, pargv, config);
+}
+
+static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** pargv[],
+                                               const parsec_config_t* config )
 {
     int ret, nb_vp, p, t, nb_total_comp_threads;
     char *comm_binding_parameter = NULL;
@@ -543,6 +559,14 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
     parsec_mca_param_reg_int_name("runtime", "num_cores",
                                   "Maximum number of processing resources PaRSEC may use (-1 uses all available resources).",
                                   false, false, parsec_runtime_max_number_of_cores, &parsec_runtime_max_number_of_cores);
+    /* The configuration of this context overrides the MCA value; restored below, the variable persists across contexts */
+    const int mca_max_number_of_cores = parsec_runtime_max_number_of_cores;
+    {
+        int rc = parsec_config_override_int(config, "runtime_num_cores", &parsec_runtime_max_number_of_cores);
+        if( PARSEC_ERR_BAD_PARAM == rc ) {
+            parsec_warning("The value of the `runtime_num_cores` key of the configuration is not an integer: ignored.\n");
+        }
+    }
     parsec_mca_param_reg_int_name("runtime", "allow_pu",
                                   "Allow PaRSEC threads to bind to hardware PUs (processing units) instead of physical cores.",
                                   false, false, parsec_runtime_allow_ht, &parsec_runtime_allow_ht);
@@ -584,6 +608,7 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
                        "\tOversubscribing cores is often slow. You should change the value of the `runtime_num_cores` parameter.\n",
                        nb_cores, parsec_hwloc_nb_real_cores());
     }
+    parsec_runtime_max_number_of_cores = mca_max_number_of_cores;
 
     parsec_mca_param_reg_int_name("runtime", "bind_main_thread", "Force the binding of the thread calling parsec_init",
                                  false, false, parsec_runtime_bind_main_thread, &parsec_runtime_bind_main_thread);
@@ -684,6 +709,14 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
     context->comm_ctx            = -1;
     context->my_rank             = 0;
     context->nb_vp               = nb_vp;
+    /* Share the keys; failing is not fatal, the context then reports an empty configuration */
+    context->config              = NULL;
+    if( NULL != config ) {
+        if( PARSEC_SUCCESS != parsec_config_dup(config, &context->config) ) {
+            parsec_warning("Unable to keep the configuration of the context.\n");
+            context->config = NULL;
+        }
+    }
     context->taskpool_list       = PARSEC_OBJ_NEW(parsec_list_t);
     parsec_hash_table_init(&context->dtd_arena_datatypes_hash_table, offsetof(parsec_arena_datatype_t, ht_item),
                            8, parsec_hash_table_generic_key_fn, NULL);
@@ -1406,6 +1439,7 @@ int parsec_fini( parsec_context_t** pcontext )
     parsec_mca_param_finalize();
     parsec_installdirs_close();
 
+    (void)parsec_config_free(&context->config);
     free(context);
     *pcontext = NULL;
 
@@ -3229,6 +3263,17 @@ void parsec_set_my_execution_stream(parsec_execution_stream_t *es)
     PARSEC_TLS_SET_SPECIFIC(parsec_tls_execution_stream, es);
 }
 
+
+int parsec_context_get_config(parsec_context_t *context, parsec_config_t **config)
+{
+    if( (NULL == context) || (NULL == config) ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    if( NULL == context->config ) {
+        return parsec_config_create(config);
+    }
+    return parsec_config_dup(context->config, config);
+}
 
 /**
  * Query the number of devices of the requested type available in the
