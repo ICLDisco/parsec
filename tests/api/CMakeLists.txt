@@ -37,6 +37,10 @@ parsec_addtest_executable(C init_fini SOURCES init_fini.c)
 parsec_addtest_executable(C operator SOURCES operator.c)
 parsec_addtest_executable(C compose SOURCES compose.c)
 parsec_addtest_executable(C arena_datatype SOURCES arena_datatype.c)
+parsec_addtest_executable(C comm_reshape SOURCES comm_reshape.c)
+target_link_libraries(comm_reshape PRIVATE tests_runtime_common)
+# comm_reshape hands the engine an execution stream and a data copy of its own
+target_compile_definitions(comm_reshape PRIVATE BUILDING_PARSEC)
 # arena_datatype reads parsec_arena_t fields: outside the library the LIFO
 # embedded in the arena only has its real layout with BUILDING_PARSEC.
 target_compile_definitions(arena_datatype PRIVATE BUILDING_PARSEC)

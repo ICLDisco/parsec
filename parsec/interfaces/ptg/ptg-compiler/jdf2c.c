@@ -6059,6 +6059,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
         assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype_remote)) );
 
         jdf_datatransfer_type_t reshape_dtt_dst, reshape_dtt_src;
+        int guarded_by_distributed = 0;
 
         reshape_dtt_src = datatype_local;
         reshape_dtt_dst = datatype_data;
@@ -6102,6 +6103,14 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
             }
         }
 
+        /* Without remote dependencies the data is in place unless the
+         * dependency names a datatype: only then is a copy of another shape
+         * left to write back. Do not look the data up for nothing. */
+        if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) &&
+            DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst) ) {
+            coutput("#if defined(DISTRIBUTED)\n");
+            guarded_by_distributed = 1;
+        }
         coutput("%s  data_t_desc = data_of_%s(%s);\n"
                 "%s  if( (NULL != this_task->data._f_%s.data_out) && (this_task->data._f_%s.data_out->original != data_t_desc) ) {\n"
                 "%s    /* Writing back using remote_type */;\n"
@@ -6145,6 +6154,9 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 "%s  parsec_prof_grapher_data_output((parsec_task_t*)this_task, data_of_%s(%s), &flow_of_%s_%s_for_%s);\n"
                 "#endif\n",
                 spaces, call->func_or_mem, string_arena_get_string(sa), jdf_basename, f->fname, flow->varname);
+        if( guarded_by_distributed ) {
+            coutput("#endif  /* defined(DISTRIBUTED) */\n");
+        }
     }
 
     string_arena_free(sa);
@@ -7266,9 +7278,7 @@ jdf_generate_code_complete_hook(const jdf_t *jdf,
     coutput("static int complete_%s(parsec_execution_stream_t *es, %s *this_task)\n"
             "{\n"
             "  const __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-            "#if defined(DISTRIBUTED)\n"
             "  %s"
-            "#endif  /* defined(DISTRIBUTED) */\n"
             "  (void)es; (void)__parsec_tp;\n",
             name, parsec_get_name(jdf, f, "task_t"),
             jdf_basename, jdf_basename,
@@ -7278,15 +7288,14 @@ jdf_generate_code_complete_hook(const jdf_t *jdf,
     coutput("parsec_data_t* data_t_desc = NULL; (void)data_t_desc;\n");
 
     /* TODO: The data could be on the GPU */
-    coutput("#if defined(DISTRIBUTED)\n"
-            "  /** If not working on distributed, there is no risk that data is not in place */\n");
+    /* Even without remote dependencies the data may not be in place: a flow
+     * that writes back through a datatype leaves it in a copy of its own shape. */
     for( fl = f->dataflow; fl != NULL; fl = fl->next ) {
         jdf_generate_code_flow_final_writes(jdf, f, fl);
     }
     coutput("%s\n",
             UTIL_DUMP_LIST_FIELD(sa, f->locals, next, name,
                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
-    coutput("#endif /* DISTRIBUTED */\n");
 
     jdf_generate_code_grapher_task_done(jdf, f, "this_task");
 

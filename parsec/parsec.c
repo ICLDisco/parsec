@@ -814,6 +814,15 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
 
     /* Introduce communication engine */
     (void)parsec_remote_dep_init(context);
+#if !defined(DISTRIBUTED)
+    /* No remote dependencies in this build, but the process still needs the
+     * engine that serves it on its own: it owns the datatypes and the copies
+     * between two layouts. Everything that follows relies on it being there. */
+    if( NULL == parsec_comm_engine_init(context) ) {
+        parsec_fatal("No communication engine could be selected: this build needs the local one"
+                     " (was it excluded with the mca parameter comm?)");
+    }
+#endif  /* !defined(DISTRIBUTED) */
 
     /* When the backend brought the distributed environment up, our rank was
      * unknown until now. Everything named after this process must follow. */
