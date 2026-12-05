@@ -1,0 +1,200 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream keeps task-count decrements back only while it runs a scheduling
+ * loop (see parsec/scheduling.h). Outside every loop it may still complete a
+ * task, one that returned PARSEC_HOOK_RETURN_ASYNC for instance, and nothing
+ * would then publish a decrement it kept: the completion must publish at once.
+ *
+ * With one execution stream, in each of three rounds: taskpool A has one task,
+ * which returns ASYNC. parsec_taskpool_test(A) runs it. The stream then leaves
+ * one of the three scheduling loops it can run besides parsec_context_wait():
+ *   1. parsec_taskpool_test(A) itself;
+ *   2. parsec_taskpool_wait() of a DTD taskpool with one task;
+ *   3. parsec_execute_and_come_back(), at the end of the insertion window of a
+ *      DTD taskpool (window of 2 tasks, threshold of 0), into which the round
+ *      inserts tasks until the window ends.
+ * Then the main thread completes A's task, outside every loop. A must end
+ * right there: with one stream, nothing else could publish a decrement the
+ * stream kept.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "parsec/scheduling.h"
+#include "parsec/interfaces/dtd/insert_function.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    parsec_task_t *task;  /* A's task, once it returned ASYNC */
+    volatile int ended;   /* set by A's completion callback */
+} col_round_t;
+%}
+
+A     [type = "parsec_data_collection_t*"]
+round [type = "col_round_t*"]
+
+ONE(k)
+k = 0 .. 0
+
+: A(0, 0)
+
+BODY
+{
+    PARSEC_LIST_ITEM_SINGLETON(this_task);
+    round->task = (parsec_task_t *)this_task;
+    return PARSEC_HOOK_RETURN_ASYNC;
+}
+END
+
+extern "C" %{
+
+#define COL_AFTER_TEST   0
+#define COL_AFTER_WAIT   1
+#define COL_AFTER_WINDOW 2
+static const char *col_loop_name[] = {
+    "parsec_taskpool_test()", "parsec_taskpool_wait()", "parsec_execute_and_come_back()"
+};
+
+static volatile int32_t dtd_ran = 0;
+
+static void on_alarm(int sig)
+{
+    static const char msg[] = "complete_outside_loop: no progress within the time limit\n";
+    (void)sig;
+    if( write(2, msg, sizeof(msg) - 1) < 0 ) {}
+    _exit(EXIT_FAILURE);
+}
+
+static int a_complete(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp;
+    ((col_round_t *)data)->ended = 1;
+    return 0;
+}
+
+static int dtd_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es; (void)this_task;
+    parsec_atomic_fetch_inc_int32(&dtd_ran);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+/* Returns 1 if the round fails, 0 if it passes or could not be set up. */
+static int run_round(parsec_context_t *context, parsec_data_collection_t *dc, int loop)
+{
+    col_round_t round = { .task = NULL, .ended = 0 };
+    parsec_taskpool_t *tpA, *tpD = NULL;
+    struct timespec pause = { 0, 1000000 };
+    int rc, i, failed = 0;
+
+    tpA = (parsec_taskpool_t *)parsec_complete_outside_loop_new(dc, &round);
+    parsec_taskpool_set_complete_callback(tpA, a_complete, &round);
+    rc = parsec_context_add_taskpool(context, tpA);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
+
+    /* run A's task, which returns ASYNC */
+    for( i = 0; NULL == round.task && i < 100000; i++ )
+        (void)parsec_taskpool_test(tpA);
+    if( NULL == round.task ) {
+        fprintf(stderr, "FAIL after %s: A's task never ran\n", col_loop_name[loop]);
+        return 1;
+    }
+
+    if( COL_AFTER_WAIT == loop || COL_AFTER_WINDOW == loop ) {
+        tpD = parsec_dtd_taskpool_new();
+        rc = parsec_context_add_taskpool(context, tpD);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(D)");
+        dtd_ran = 0;
+        if( COL_AFTER_WAIT == loop ) {
+            parsec_dtd_insert_task(tpD, dtd_body, 0, PARSEC_DEV_CPU, "dtd_body", PARSEC_DTD_ARG_END);
+            rc = parsec_taskpool_wait(tpD);
+            PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait(D)");
+        } else {
+            /* Insert one task at a time until an insertion ends the window:
+             * the main thread, the only stream, runs tasks here only inside
+             * parsec_execute_and_come_back(). */
+            for( i = 0; 0 == dtd_ran && i < 64; i++ )
+                parsec_dtd_insert_task(tpD, dtd_body, 0, PARSEC_DEV_CPU, "dtd_body", PARSEC_DTD_ARG_END);
+            if( 0 == dtd_ran ) {
+                fprintf(stderr, "FAIL after %s: %d insertions never ended the insertion window\n",
+                        col_loop_name[loop], i);
+                failed = 1;
+            }
+        }
+    }
+
+    /* outside every scheduling loop: complete A's task */
+    rc = __parsec_complete_execution(parsec_my_execution_stream(), round.task);
+    PARSEC_CHECK_ERROR(rc, "__parsec_complete_execution");
+    for( i = 0; !round.ended && i < 1000; i++ ) nanosleep(&pause, NULL);
+    if( !round.ended ) {
+        fprintf(stderr, "FAIL after %s: A's task was completed outside every scheduling loop, "
+                "and A did not end: its stream kept the decrement\n", col_loop_name[loop]);
+        failed = 1;
+        /* a scheduling loop publishes it, which lets the round clean up */
+        rc = parsec_taskpool_wait(tpA);
+        PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait(A)");
+    }
+
+    if( NULL != tpD ) {
+        if( COL_AFTER_WINDOW == loop ) {
+            rc = parsec_taskpool_wait(tpD);
+            PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait(D)");
+        }
+        parsec_taskpool_free(tpD);
+    }
+    parsec_taskpool_free(tpA);
+    if( !failed ) printf("ok   after %s: A ended when its task was completed\n", col_loop_name[loop]);
+    return failed;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *context;
+    int rank, world, rc, failed = 0;
+
+    signal(SIGALRM, on_alarm);
+    alarm(60);
+
+    /* a short insertion window that the main thread ends with nothing left to run */
+    setenv("PARSEC_MCA_dtd_window_size", "2", 1);
+    setenv("PARSEC_MCA_dtd_threshold_size", "0", 1);
+
+    /* one execution stream: the main thread */
+    rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    /* A context wait with nothing to run readies the communication engine of a
+     * single process before parsec_taskpool_test() and _wait() progress it. */
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    for( int loop = COL_AFTER_TEST; loop <= COL_AFTER_WINDOW; loop++ )
+        failed += run_round(context, (parsec_data_collection_t *)dcA, loop);
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    alarm(0);
+
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&context);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return failed ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}
