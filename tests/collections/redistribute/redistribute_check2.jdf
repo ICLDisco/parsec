@@ -5,6 +5,7 @@ extern "C" %{
  *                         reserved.
  * Copyright (c) 2024-2026 NVIDIA Corporation.  All rights reserved.
  */
+#include <limits.h>
 #include "redistribute_test.h"
 
 /* Print error data */
