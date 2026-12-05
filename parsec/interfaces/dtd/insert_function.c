@@ -3134,14 +3134,16 @@ parsec_dtd_stream_window(parsec_dtd_taskpool_t *dtd_tp, parsec_execution_stream_
  *
  * The window starts at one task and doubles at each check until it reaches
  * parsec_dtd_window_size; from then on every check asks the inserting thread
- * to help. Each execution stream checks the window of a taskpool after every
- * task_window_size of its own insertions into that taskpool, whatever it
- * inserts into other taskpools in between. Its count lives in the taskpool,
- * one cache line per stream, so that streams inserting into the same
- * taskpool (tasks inserting tasks) do not all write one shared counter. With
- * one inserting thread the checks come as with the per taskpool count this
- * replaces. A thread that is not a stream of the taskpool's context counts in
- * the taskpool, with an atomic increment.
+ * to help. Each execution stream counts its own insertions into a taskpool,
+ * whatever it inserts into other taskpools in between, and checks the window
+ * of that taskpool when its count is a multiple of task_window_size. Its count
+ * lives in the taskpool, one cache line per stream, so that streams inserting
+ * into the same taskpool (tasks inserting tasks) do not all write one shared
+ * counter. A thread that is not a stream of the taskpool's context counts in
+ * the taskpool, with an atomic increment. With one inserting thread the checks
+ * come at the same insertions as with the per taskpool count this replaces:
+ * 1, 2, 4, ... until the window is full, then once per window. The window is
+ * always a power of two, so a count that wraps around moves no check.
  *
  * task_window_size only changes by the compare-and-swap below. A thread that
  * read an older value only checks early or late once; one that loses the
@@ -3154,8 +3156,7 @@ parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp)
     int32_t w = parsec_atomic_load_int32(&dtd_tp->task_window_size);
 
     if( NULL != sw ) {
-        if( ++sw->inserted < (uint32_t)w ) return 0;
-        sw->inserted = 0;
+        if( 0 != (++sw->inserted % (uint32_t)w) ) return 0;
     } else {
         uint32_t n = (uint32_t)parsec_atomic_fetch_inc_int32(&dtd_tp->local_task_inserted) + 1;
         if( 0 != (n % (uint32_t)w) ) return 0;

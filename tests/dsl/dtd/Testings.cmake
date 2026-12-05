@@ -12,6 +12,9 @@ set_tests_properties(dsl/dtd/insert_window_stress PROPERTIES TIMEOUT 60)
 # one thread inserting into two taskpools in turn: each window must still grow
 parsec_addtest_cmd(dsl/dtd/insert_window_two_taskpools ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_insert_window_two_taskpools --mca runtime_num_cores 2)
 set_tests_properties(dsl/dtd/insert_window_two_taskpools PROPERTIES TIMEOUT 60)
+# one stream inserting into one taskpool: it must stop at every multiple of the window
+parsec_addtest_cmd(dsl/dtd/insert_window_one_thread ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_insert_window_one_thread)
+set_tests_properties(dsl/dtd/insert_window_one_thread PROPERTIES TIMEOUT 60)
 parsec_addtest_cmd(dsl/dtd/task_insertion ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_task_insertion)
 parsec_addtest_cmd(dsl/dtd/war ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war)
 parsec_addtest_cmd(dsl/dtd/reader_release ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_reader_release)
