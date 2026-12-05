@@ -13,7 +13,13 @@ source $SPACK_SETUP
 spack env activate -V parsec
 spack load python
 spack load cmake
-spack load openmpi
+# NO_MPI=ON builds without MPI, to exercise the local communication engine
+MPI=ON
+if [ "$NO_MPI" = "ON" ]; then
+   MPI=OFF
+else
+   spack load openmpi
+fi
 spack load ninja
 
 DEBUG=ON
@@ -35,6 +41,7 @@ fi
         -DPARSEC_DEBUG_PARANOID=$DEBUG
         -DBUILD_SHARED_LIBS=$SHARED_TYPE
         -DPARSEC_PROF_TRACE=$PROFILING
+        -DPARSEC_DIST_WITH_MPI=$MPI
         -DMPIEXEC_PREFLAGS='--bind-to;none;--oversubscribe'
         -DCMAKE_INSTALL_PREFIX=install
         -DPARSEC_GPU_WITH_CUDA=$CUDA

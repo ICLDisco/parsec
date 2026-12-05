@@ -1,0 +1,47 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+#include "parsec/data_dist/matrix/matrix.h"
+
+    /*******************
+     * The read from the collection names a datatype.
+     * WRITE_A stores a marker in its tile. The tile of the collection must hold
+     * it afterwards: a reshaped input leaves the data in a copy of its own, and
+     * the write back has to reach the collection even if no output dependency
+     * names a datatype.
+     *******************/
+
+%}
+
+descA  [type = "parsec_tiled_matrix_t*"]
+
+READ_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- descA(m, k)       [type = DEFAULT type_data = DEFAULT]
+     -> A WRITE_A(m, k)
+
+BODY
+{
+}
+END
+
+WRITE_A(m, k)  [profile = off]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- A READ_A(m, k)    
+     -> descA(m, k)
+BODY
+{
+    ((int*)A)[0] = 4242;
+}
+END
