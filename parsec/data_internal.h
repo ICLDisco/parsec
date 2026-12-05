@@ -36,7 +36,7 @@ struct parsec_data_s {
     int8_t                     preferred_device; /* Hint set from the MEMADVICE device API to define on
                                                   * which device this data should be modified RW when there
                                                   * are multiple choices. -1 means no preference. */
-    uint8_t                    auto_sized;       /* Received with [type = AUTO]: span is what arrived, and each
+    uint8_t                    auto_sized;       /* Received as AUTO (parsec_dep_type_set_auto): span is what arrived, and each
                                                   * copy holds span / extent elements of its datatype. On the
                                                   * data, as its copies come and go (GPU copies, a rebuilt host
                                                   * copy). */

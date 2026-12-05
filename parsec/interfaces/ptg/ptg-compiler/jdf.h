@@ -80,10 +80,17 @@ typedef uint64_t jdf_warning_mask_t;
 #define JDF_WARN_REMOTE_MEM_REFERENCE    ((jdf_warning_mask_t)(1 <<  2))
 
 #define JDF_WARNINGS_ARE_ERROR           (jdf_warning_mask_t)(1 <<  3)
+#define JDF_WARN_DEPRECATED              ((jdf_warning_mask_t)(1 <<  4))
 
 #define JDF_WARNINGS_DISABLED_BY_DEFAULT (JDF_WARNINGS_ARE_ERROR)
 #define JDF_ALL_WARNINGS                 ((jdf_warning_mask_t)~JDF_WARNINGS_DISABLED_BY_DEFAULT)
 int jdf_sanity_checks( jdf_warning_mask_t mask );
+
+/**
+ * The properties of a dependency that describe its data field by field. They
+ * are replaced by the accessor, [accessor = %{ ... %}], with which they cannot be used.
+ */
+extern const char *jdf_deprecated_keywords[];  /**< NULL terminated */
 
 #define DEP_MANAGEMENT_DYNAMIC_HASH_TABLE_STRING "dynamic-hash-table"
 #define DEP_MANAGEMENT_DYNAMIC_HASH_TABLE 1
@@ -319,6 +326,8 @@ typedef struct jdf_datatransfer_type {
     struct jdf_expr              *count;   /**< number of elements of layout type to transfer */
     struct jdf_expr              *displ;   /**< displacement in number of bytes from the pointer associated with
                                             *< the dependency */
+    int                           has_count; /**< count was written; otherwise it is the default constant 1 */
+    int                           has_displ; /**< displ was written; otherwise it is the default constant 0 */
 } jdf_datatransfer_type_t;
 
 struct jdf_dep {
@@ -329,6 +338,11 @@ struct jdf_dep {
     jdf_datatransfer_type_t  datatype_local;      /**< type reshaping */
     jdf_datatransfer_type_t  datatype_remote;     /**< type for packing & sending to a remote */
     jdf_datatransfer_type_t  datatype_data;       /**< type applied to the data collection when reading or writing */
+    uint32_t                 old_keywords;        /**< the deprecated keywords the dependency uses: bit i is
+                                                   *   jdf_deprecated_keywords[i] */
+    struct jdf_expr         *accessor;            /**< [accessor = %{ ... %}]: inline C code that describes the data of the
+                                                   *   dependency, instead of the type, layout, count and displ properties.
+                                                   *   NULL when these are used. */
     jdf_dep_flags_t          dep_flags;           /**< flags (see JDF_DEP_* above) */
     uint8_t                  dep_index;           /**< the index of the dependency in the context of the function */
     uint8_t                  dep_datatype_index;  /**< the smallest index of all dependencies
@@ -552,15 +566,10 @@ int jdf_link_params_and_locals(jdf_function_entry_t* f);
 #define DEP_CUSTOM_DATATYPE 1
 int jdf_dep_undefined_type(jdf_datatransfer_type_t datatype );
 
-/* [type = AUTO] on an input dependency from a task: the data is received in
- * a buffer sized after the incoming payload, as elements of layout (bytes by
- * default) whose count is only known at runtime, and handed to the task as
- * received. The parser turns it into type_remote = AUTO (and layout into
- * layout_remote), leaving the local type undefined. AUTO names no arena
- * datatype. */
+/* [type = AUTO] was replaced by an accessor that calls parsec_dep_type_set_auto(): the
+ * parser rejects it. */
 #define JDF_DATATYPE_AUTO_NAME "AUTO"
 int jdf_datatype_expr_is_auto(const jdf_expr_t *expr);
-#define jdf_datatype_is_auto(DATATYPE) jdf_datatype_expr_is_auto((DATATYPE).type)
 
 /* Mark the inline C code of a dependency property (type, layout, count,
  * displ and their _remote / _data variants): its function also receives the
@@ -573,6 +582,7 @@ void jdf_expr_mark_dep_context(jdf_expr_t *expr);
 #define PARSEC_RETURN_TYPE_DOUBLE               3
 #define PARSEC_RETURN_TYPE_ARENA_DATATYPE_T     4
 #define PARSEC_INLINE_WITH_TASK                 5
+#define PARSEC_RETURN_TYPE_DEP_ACCESSOR         6  /**< the accessor of a dependency: fills a parsec_dep_spec_t */
 
 static inline char* enum_type_name(int type)
 {

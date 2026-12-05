@@ -146,6 +146,7 @@ typedef parsec_data_collection_t parsec_dc_t;
  */
 typedef struct parsec_dep_data_description_s  parsec_dep_data_description_t;
 typedef struct parsec_dep_type_description_s  parsec_dep_type_description_t;
+typedef struct parsec_dep_wire_description_s  parsec_dep_wire_description_t;
 
 /**
  * @brief A description of the reshape promise

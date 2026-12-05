@@ -1,0 +1,20 @@
+/*
+ * Copyright (c) 2026
+ */
+/**
+ * This test checks that the compiler rejects an accessor that is not a block
+ * of C code.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  RW A <- A(k)
+       -> A(k)  [ accessor = DEFAULT ]
+BODY
+{
+    /* Nothing */
+}
+END

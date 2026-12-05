@@ -2208,12 +2208,12 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
 {
     parsec_arena_datatype_t *adt;
     (void)es; (void)parent_task;
-    data->remote.src_count = data->remote.dst_count = 1;
-    data->remote.src_displ = data->remote.dst_displ = 0;
+    data->wire.forward.count = data->wire.layout.count = 1;
+    data->wire.forward.displ = data->wire.layout.displ = 0;
     data->data_future = NULL;
     data->local.arena = NULL;
-    data->local.src_datatype = data->local.dst_datatype = PARSEC_DATATYPE_NULL;
-    data->local.src_count = data->local.dst_count = data->local.src_displ = data->local.dst_displ = 0;
+    data->local.from.datatype = data->local.to.datatype = PARSEC_DATATYPE_NULL;
+    data->local.from.count = data->local.to.count = data->local.from.displ = data->local.to.displ = 0;
 
     int i;
     for( i = 0; i < this_task->task_class->nb_flows; i++ ) {
@@ -2225,18 +2225,18 @@ static int datatype_lookup_of_dtd_task(parsec_execution_stream_t *es,
                              "but this arena datatype is not registered in the context\n",
                              i, arena_index);
             }
-            data->remote.arena = adt->arena;
-            data->remote.src_datatype = data->remote.dst_datatype = adt->opaque_dtt;
+            data->wire.arena = adt->arena;
+            data->wire.forward.datatype = data->wire.layout.datatype = adt->opaque_dtt;
             (*flow_mask) &= ~(1U << i);
             return PARSEC_HOOK_RETURN_NEXT;
         }
     }
 
-    data->remote.arena = NULL;
+    data->wire.arena = NULL;
     data->data = NULL;
-    data->remote.src_datatype = data->remote.dst_datatype = PARSEC_DATATYPE_NULL;
-    data->remote.src_count = data->remote.dst_count = 0;
-    data->remote.src_displ = data->remote.dst_displ = 0;
+    data->wire.forward.datatype = data->wire.layout.datatype = PARSEC_DATATYPE_NULL;
+    data->wire.forward.count = data->wire.layout.count = 0;
+    data->wire.forward.displ = data->wire.layout.displ = 0;
 
     (*flow_mask) = 0;           /* nothing left */
 

@@ -21,15 +21,30 @@ Changelog for features specific to the PTG Domain Specific Language
      that declares more (a padded receive) keeps a buffer of its declared
      size. A successor shares the unpacked copy of the previous one only if
      their datatype, arena, count and displacement all match.
-   * An [type = AUTO] receive and another receive of the same datatype also
+   * An AUTO receive and another receive of the same datatype also
      go through the packed fallback, so that the AUTO one spans the payload.
    * When they agree on the datatype but not on the count, the largest count
      is received, whatever their order (the last one used to win).
- - [type = AUTO] on an input dependency from another task, on a READ flow:
+ - AUTO receive: on an input dependency from another task, on a READ flow,
    receive whatever the producer sends, as elements of layout (bytes by
    default), in a buffer of exactly that size taken from the runtime arena
-   PARSEC_ARENA_AUTO, and give it to the task as received:
-         A <- A SEND(k) [type = AUTO layout = parsec_datatype_double_t]
+   PARSEC_ARENA_AUTO, and give it to the task as received. It is asked for by
+   the accessor of the dependency:
+         A <- A SEND(k) [ accessor = %{ parsec_dep_type_set_auto(&spec->data, dep_ctx,
+                                                                 parsec_datatype_double_t); %} ]
+ - [ accessor = %{ ... %} ] describes the data of a dependency in one block of
+   C code, instead of the keywords type, layout, count, displ and their
+   _remote and _data variants. The block sets the fields of spec, with
+   parsec_dep_type_set_arena / _datatype / _count / _displ / _adt on its two
+   parts: spec->data is the side that holds the data (what is on the wire, or
+   the data collection tile), spec->task is the side the task is handed.
+   What it leaves out takes the default of the runtime. The arena datatypes
+   that it names (PARSEC_<jdf>_<NAME>_ADT) are declared from the code.
+   * The keywords type, layout, count, displ and their _remote and _data
+     variants are deprecated: ptgpp warns about them (--Wdeprecated turns
+     the warning off), and refuses them on a dependency that has an accessor.
+   * [type = AUTO] is gone: ptgpp refuses it and points to
+     parsec_dep_type_set_auto().
 
 2020-12-22
 
