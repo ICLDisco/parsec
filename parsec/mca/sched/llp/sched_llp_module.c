@@ -461,6 +461,11 @@ repeat:
         /* DO some kind of pause to release the bus */
     } while (1);
 
+    /* Other threads linked the elements of the detached chain, and the swap
+     * above orders nothing by itself (the C11 backend swaps with relaxed
+     * ordering): read their links only after the swap. */
+    parsec_atomic_rmb();
+
     list = next;
 
     /* merge the ring into the lifo */
@@ -479,6 +484,10 @@ repeat:
 
         parsec_list_item_t *new_ring = NULL;
 
+        /* The merge rewrote the links of the list: they must be visible to
+         * the other threads before its head is, and the swap below does not
+         * order them by itself. */
+        parsec_atomic_wmb();
         /* pop out any items that might have been added in between */
         do {
             parsec_counted_pointer_t old_head;
@@ -491,6 +500,9 @@ repeat:
                      * were added in between */
                     break;
                 }
+                /* other threads linked the popped items: read their links
+                 * only after the swap */
+                parsec_atomic_rmb();
                 /* form a ring of popped items */
                 new_ring = lifo_chain_to_ring(next);
                 break;
