@@ -9,8 +9,11 @@
  * the routine that creates an object.
  *
  * Keys are MCA parameter names (e.g. "runtime_num_cores"). A key set in the
- * configuration of an object overrides the global value of that parameter.
- * Other keys are kept, but ignored by the runtime.
+ * configuration of an object overrides the global value of that parameter for
+ * that object. Other keys are kept, but ignored by the runtime, which warns
+ * about them when an object uses the configuration. The store itself only holds
+ * strings: the object makes its keys into values of the MCA parameters, by
+ * their type, when it is given the configuration.
  *
  * A handle refers to a store that is never modified while shared: the first
  * set or delete on a shared handle copies the store (copy-on-write), so a

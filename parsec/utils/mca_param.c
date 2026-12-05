@@ -536,6 +536,49 @@ int parsec_mca_param_find(const char *type_name, const char *component_name,
   return PARSEC_ERROR;
 }
 
+/*
+ * Find the index of an MCA parameter based on its full name.
+ */
+int parsec_mca_param_find_full_name(const char *full_name, parsec_mca_param_type_t *type)
+{
+    size_t i, size;
+    parsec_mca_param_t *array;
+
+    if (!initialized) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    if (NULL == full_name) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+
+    size = parsec_value_array_get_size(&mca_params);
+    array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
+    for (i = 0; i < size; ++i) {
+        /* a deregistered parameter keeps its slot, with an out of range type */
+        if (PARSEC_MCA_PARAM_TYPE_MAX <= array[i].mbp_type) {
+            continue;
+        }
+        if ((NULL != array[i].mbp_full_name) && (0 == strcmp(full_name, array[i].mbp_full_name))) {
+            if (NULL != type) {
+                *type = array[i].mbp_type;
+            }
+            return (int)i;
+        }
+    }
+    return PARSEC_ERR_NOT_FOUND;
+}
+
+/*
+ * Number of slots of the registry.
+ */
+int parsec_mca_param_count(void)
+{
+    if (!initialized) {
+        return 0;
+    }
+    return (int)parsec_value_array_get_size(&mca_params);
+}
+
 
 int parsec_mca_param_set_internal(int index, bool internal)
 {

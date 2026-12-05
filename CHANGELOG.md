@@ -15,6 +15,36 @@ Unreleased
    `parsec_context_get_config()`.
  - `parsec_init(&argc, &argv, config)`: `parsec_init()` also takes a
    configuration, selected by the type of its first argument.
+ - `parsec_taskpool_set_config()` and `parsec_taskpool_get_config()`: attach a
+   configuration to a taskpool after its creation. A DTD taskpool honors
+   `dtd_window_size`, `dtd_threshold_size`, `dtd_task_hash_size` and
+   `dtd_tile_hash_size`, a PTG one `runtime_comm_coll_bcast` (in a build with
+   distributed collectives). A taskpool can only be configured before it is
+   started, that is, before it is first added to a context: afterwards the call
+   fails with `PARSEC_ERR_NOT_SUPPORTED`, for good, even once the taskpool
+   completed or was removed from its context. A new configuration replaces the
+   previous one as a whole.
+ - The keys of a configuration are held, by the object it was given to, in an
+   overlay of the MCA parameters, indexed like them. A taskpool looks a value up
+   in its keys, then in the ones of its context, then in the MCA parameter, when
+   it is added to the context. It does not inherit from another taskpool, even
+   the one that created it: obtain the configuration of the parent with
+   `parsec_taskpool_get_config()` and set it on the child. With several
+   processes, the keys that must agree between them, like
+   `runtime_comm_coll_bcast`, are for the application to set alike.
+ - The selection of a framework's components is an MCA parameter (`mca_sched`,
+   `mca_pins`, `mca_comm`), so a configuration selects them for its context:
+   the key `mca_sched` picks the scheduler of the context, over the MCA
+   parameter. The keys are the full names of the parameters, not their
+   synonyms (`mca_sched`, not `sched`). The devices and the termination
+   detectors are chosen process-wide, and the configuration does not apply to
+   them.
+ - A key of a configuration that is not the name of a registered MCA parameter,
+   or a value that does not fit its parameter, is ignored with a warning, once
+   the components registered theirs when the context is created, and at each
+   `parsec_taskpool_set_config()`. The DTD parameters (`dtd_window_size`, ...)
+   are now registered by `parsec_init()`, rather than by the first DTD
+   taskpool, and so show up in `--help`.
 
  - DTD: `PARSEC_ATOMIC_WRITE`, an access type with INOUT semantics towards the
    accesses before and after it, but that does not order consecutive

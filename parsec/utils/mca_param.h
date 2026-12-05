@@ -555,6 +555,41 @@ parsec_mca_param_find(const char *type,
                      const char *param);
 
 /**
+ * Find the index of an MCA parameter based on its full name.
+ *
+ * @param full_name [in] The name of the parameter as a user knows it, that
+ * is "type_component_param" (the name the environment variable carries after
+ * its prefix).
+ * @param type [out] The type of the parameter (can be NULL).
+ *
+ * @retval index The (non negative) index of the parameter.
+ * @retval PARSEC_ERR_NOT_FOUND No parameter is registered under that name.
+ * @retval PARSEC_ERR_NOT_SUPPORTED The MCA parameters are not initialized, so
+ * nothing can be said about any name.
+ * @retval PARSEC_ERR_BAD_PARAM The name is NULL.
+ *
+ * Only the parameters registered at the time of the call are found. This
+ * function does not take any lock, like parsec_mca_param_find().
+ */
+PARSEC_DECLSPEC int
+parsec_mca_param_find_full_name(const char *full_name,
+                                parsec_mca_param_type_t *type);
+
+/**
+ * Number of slots of the registry of MCA parameters.
+ *
+ * The slots are handed out one after the other, so the index of a parameter
+ * is always smaller than this number, and the indices are packed: an array of
+ * this size, indexed by the index of a parameter, has a place for each of the
+ * parameters registered at the time of the call. The slot of a parameter that
+ * is deregistered is not reused (the other indices do not move), and
+ * registering a name again returns the index it already has.
+ *
+ * @return The number of slots, 0 if the MCA parameters are not initialized.
+ */
+PARSEC_DECLSPEC int parsec_mca_param_count(void);
+
+/**
  * Find an MCA parameter (in an env array) that is not associated with a
  * component.
  *

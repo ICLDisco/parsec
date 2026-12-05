@@ -38,6 +38,7 @@ set(BASE_SOURCES
   utils/keyval_parse.c
   utils/mca_param.c
   utils/kv_config.c
+  utils/mca_overlay.c
   utils/mca_param_cmd_line.c
   utils/mca_parse_paramfile.c
   utils/os_path.c

@@ -5,15 +5,14 @@
 #include "parsec/parsec_config.h"
 #include "parsec/constants.h"
 #include "parsec/utils/kv_config.h"
-#include "parsec/utils/kv_config_internal.h"
 
-#include <errno.h>
-#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Independent from the rest of the runtime: usable before parsec_init() and after parsec_fini(). */
+/* Independent from the rest of the runtime: usable before parsec_init() and after parsec_fini().
+ * The keys are strings, nothing tells yet what they are for: parsec_mca_overlay_create() makes
+ * of them what the MCA parameters, registered by then, say. */
 
 typedef struct parsec_config_entry_s {
     char *key;
@@ -265,26 +264,5 @@ int parsec_config_get_nthkey(const parsec_config_t *config, int n, const char **
         return PARSEC_ERR_VALUE_OUT_OF_BOUNDS;
     }
     *key = config->store->entries[n].key;
-    return PARSEC_SUCCESS;
-}
-
-int parsec_config_override_int(const parsec_config_t *config, const char *key, int *value)
-{
-    const char *string;
-    char *end;
-    long parsed;
-
-    if( (NULL == config) || (NULL == key) || (NULL == value) ) {
-        return PARSEC_ERR_NOT_FOUND;
-    }
-    if( PARSEC_SUCCESS != parsec_config_get(config, key, &string) ) {
-        return PARSEC_ERR_NOT_FOUND;
-    }
-    errno = 0;
-    parsed = strtol(string, &end, 0);
-    if( (end == string) || ('\0' != *end) || (ERANGE == errno) || (parsed < INT_MIN) || (parsed > INT_MAX) ) {
-        return PARSEC_ERR_BAD_PARAM;
-    }
-    *value = (int)parsed;
     return PARSEC_SUCCESS;
 }

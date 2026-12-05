@@ -12,8 +12,13 @@
  *   fallback  a configuration without the key leaves the MCA parameter alone
  *   nullcfg   no configuration
  *   badvalue  a key that is not an integer is ignored, with a warning
+ *   nowarn    keys that name registered MCA parameters (a DTD one too) raise no warning
+ *   warnkey   a key that is not an MCA parameter is reported, and kept
+ *   warnvalue a value that does not fit the MCA parameter is reported, and kept
  *   legacy    parsec_init(nb_cores, ...): the argument wins over the MCA parameter
  *   symbol    the function parsec_init, reached without the macro
+ *
+ * The warnings are on the output: the tests that look for them are in Testings.cmake.
  *
  * Usage: kv_config <mode> [-- <parsec parameters>]
  */
@@ -293,6 +298,21 @@ int main(int argc, char *argv[])
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "many"));
         context = parsec_init(&pargc, &pargv, config);
         expected_cores = 2; expected_nkeys = 1; expected_cores_key = "many";
+    } else if( 0 == strcmp(mode, "nowarn") ) {
+        CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "3"));
+        CHECK(PARSEC_SUCCESS == parsec_config_set(config, "dtd_window_size", "64"));
+        context = parsec_init(&pargc, &pargv, config);
+        expected_cores = 3; expected_nkeys = 2; expected_cores_key = "3";
+    } else if( 0 == strcmp(mode, "warnkey") ) {
+        CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_num_cores", "3"));
+        CHECK(PARSEC_SUCCESS == parsec_config_set(config, "no_such_parameter", "1"));
+        context = parsec_init(&pargc, &pargv, config);
+        expected_cores = 3; expected_nkeys = 2; expected_cores_key = "3";
+    } else if( 0 == strcmp(mode, "warnvalue") ) {
+        /* an integer parameter that has nothing to do with the number of cores */
+        CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_warn_slow_binding", "many"));
+        context = parsec_init(&pargc, &pargv, config);
+        expected_cores = 2; expected_nkeys = 1;
     } else if( 0 == strcmp(mode, "legacy") ) {
         /* the command line asks for 3 cores, the argument for 2: the argument wins */
         int nb_cores = 2;
@@ -303,7 +323,7 @@ int main(int argc, char *argv[])
         context = init(2, &pargc, &pargv);
         expected_cores = 2;
     } else {
-        fprintf(stderr, "Usage: %s config|fallback|nullcfg|badvalue|legacy|symbol [-- <parsec parameters>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s config|fallback|nullcfg|badvalue|nowarn|warnkey|warnvalue|legacy|symbol [-- <parsec parameters>]\n", argv[0]);
         (void)parsec_config_free(&config);
         return EXIT_FAILURE;
     }

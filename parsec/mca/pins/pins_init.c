@@ -44,13 +44,13 @@ void parsec_pins_init(parsec_context_t* master_context)
     num_modules_activated = 0;
 
     parsec_debug_verbose(5, parsec_debug_output, "Initialized PaRSEC PINS callbacks to pins_empty_callback()");
-    user_list = mca_components_get_user_selection("pins");
+    user_list = mca_components_get_user_selection_in(master_context->overlay, "pins");
     if( NULL == user_list ) {
         parsec_debug_verbose(5, parsec_debug_output, "No PINS component requested by user");
         /* No PINS component requested by user */
         goto end_of_pins_init;
     }
-    pins_components = mca_components_open_bytype("pins");
+    pins_components = mca_components_open_bytype_in(master_context->overlay, "pins");
     for(i = 0; pins_components[i] != NULL; i++); /* nothing just counting upper bound */
     if(i>0) {
         modules_activated = (parsec_pins_module_t**)malloc(sizeof(parsec_pins_module_t*) * i);

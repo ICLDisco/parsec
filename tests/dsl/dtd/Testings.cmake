@@ -4,6 +4,8 @@
 # Shared Memory Testings
 #
 parsec_addtest_cmd(dsl/dtd/empty ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_empty)
+parsec_addtest_cmd(dsl/dtd/config ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_config)
+parsec_addtest_cmd(dsl/dtd/config:context ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_config context)
 parsec_addtest_cmd(dsl/dtd/task_generation ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_task_generation)
 parsec_addtest_cmd(dsl/dtd/task_inserting_task ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_task_inserting_task)
 # several workers inserting under a window of 4 and a threshold of 16

@@ -7,6 +7,45 @@ parsec_addtest_cmd(api/kv_config:nullcfg ${SHM_TEST_CMD_LIST} api/kv_config null
 parsec_addtest_cmd(api/kv_config:badvalue ${SHM_TEST_CMD_LIST} api/kv_config badvalue -- --mca runtime_num_cores 2)
 parsec_addtest_cmd(api/kv_config:legacy ${SHM_TEST_CMD_LIST} api/kv_config legacy -- --mca runtime_num_cores 3)
 parsec_addtest_cmd(api/kv_config:symbol ${SHM_TEST_CMD_LIST} api/kv_config symbol -- --mca runtime_num_cores 3)
+# A key that is not a registered MCA parameter, or a value that does not fit, is reported; the others are not.
+# A test that looks for a warning ignores the exit code, so the failed checks are looked for too.
+set(KV_CONFIG_NO_WARNING "not a registered MCA parameter|is not valid for this MCA parameter|check failed")
+parsec_addtest_cmd(api/kv_config:nowarn ${SHM_TEST_CMD_LIST} api/kv_config nowarn -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:warnkey ${SHM_TEST_CMD_LIST} api/kv_config warnkey -- --mca runtime_num_cores 2)
+parsec_addtest_cmd(api/kv_config:warnvalue ${SHM_TEST_CMD_LIST} api/kv_config warnvalue -- --mca runtime_num_cores 2)
+set_tests_properties(api/kv_config:nowarn PROPERTIES FAIL_REGULAR_EXPRESSION "${KV_CONFIG_NO_WARNING}")
+set_tests_properties(api/kv_config:warnkey PROPERTIES
+  PASS_REGULAR_EXPRESSION "key `no_such_parameter` of the configuration of the context is not a registered MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed|`runtime_num_cores` of the configuration")
+set_tests_properties(api/kv_config:warnvalue PROPERTIES
+  PASS_REGULAR_EXPRESSION "value `many` of the key `runtime_warn_slow_binding` of the configuration of the context is not valid for this MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed|not a registered MCA parameter")
+# The overlay of a configuration: what a lookup returns, and what is reported
+parsec_addtest_cmd(api/mca_overlay ${SHM_TEST_CMD_LIST} api/mca_overlay)
+parsec_addtest_cmd(api/mca_overlay:nowarn ${SHM_TEST_CMD_LIST} api/mca_overlay nowarn)
+parsec_addtest_cmd(api/mca_overlay:warnkey ${SHM_TEST_CMD_LIST} api/mca_overlay warnkey)
+parsec_addtest_cmd(api/mca_overlay:warnvalue ${SHM_TEST_CMD_LIST} api/mca_overlay warnvalue)
+set_tests_properties(api/mca_overlay:nowarn PROPERTIES FAIL_REGULAR_EXPRESSION "${KV_CONFIG_NO_WARNING}")
+set_tests_properties(api/mca_overlay:warnkey PROPERTIES
+  PASS_REGULAR_EXPRESSION "key `no_such_parameter` of the configuration of the test is not a registered MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed")
+set_tests_properties(api/mca_overlay:warnvalue PROPERTIES
+  PASS_REGULAR_EXPRESSION "value `wide` of the key `test_overlay_int` of the configuration of the test is not valid for this MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed|not a registered MCA parameter")
+parsec_addtest_cmd(api/taskpool_config ${SHM_TEST_CMD_LIST} api/taskpool_config)
+# The key of the context selects the scheduler over the MCA parameter, which selects it without the key
+parsec_addtest_cmd(api/taskpool_config:context ${SHM_TEST_CMD_LIST} api/taskpool_config context -- --mca mca_sched lfq)
+parsec_addtest_cmd(api/taskpool_config:scheduler ${SHM_TEST_CMD_LIST} api/taskpool_config scheduler -- --mca mca_sched lfq)
+parsec_addtest_cmd(api/taskpool_config:nowarn ${SHM_TEST_CMD_LIST} api/taskpool_config nowarn)
+parsec_addtest_cmd(api/taskpool_config:warnkey ${SHM_TEST_CMD_LIST} api/taskpool_config warnkey)
+parsec_addtest_cmd(api/taskpool_config:warnvalue ${SHM_TEST_CMD_LIST} api/taskpool_config warnvalue)
+set_tests_properties(api/taskpool_config:nowarn PROPERTIES FAIL_REGULAR_EXPRESSION "${KV_CONFIG_NO_WARNING}")
+set_tests_properties(api/taskpool_config:warnkey PROPERTIES
+  PASS_REGULAR_EXPRESSION "key `no_such_parameter` of the configuration of taskpool [^ ]+ is not a registered MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed")
+set_tests_properties(api/taskpool_config:warnvalue PROPERTIES
+  PASS_REGULAR_EXPRESSION "value `wide` of the key `dtd_window_size` of the configuration of taskpool [^ ]+ is not valid for this MCA parameter"
+  FAIL_REGULAR_EXPRESSION "check failed|not a registered MCA parameter")
 parsec_addtest_cmd(api/touch  ${SHM_TEST_CMD_LIST} api/touch_ex -v=5)
 parsec_addtest_cmd(api/touch:inline  ${SHM_TEST_CMD_LIST} api/touch_ex_inline -v=5)
 

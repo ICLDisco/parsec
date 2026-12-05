@@ -58,6 +58,7 @@
 #include "parsec/utils/colors.h"
 #include "parsec/mca/pins/pins.h"
 #include "parsec/utils/debug.h"
+#include "parsec/utils/mca_overlay.h"
 #include "parsec/data_distribution.h"
 #include "parsec/utils/backoff.h"
 
@@ -77,6 +78,7 @@ int parsec_dtd_window_size             = 8000;   /**< Default window size */
 int parsec_dtd_threshold_size          = 4000;   /**< Default threshold size of tasks for master thread to wait on */
 static int parsec_dtd_task_hash_table_size = 1<<16; /**< Default task hash table size */
 static int parsec_dtd_tile_hash_table_size = 1<<16; /**< Default tile hash table size */
+static void dtd_data_collection_init(parsec_data_collection_t *dc, int tile_hash_size);
 
 int parsec_dtd_dump_traversal_info = 60; /**< Level for printing traversal info */
 int insert_task_trace_keyin = -1;
@@ -567,6 +569,9 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
     parsec_dtd_param_t flush_param;
 
+    /* The sizes the keys of the configuration give, before they are used */
+    parsec_dtd_taskpool_resolve_config(tp);
+
     parsec_taskpool_enable(tp, NULL, NULL, NULL,
                            !!(tp->context->nb_nodes > 1));
 
@@ -593,7 +598,7 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     dtd_tp->new_tile_dc.rank_of_key = parsec_dtd_tile_new_dc_rank_of_key;
     dtd_tp->new_tile_dc.vpid_of = parsec_dtd_tile_new_dc_vpid_of;
     dtd_tp->new_tile_dc.vpid_of_key = parsec_dtd_tile_new_dc_vpid_of_key;
-    parsec_dtd_data_collection_init(&dtd_tp->new_tile_dc);
+    dtd_data_collection_init(&dtd_tp->new_tile_dc, (0 < dtd_tp->tile_hash_size) ? dtd_tp->tile_hash_size : parsec_dtd_tile_hash_table_size);
 
     /* Bookkeeping of the task class */
     uint64_t fkey = parsec_dtd_task_class_cache_key((uintptr_t)parsec_dtd_data_flush_sndrcv, 1);
@@ -625,19 +630,32 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_dtd_tile_t, parsec_list_item_t,
  * @ingroup         DTD_INTERFACE_INTERNAL
  *
  ******************************************************************************/
+/* log2 of the number of buckets of a hash table that should have size entries */
+static int dtd_hash_table_bits(int size)
+{
+    int nb;
+    for( nb = 1; nb < 16 && (1 << nb) < size; nb++ ) /* nothing */;
+    return nb;
+}
+
+static void dtd_task_hash_table_create(parsec_dtd_taskpool_t *tp, int size)
+{
+    tp->task_hash_size = size;
+    tp->task_hash_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
+    parsec_hash_table_init(tp->task_hash_table,
+                           offsetof(dtd_hash_table_pointer_item_t, ht_item),
+                           dtd_hash_table_bits(size),
+                           DTD_key_fns,
+                           tp->task_hash_table);
+}
+
 void parsec_dtd_taskpool_constructor(parsec_dtd_taskpool_t *tp)
 {
     int nb;
 
     parsec_atomic_lock_init(&tp->task_class_lock);
 
-    tp->task_hash_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
-    for( nb = 1; nb < 16 && (1 << nb) < parsec_dtd_task_hash_table_size; nb++ ) /* nothing */;
-    parsec_hash_table_init(tp->task_hash_table,
-                           offsetof(dtd_hash_table_pointer_item_t, ht_item),
-                           nb,
-                           DTD_key_fns,
-                           tp->task_hash_table);
+    dtd_task_hash_table_create(tp, parsec_dtd_task_hash_table_size);
 
     tp->function_h_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
     for( nb = 1; nb < 16 && (1 << nb) < PARSEC_DTD_NB_TASK_CLASSES; nb++ ) /* nothing */;
@@ -817,8 +835,8 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_dtd_taskpool_t, parsec_taskpool_t,
  *                                          sooner.
  * @ingroup DTD_INTERFACE
  */
-static void
-parsec_dtd_lazy_init(void)
+void
+parsec_dtd_register_mca_params(void)
 {
     (void)parsec_mca_param_reg_int_name("dtd", "debug_verbose",
                                         "This param indicates the verbosity level of separate dtd output stream and "
@@ -858,7 +876,13 @@ parsec_dtd_lazy_init(void)
     (void)parsec_mca_param_reg_int_name("dtd", "profile_verbose",
                                         "This param turns events that profiles task insertion and other dtd overheads",
                                         false, false, parsec_dtd_profile_verbose, &parsec_dtd_profile_verbose);
+}
 
+static void
+parsec_dtd_lazy_init(void)
+{
+    /* Already done by parsec_init(); registering again only reads the parameters once more */
+    parsec_dtd_register_mca_params();
 
     /* Register separate dtd_debug_output_stream */
     if( -1 != parsec_dtd_debug_verbose ) {
@@ -1654,19 +1678,59 @@ parsec_dtd_tile_retain(parsec_dtd_tile_t *tile)
     PARSEC_OBJ_RETAIN(tile);
 }
 
-void
-parsec_dtd_data_collection_init(parsec_data_collection_t *dc)
+/* Sets *value from what the overlay of the taskpool gives to a parameter, if it gives it something
+ * and that is an integer of at least minimum; otherwise leaves it, and warns if it was given
+ * something. Returns whether it was set. */
+static int dtd_overlay_int(const parsec_dtd_taskpool_t *tp, const char *name, int minimum, int *value)
 {
-    int nb;
+    const parsec_mca_overlay_t *overlay = parsec_taskpool_get_overlay(&tp->super);
+    int index = parsec_mca_param_find_full_name(name, NULL), candidate;
 
+    if( (index < 0) || !parsec_mca_overlay_is_set(overlay, index) ||
+        (PARSEC_SUCCESS != parsec_mca_overlay_lookup_int(overlay, index, &candidate)) ) {
+        return 0;
+    }
+    if( candidate < minimum ) {
+        parsec_warning("The `%s` key of the configuration of %s is not an integer of at least %d: ignored.\n",
+                       name, tp->super.taskpool_name, minimum);
+        return 0;
+    }
+    *value = candidate;
+    return 1;
+}
+
+void parsec_dtd_taskpool_resolve_config(parsec_taskpool_t *taskpool)
+{
+    parsec_dtd_taskpool_t *tp = (parsec_dtd_taskpool_t *)taskpool;
+    int task_hash_size = 0;
+
+    (void)dtd_overlay_int(tp, "dtd_window_size", 1, &tp->task_window_max);
+    (void)dtd_overlay_int(tp, "dtd_threshold_size", 0, &tp->task_threshold_size);
+    (void)dtd_overlay_int(tp, "dtd_tile_hash_size", 1, &tp->tile_hash_size);
+    if( dtd_overlay_int(tp, "dtd_task_hash_size", 1, &task_hash_size) && (task_hash_size != tp->task_hash_size) ) {
+        /* Nothing was inserted: the taskpool is only being added to its context */
+        parsec_hash_table_fini(tp->task_hash_table);
+        PARSEC_OBJ_RELEASE(tp->task_hash_table);
+        dtd_task_hash_table_create(tp, task_hash_size);
+    }
+}
+
+static void
+dtd_data_collection_init(parsec_data_collection_t *dc, int tile_hash_size)
+{
     dc->tile_h_table = PARSEC_OBJ_NEW(parsec_hash_table_t);
-    for( nb = 1; nb < 16 && (1 << nb) < parsec_dtd_tile_hash_table_size; nb++ ) /* nothing */;
     parsec_hash_table_init(dc->tile_h_table,
                            offsetof(parsec_dtd_tile_t, ht_item),
-                           nb,
+                           dtd_hash_table_bits(tile_hash_size),
                            DTD_key_fns,
                            dc->tile_h_table);
     parsec_dc_register_id(dc, parsec_dtd_dc_id++);
+}
+
+void
+parsec_dtd_data_collection_init(parsec_data_collection_t *dc)
+{
+    dtd_data_collection_init(dc, parsec_dtd_tile_hash_table_size);
 }
 
 void
@@ -1856,7 +1920,9 @@ parsec_dtd_taskpool_new(void)
 
     __tp->task_id = 0;
     __tp->task_window_size = 1;
-    __tp->task_threshold_size = parsec_dtd_threshold_size;
+    __tp->task_window_max = 0;
+    __tp->task_threshold_size = -1;
+    __tp->tile_hash_size = 0;
     __tp->local_task_inserted = 0;
     __tp->window_frames = 0;
     __tp->stream_windows_stride = 0;
@@ -3346,7 +3412,8 @@ parsec_dtd_stream_window(parsec_dtd_taskpool_t *dtd_tp, parsec_execution_stream_
  * inserting and help execute tasks (parsec_execute_and_come_back()).
  *
  * The window starts at one task and doubles at each check until it reaches
- * parsec_dtd_window_size; from then on every check asks the inserting thread
+ * its maximum (parsec_dtd_window_size, or the dtd_window_size key of the
+ * taskpool); from then on every check asks the inserting thread
  * to help. Each execution stream counts its own insertions into a taskpool,
  * whatever it inserts into other taskpools in between, and checks the window
  * of that taskpool when its count is a multiple of task_window_size. Its count
@@ -3374,7 +3441,7 @@ parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp)
         uint32_t n = (uint32_t)parsec_atomic_fetch_inc_int32(&dtd_tp->local_task_inserted) + 1;
         if( 0 != (n % (uint32_t)w) ) return 0;
     }
-    if( w < parsec_dtd_window_size ) {
+    if( w < parsec_dtd_taskpool_window_max(dtd_tp) ) {
         parsec_atomic_cas_int32(&dtd_tp->task_window_size, w, 2 * w);
         return 0;
     }
@@ -3711,7 +3778,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
     }
 
     if( should_block ) {
-        parsec_execute_and_come_back(&dtd_tp->super, parsec_dtd_threshold_size);
+        parsec_execute_and_come_back(&dtd_tp->super, parsec_dtd_taskpool_threshold(dtd_tp));
     }
 }
 

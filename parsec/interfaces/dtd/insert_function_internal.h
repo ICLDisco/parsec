@@ -288,7 +288,11 @@ struct parsec_dtd_taskpool_s {
     int                          enqueue_flag;
     int32_t                      task_id;
     int32_t                      task_window_size;
-    int32_t                      task_threshold_size;
+    /* Set by the configuration; if not, the global parameter (the user can change it any time) */
+    int                          task_window_max;    /**< the window grows up to this size; 0: not set */
+    int32_t                      task_threshold_size;/**< -1: not set */
+    int                          tile_hash_size;     /**< of new_tile_dc; 0: not set */
+    int                          task_hash_size;     /**< the size task_hash_table was created with */
     int                          total_tasks_to_be_exec;
     int32_t                      local_task_inserted;  /**< insertions by threads that are not a stream of the context */
     volatile int32_t             window_frames;  /**< frames blocked in parsec_execute_and_come_back() */
@@ -305,6 +309,18 @@ struct parsec_dtd_taskpool_s {
     /* from here to end is for the testing interface */
     struct hook_info             actual_hook[PARSEC_DTD_NB_TASK_CLASSES];
 };
+
+static inline int
+parsec_dtd_taskpool_window_max(const parsec_dtd_taskpool_t *tp)
+{
+    return (0 < tp->task_window_max) ? tp->task_window_max : parsec_dtd_window_size;
+}
+
+static inline int
+parsec_dtd_taskpool_threshold(const parsec_dtd_taskpool_t *tp)
+{
+    return (0 <= tp->task_threshold_size) ? tp->task_threshold_size : parsec_dtd_threshold_size;
+}
 
 /*
  * Extension of parsec_task_class_t class
@@ -445,6 +461,25 @@ parsec_dtd_release_local_task( parsec_dtd_task_t *this_task );
 
 void
 parsec_dtd_tile_retain( parsec_dtd_tile_t *tile );
+
+/**
+ * Register the MCA parameters of the DTD interface (dtd_window_size and the
+ * others). parsec_init() does it, so the parameters are known before the first
+ * DTD taskpool exists, for instance to the keys of a configuration. It can be
+ * called more than once.
+ */
+void
+parsec_dtd_register_mca_params( void );
+
+/**
+ * Take from the overlay of a DTD taskpool (its own, then the one of its context) what it gives
+ * to dtd_window_size, dtd_threshold_size, dtd_task_hash_size and dtd_tile_hash_size, which
+ * the taskpool then uses instead of the MCA parameters. The values that are not integers of
+ * at least their minimum are ignored, with a warning. Done when the taskpool is added to its
+ * context, so nothing was inserted yet.
+ */
+void
+parsec_dtd_taskpool_resolve_config( parsec_taskpool_t *tp );
 
 void
 parsec_dtd_tile_release( parsec_dtd_tile_t *tile );

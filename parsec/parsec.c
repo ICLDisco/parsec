@@ -48,7 +48,7 @@
 #include "parsec/utils/debug.h"
 #include "parsec/utils/parsec_environ.h"
 #include "parsec/utils/mca_param_cmd_line.h"
-#include "parsec/utils/kv_config_internal.h"
+#include "parsec/utils/mca_overlay.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/interfaces/interface.h"
 #include "parsec/sys/tls.h"
@@ -159,7 +159,6 @@ static void parsec_rusage(bool print)
 static char *parsec_dot_file = NULL;
 static char *parsec_app_name = NULL;
 
-static int parsec_runtime_max_number_of_cores = -1;
 static int parsec_runtime_bind_main_thread = 1;
 static int parsec_runtime_bind_threads     = 1;
 
@@ -185,6 +184,9 @@ static void __parsec_taskpool_constructor(parsec_taskpool_t* tp)
     tp->taskpool_type = 0;
     tp->devices_index_mask = 0;  /* no support for any device. Requires initialization */
     tp->bcast_topology = PARSEC_BCAST_TOPOLOGY_DEFAULT;
+    tp->flags = 0;
+    tp->config = NULL;
+    tp->overlay = NULL;
     tp->nb_task_classes = 0;
     tp->priority = 0;
     tp->nb_pending_actions = 0;
@@ -213,6 +215,8 @@ static void __parsec_taskpool_destructor(parsec_taskpool_t* tp)
     if( NULL != tp->taskpool_name ) {
         free(tp->taskpool_name);
     }
+    parsec_mca_overlay_destroy(&tp->overlay);
+    (void)parsec_config_free(&tp->config);
 }
 
 /* To create object of class parsec_taskpool_t that inherits parsec_list_t
@@ -562,16 +566,18 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     parsec_mca_param_reg_int_name("runtime", "ignore_bindings",
                                   "Ignore bindings inherited from the process manager (batch scheduler or MPI launcher) and use all resources visible on the node.",
                                   false, false, parsec_runtime_ignore_bindings, &parsec_runtime_ignore_bindings);
-    parsec_mca_param_reg_int_name("runtime", "num_cores",
-                                  "Maximum number of processing resources PaRSEC may use (-1 uses all available resources).",
-                                  false, false, parsec_runtime_max_number_of_cores, &parsec_runtime_max_number_of_cores);
-    /* The configuration of this context overrides the MCA value; restored below, the variable persists across contexts */
-    const int mca_max_number_of_cores = parsec_runtime_max_number_of_cores;
-    {
-        int rc = parsec_config_override_int(config, "runtime_num_cores", &parsec_runtime_max_number_of_cores);
-        if( PARSEC_ERR_BAD_PARAM == rc ) {
-            parsec_warning("The value of the `runtime_num_cores` key of the configuration is not an integer: ignored.\n");
-        }
+    int max_number_of_cores = -1;
+    const int num_cores_index =
+        parsec_mca_param_reg_int_name("runtime", "num_cores",
+                                      "Maximum number of processing resources PaRSEC may use (-1 uses all available resources).",
+                                      false, false, max_number_of_cores, &max_number_of_cores);
+    /* What the keys of the configuration give to the MCA parameters, for this context and its
+     * taskpools. The components did not register their parameters yet: no warning, it is
+     * built again once they did. The configuration of this context overrides the MCA value. */
+    parsec_mca_overlay_t *overlay = NULL;
+    (void)parsec_mca_overlay_create(config, "the context", 0, &overlay);
+    if( num_cores_index >= 0 ) {
+        (void)parsec_mca_overlay_lookup_int(overlay, num_cores_index, &max_number_of_cores);
     }
     parsec_mca_param_reg_int_name("runtime", "allow_pu",
                                   "Allow PaRSEC threads to bind to hardware PUs (processing units) instead of physical cores.",
@@ -587,12 +593,12 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     }
 
     /* Whether runtime_num_cores was configured, as opposed to left to us. */
-    int configured_max_cores = parsec_runtime_max_number_of_cores;
+    const int configured_max_cores = max_number_of_cores;
 
 #if defined(PARSEC_HAVE_HWLOC)
     parsec_hwloc_init();
-    if( parsec_runtime_max_number_of_cores <= 0 ) {
-        parsec_runtime_max_number_of_cores = parsec_hwloc_nb_real_cores();
+    if( max_number_of_cores <= 0 ) {
+        max_number_of_cores = parsec_hwloc_nb_real_cores();
     }
 #endif  /* defined(HWLOC) */
 
@@ -602,7 +608,7 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
      * of threads running on fewer, which deadlocks anything that expects two
      * of its tasks to be resident at once. */
     if( nb_cores <= 0 ) {
-        nb_cores = parsec_runtime_max_number_of_cores;
+        nb_cores = max_number_of_cores;
     } else if( (configured_max_cores > 0) && (nb_cores > configured_max_cores) ) {
         parsec_warning("Requested %d threads while the `runtime_num_cores` "
                        "parameter allows %d. The request takes precedence.\n",
@@ -614,7 +620,6 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
                        "\tOversubscribing cores is often slow. You should change the value of the `runtime_num_cores` parameter.\n",
                        nb_cores, parsec_hwloc_nb_real_cores());
     }
-    parsec_runtime_max_number_of_cores = mca_max_number_of_cores;
 
     parsec_mca_param_reg_int_name("runtime", "bind_main_thread", "Force the binding of the thread calling parsec_init",
                                  false, false, parsec_runtime_bind_main_thread, &parsec_runtime_bind_main_thread);
@@ -700,6 +705,7 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     if( PARSEC_SUCCESS != parsec_arena_auto_init() ) {
         parsec_warning("Unable to set up the arena of the buffers sized at runtime ([type = AUTO])");
         parsec_arena_auto_fini();
+        parsec_mca_overlay_destroy(&overlay);
         PARSEC_OBJ_RELEASE(cmd_line);
         return NULL;
     }
@@ -717,6 +723,7 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     context->nb_vp               = nb_vp;
     /* Share the keys; failing is not fatal, the context then reports an empty configuration */
     context->config              = NULL;
+    context->overlay             = overlay;
     if( NULL != config ) {
         if( PARSEC_SUCCESS != parsec_config_dup(config, &context->config) ) {
             parsec_warning("Unable to keep the configuration of the context.\n");
@@ -1047,6 +1054,10 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
 
     parsec_termdet_init();
 
+    /* The DTD parameters are registered by the first DTD taskpool otherwise, too late for the
+     * keys of a configuration to be compared with them below, and for --help to list them. */
+    parsec_dtd_register_mca_params();
+
     if( show_help ) {
         if( 0 == context->my_rank ) {
             char* help_msg = parsec_cmd_line_get_usage_msg(cmd_line);
@@ -1062,6 +1073,12 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
         parsec_fini(&context);
         return NULL;
     }
+
+    /* Now that everything registered its parameters, build the overlay again, to know what the
+     * keys are (the components may have registered a parameter after the first time), and warn
+     * about the keys that are no parameter, and the values that do not fit */
+    parsec_mca_overlay_destroy(&context->overlay);
+    (void)parsec_mca_overlay_create(context->config, "the context", 1, &context->overlay);
 
     if( NULL != cmd_line )
         PARSEC_OBJ_RELEASE(cmd_line);
@@ -1445,6 +1462,7 @@ int parsec_fini( parsec_context_t** pcontext )
     parsec_mca_param_finalize();
     parsec_installdirs_close();
 
+    parsec_mca_overlay_destroy(&context->overlay);
     (void)parsec_config_free(&context->config);
     free(context);
     *pcontext = NULL;
@@ -2218,6 +2236,83 @@ parsec_taskpool_set_priority( parsec_taskpool_t* tp, int32_t new_priority )
     int32_t old_priority = tp->priority;
     tp->priority = new_priority;
     return old_priority;
+}
+
+const parsec_mca_overlay_t* parsec_taskpool_get_overlay( const parsec_taskpool_t* tp )
+{
+    if( NULL != tp->overlay ) {
+        return tp->overlay;
+    }
+    return (NULL != tp->context) ? tp->context->overlay : NULL;
+}
+
+void parsec_taskpool_resolve_config( parsec_taskpool_t* tp, parsec_context_t* context )
+{
+    const parsec_mca_overlay_t* overlay;
+    int bcast_index, bcast;
+
+    /* The lookups of the taskpool go on in the context for what it does not set itself */
+    parsec_mca_overlay_set_parent(tp->overlay, context->overlay);
+    overlay = (NULL != tp->overlay) ? tp->overlay : context->overlay;
+
+    /* The topology of the broadcasts: what the owner of the taskpool decided in the field wins,
+     * then the keys, then the MCA parameter, which remote_dep.c reads for the default */
+    bcast_index = parsec_mca_param_find_full_name("runtime_comm_coll_bcast", NULL);
+    if( (PARSEC_BCAST_TOPOLOGY_DEFAULT == tp->bcast_topology) && (bcast_index >= 0) &&
+        parsec_mca_overlay_is_set(overlay, bcast_index) &&
+        (PARSEC_SUCCESS == parsec_mca_overlay_lookup_int(overlay, bcast_index, &bcast)) ) {
+        switch( bcast ) {
+        case 0: tp->bcast_topology = PARSEC_BCAST_TOPOLOGY_STAR; break;
+        case 1: tp->bcast_topology = PARSEC_BCAST_TOPOLOGY_CHAIN; break;
+        case 2: tp->bcast_topology = PARSEC_BCAST_TOPOLOGY_BINOMIAL; break;
+        default:
+            parsec_warning("The `runtime_comm_coll_bcast` key of the configuration of taskpool %s is not 0, 1 or 2: ignored.\n",
+                           (NULL == tp->taskpool_name) ? "(unnamed)" : tp->taskpool_name);
+        }
+    }
+}
+
+int parsec_taskpool_set_config( parsec_taskpool_t* tp, const parsec_config_t* config )
+{
+    parsec_config_t* copy = NULL;
+    parsec_mca_overlay_t* overlay = NULL;
+    char owner[128];
+    int rc;
+
+    if( (NULL == tp) || (NULL == config) ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    /* What the keys give is looked up when the taskpool is added to its context, and
+     * not any more afterwards: it is too late once it was */
+    if( tp->flags & PARSEC_TASKPOOL_FLAG_STARTED ) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    if( PARSEC_SUCCESS != (rc = parsec_config_dup(config, &copy)) ) {
+        return rc;
+    }
+    /* Every update is checked, the call is known to succeed once the overlay is built */
+    snprintf(owner, sizeof(owner), "taskpool %s", (NULL == tp->taskpool_name) ? "(unnamed)" : tp->taskpool_name);
+    if( PARSEC_SUCCESS != (rc = parsec_mca_overlay_create(copy, owner, 1, &overlay)) ) {
+        (void)parsec_config_free(&copy);
+        return rc;
+    }
+    /* A new configuration replaces the previous one as a whole: a key it does not have gives nothing */
+    parsec_mca_overlay_destroy(&tp->overlay);
+    tp->overlay = overlay;
+    (void)parsec_config_free(&tp->config);
+    tp->config = copy;
+    return PARSEC_SUCCESS;
+}
+
+int parsec_taskpool_get_config( parsec_taskpool_t* tp, parsec_config_t** config )
+{
+    if( (NULL == tp) || (NULL == config) ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    if( NULL == tp->config ) {
+        return parsec_config_create(config);
+    }
+    return parsec_config_dup(tp->config, config);
 }
 
 /* TODO: Change this code to something better */

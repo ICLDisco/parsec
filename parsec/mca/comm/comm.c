@@ -6,6 +6,7 @@
 #include "parsec/datatype_module.h"
 #include "parsec/mca/comm/comm.h"
 #include "parsec/mca/mca_repository.h"
+#include "parsec/execution_stream.h"
 #include "parsec/utils/debug.h"
 #include <assert.h>
 
@@ -27,7 +28,7 @@ parsec_comm_engine_component_init(parsec_context_t *context)
      * that was not selected, and keep the selected component open until
      * parsec_comm_engine_component_fini().
      */
-    components = mca_components_open_bytype("comm");
+    components = mca_components_open_bytype_in(context->overlay, "comm");
     mca_components_query(components, &selected_module, &selected_component);
     mca_components_close(components);
 
