@@ -1,0 +1,400 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026
+ */
+
+/**
+ * Forward data received with [type = AUTO] from a READ flow.
+ *
+ * P(k) sends nbytes(k) bytes to R(k), which runs on the next process and
+ * receives them with [type = AUTO]. R forwards its READ data, through output
+ * dependencies without a type, back to the process of P:
+ *  - Q(k):  [type = AUTO] again; it must get the whole payload, not one
+ *           element of the datatype R's copy holds it as;
+ *  - QP(k): a fixed receive padded to MAX_BYTES. Its layout is written as a
+ *           quoted string, which the PTG compiler must take as is;
+ * R1(k) receives the same payload the same way, and forwards it alone:
+ *  - Q1(k): [type = AUTO], through a dependency that writes count_remote = 1:
+ *           an explicit count is sent as written, one element (a byte) of
+ *           R1's copy, not the whole payload. (Next to Q, it would get Q's
+ *           payload: successors of one flow on one process that agree on
+ *           the datatype receive the largest count.)
+ * R and R1 also have a CUDA incarnation: they then forward the copy the GPU
+ * holds, received there straight from the network with -d=N (mpi_gpu_aware),
+ * or staged in from the host copy. -g=N fails the test unless at least N of
+ * them ran on a GPU, and skips it without a GPU; -G=N gives each process of a
+ * node its own N GPUs.
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include <cuda_runtime.h>
+#endif
+
+static int32_t g_errors = 0;
+static int32_t g_remote = 0;
+static int32_t g_gpu = 0;     /* R and R1 run on a GPU */
+static int32_t g_direct = 0;  /* data they read where it was received, in GPU memory */
+
+static inline int nbytes_of(int k, int max)
+{
+    uint64_t h = (uint64_t)(k + 1) * 2654435761ULL;
+    return 8 * (int)(1 + h % (uint64_t)(max / 8));
+}
+
+static inline uint8_t byte_of(int k, int i) { return (uint8_t)((3 * k + i) & 0xff); }
+
+static inline int rank_of_k(parsec_matrix_block_cyclic_t *desc, int k)
+{
+    parsec_data_collection_t *dc = (parsec_data_collection_t*)desc;
+    return (int)dc->rank_of(dc, k, 0);
+}
+
+static int check(const char *name, int k, const parsec_data_copy_t *copy, const uint8_t *p,
+                 int nbytes, size_t min_span, size_t exact_span)
+{
+    int err = 0;
+    if( copy->original->span < min_span ) {
+        fprintf(stderr, "receive_auto_fwd: %s(%d) spans %zu bytes, less than the %zu it declares\n",
+                name, k, copy->original->span, min_span);
+        return 1;
+    }
+    if( (0 != exact_span) && (copy->original->span != exact_span) ) {
+        fprintf(stderr, "receive_auto_fwd: %s(%d) spans %zu bytes, expected %zu\n",
+                name, k, copy->original->span, exact_span);
+        return 1;
+    }
+    for(int i = 0; i < nbytes; i++) {
+        if( p[i] != byte_of(k, i) ) {
+            fprintf(stderr, "receive_auto_fwd: %s(%d) wrong byte %d of %d\n", name, k, i, nbytes);
+            err++;
+            break;
+        }
+    }
+    return err;
+}
+
+static void account(int err, int remote)
+{
+    if( remote ) (void)parsec_atomic_fetch_inc_int32(&g_remote);
+    if( err ) (void)parsec_atomic_fetch_add_int32(&g_errors, err);
+}
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+/* check() of a copy in GPU memory. The successors then get the GPU copy, which
+ * has no arena chunk of its own. */
+static void check_on_gpu(const char *name, int k, const parsec_data_copy_t *copy, const void *dev_ptr,
+                         int nbytes, int remote)
+{
+    const parsec_data_copy_t *host = copy->original->device_copies[0];
+    uint8_t *p = (uint8_t*)malloc((size_t)nbytes);
+    int err = 0;
+    if( cudaSuccess != cudaMemcpy(p, dev_ptr, (size_t)nbytes, cudaMemcpyDeviceToHost) ) {
+        fprintf(stderr, "receive_auto_fwd: %s(%d) cannot read the data back from the GPU\n", name, k);
+        err++;
+    } else {
+        err += check(name, k, copy, p, nbytes, 0, remote ? (size_t)nbytes : 0);
+    }
+    free(p);
+    (void)parsec_atomic_fetch_inc_int32(&g_gpu);
+    /* received there: the host copy made next to it was never filled */
+    if( remote && (0 != copy->device_index) &&
+        ((NULL == host) || (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state)) ) {
+        (void)parsec_atomic_fetch_inc_int32(&g_direct);
+    }
+    account(err, remote);
+}
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+%}
+
+descA      [type = "parsec_matrix_block_cyclic_t*"]
+NT         [type = int]
+MAX_BYTES  [type = int]
+
+P(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+
+: descA(k, 0)
+
+RW A <- descA(k, 0)
+     -> A R(k)  [ type_remote = DEFAULT  layout_remote = parsec_datatype_int8_t
+                  count_remote = %{ return nbytes; %} ]
+     -> A R1(k) [ type_remote = DEFAULT  layout_remote = parsec_datatype_int8_t
+                  count_remote = %{ return nbytes; %} ]
+
+BODY
+{
+    for(int i = 0; i < nbytes; i++) ((uint8_t*)A)[i] = byte_of(k, i);
+}
+END
+
+R(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA((k + 1) % NT, 0)
+
+READ A <- A P(k)  [ type = AUTO ]
+       -> A Q(k)
+       -> A QP(k)
+
+BODY [type=CUDA]
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    check_on_gpu("R", k, _f_A, A, nbytes, remote);
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+}
+END
+
+BODY
+{
+    account(check("R", k, _f_A, (const uint8_t*)A, nbytes, 0, remote ? (size_t)nbytes : 0), remote);
+}
+END
+
+R1(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA((k + 1) % NT, 0)
+
+READ A <- A P(k)  [ type = AUTO ]
+       -> A Q1(k)  [ count_remote = 1 ]
+
+BODY [type=CUDA]
+{
+    /* a successor of P without one would keep the data in main memory */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    check_on_gpu("R1", k, _f_A, A, nbytes, remote);
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+}
+END
+
+BODY
+{
+    account(check("R1", k, _f_A, (const uint8_t*)A, nbytes, 0, remote ? (size_t)nbytes : 0), remote);
+}
+END
+
+Q(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA(k, 0)
+
+READ A <- A R(k)  [ type = AUTO ]
+
+BODY
+{
+    account(check("Q", k, _f_A, (const uint8_t*)A, nbytes, 0, remote ? (size_t)nbytes : 0), remote);
+}
+END
+
+QP(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA(k, 0)
+
+READ A <- A R(k)  [ type_remote = DEFAULT  layout_remote = "parsec_datatype_int8_t"
+                    count_remote = %{ return MAX_BYTES; %} ]
+
+BODY
+{
+    account(check("QP", k, _f_A, (const uint8_t*)A, nbytes, (size_t)MAX_BYTES, 0), remote);
+}
+END
+
+Q1(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
+
+: descA(k, 0)
+
+READ A <- A R1(k)  [ type = AUTO ]
+
+BODY
+{
+    /* across processes, R1's copy holds bytes: one byte crosses back */
+    account(check("Q1", k, _f_A, (const uint8_t*)A, remote ? 1 : nbytes, 0, remote ? (size_t)1 : 0), remote);
+}
+END
+
+extern "C" %{
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec = NULL;
+    parsec_receive_auto_fwd_taskpool_t *tp;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_arena_datatype_t *adt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    int rank = 0, world = 1, nt = 32, max_bytes = 4096, min_gpu = 0, min_direct = 0, gpus_per_process = 0, rc;
+    int32_t local[4], global[4];
+    int pargc = 0;
+    char **pargv = NULL, **own_argv = NULL;
+    char mask_str[32];
+
+    for(int i = 1; i < argc; i++) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( 0 == strncmp(argv[i], "-n=", 3) ) {
+            nt = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-b=", 3) ) {
+            max_bytes = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-g=", 3) ) {
+            min_gpu = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-G=", 3) ) {
+            gpus_per_process = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-d=", 3) ) {
+            /* prefer a GPU for every local tile, so that R and R1 receive
+             * straight into GPU memory when the communication engine allows
+             * it (mpi_gpu_aware); fail unless at least that many data were */
+            min_direct = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+    }
+    if( nt < 2 ) nt = 2;
+    if( max_bytes < 16 ) max_bytes = 16;
+    max_bytes &= ~7;
+
+    if( gpus_per_process > 0 ) {
+        const char *envs[] = { "OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID", "PMI_LOCAL_RANK",
+                               "MV2_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID", NULL };
+        int local_rank = 0;
+        for(int e = 0; NULL != envs[e]; e++) {
+            if( NULL != getenv(envs[e]) ) { local_rank = atoi(getenv(envs[e])); break; }
+        }
+        snprintf(mask_str, sizeof(mask_str), "%d", ((1 << gpus_per_process) - 1) << (local_rank * gpus_per_process));
+        /* "--" "--mca" "device_cuda_mask" mask, then the user's own options */
+        own_argv = (char**)malloc((size_t)(pargc + 5) * sizeof(char*));
+        own_argv[0] = "--"; own_argv[1] = "--mca"; own_argv[2] = "device_cuda_mask"; own_argv[3] = mask_str;
+        for(int i = 1; i < pargc; i++) own_argv[3 + i] = pargv[i];
+        own_argv[(pargc > 0) ? pargc + 3 : 4] = NULL;
+        pargc = (pargc > 0) ? pargc + 3 : 4;
+        pargv = own_argv;
+    }
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &pargc, &pargv,
+                                   &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    /* without a GPU anywhere -g is a skip (SKIP_RETURN_CODE), decided by all */
+    if( min_gpu > 0 ) {
+        int32_t ngpu = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA);
+        int32_t ngpu_all = 0;
+        if( ngpu < 0 ) ngpu = 0;
+        rc = parsec_tests_allreduce(parsec, &ngpu, &ngpu_all, 1, parsec_datatype_int32_t,
+                                    PARSEC_TESTS_REDUCE_SUM);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
+        if( ngpu_all <= 0 ) {
+            if( 0 == rank ) {
+                parsec_warning("receive_auto_fwd: -g=%d needs at least one CUDA device", min_gpu);
+            }
+            free(own_argv);
+            rc = parsec_tests_context_fini(&parsec);
+            PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+            return -PARSEC_ERR_DEVICE;
+        }
+    }
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_BYTE, PARSEC_MATRIX_TILE,
+                                    rank, max_bytes, 1, nt * max_bytes, 1,
+                                    0, 0, nt * max_bytes, 1,
+                                    world, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz *
+                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE));
+    rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_int8_t, max_bytes, 1, max_bytes);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+
+    if( min_direct > 0 ) {
+        parsec_data_collection_t *dc = (parsec_data_collection_t*)&descA;
+        int gpus[64], ngpus = 0;
+        for(uint32_t d = 0; (d < parsec_nb_devices) && (ngpus < 64); d++) {
+            parsec_device_module_t *dev = parsec_mca_device_get(d);
+            if( (NULL != dev) && PARSEC_DEV_IS_GPU(dev->type) ) gpus[ngpus++] = (int)dev->device_index;
+        }
+        for(int k = 0, g = 0; (ngpus > 0) && (k < nt); k++) {
+            if( (int)dc->rank_of(dc, k, 0) != rank ) continue;
+            parsec_advise_data_on_device(dc->data_of(dc, k, 0), gpus[g], PARSEC_DEV_DATA_ADVICE_PREFERRED_DEVICE);
+            g = (g + 1) % ngpus;
+        }
+    }
+
+    tp = parsec_receive_auto_fwd_new(&descA, nt, max_bytes);
+    assert(NULL != tp);
+    tp->arenas_datatypes[PARSEC_receive_auto_fwd_DEFAULT_ADT_IDX] = *adt;
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free(&tp->super);
+
+    local[0] = g_errors;
+    local[1] = g_remote;
+    local[2] = g_gpu;
+    local[3] = g_direct;
+    rc = parsec_tests_allreduce(parsec, local, global, 4, parsec_datatype_int32_t,
+                                PARSEC_TESTS_REDUCE_SUM);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
+
+    parsec_matrix_adt_free(&adt);
+    free(own_argv);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+
+    if( 0 != global[0] ) {
+        fprintf(stderr, "receive_auto_fwd: FAILED (%d errors)\n", global[0]);
+        return EXIT_FAILURE;
+    }
+    if( (world > 1) && (0 == global[1]) ) {
+        fprintf(stderr, "receive_auto_fwd: FAILED (no data received from another process)\n");
+        return EXIT_FAILURE;
+    }
+    if( global[2] < min_gpu ) {
+        fprintf(stderr, "receive_auto_fwd: FAILED (%d R or R1 ran on a GPU, at least %d expected)\n",
+                global[2], min_gpu);
+        return EXIT_FAILURE;
+    }
+    if( global[3] < min_direct ) {
+        fprintf(stderr, "receive_auto_fwd: FAILED (%d data received straight into GPU memory, at least %d expected)\n",
+                global[3], min_direct);
+        return EXIT_FAILURE;
+    }
+    if( 0 == rank ) {
+        printf("receive_auto_fwd: PASS (nt=%d, max_bytes=%d, processes=%d, remote receptions=%d, R and R1 on GPU=%d, received on GPU=%d)\n",
+               nt, max_bytes, world, global[1], global[2], global[3]);
+    }
+    return EXIT_SUCCESS;
+}
+%}

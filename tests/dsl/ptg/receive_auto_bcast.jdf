@@ -1,0 +1,216 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026
+ */
+
+/**
+ * Broadcast data received with [type = AUTO].
+ *
+ * ROOT(k) runs on process k % P and sends nbytes(k) bytes to a consumer on
+ * every process: CE(k, r) on the even ones receives them with [type = AUTO],
+ * as bytes; CO(k, r) on the odd ones with [type = AUTO] as doubles (-m=0), or
+ * with a fixed receive padded to MAX_BYTES (-m=1). The chain and binomial
+ * topologies (runtime_comm_coll_bcast) make processes forward what they
+ * received to the next ones, whatever their own consumer received it as.
+ * Every consumer checks the bytes, and an AUTO one that the copy spans
+ * exactly the payload, a padded one at least MAX_BYTES.
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+
+static int32_t g_errors = 0;
+static int32_t g_remote = 0;
+
+static inline int nbytes_of(int k, int max)
+{
+    uint64_t h = (uint64_t)(k + 1) * 2654435761ULL;
+    return 8 * (int)(1 + h % (uint64_t)(max / 8));
+}
+
+static inline uint8_t byte_of(int k, int i) { return (uint8_t)((5 * k + i) & 0xff); }
+
+static void check(const char *name, int k, int r, const parsec_data_copy_t *copy, const uint8_t *p,
+                  int nbytes, size_t min_span, size_t exact_span, int remote)
+{
+    int err = 0;
+    if( copy->original->span < min_span ) {
+        fprintf(stderr, "receive_auto_bcast: %s(%d, %d) spans %zu bytes, less than the %zu it declares\n",
+                name, k, r, copy->original->span, min_span);
+        err = 1;
+    } else if( (0 != exact_span) && (copy->original->span != exact_span) ) {
+        fprintf(stderr, "receive_auto_bcast: %s(%d, %d) spans %zu bytes, expected %zu\n",
+                name, k, r, copy->original->span, exact_span);
+        err = 1;
+    } else {
+        for(int i = 0; i < nbytes; i++) {
+            if( p[i] != byte_of(k, i) ) {
+                fprintf(stderr, "receive_auto_bcast: %s(%d, %d) wrong byte %d of %d\n", name, k, r, i, nbytes);
+                err = 1;
+                break;
+            }
+        }
+    }
+    if( remote ) (void)parsec_atomic_fetch_inc_int32(&g_remote);
+    if( err ) (void)parsec_atomic_fetch_inc_int32(&g_errors);
+}
+%}
+
+descA      [type = "parsec_matrix_block_cyclic_t*"]
+NT         [type = int]
+P          [type = int]
+MAX_BYTES  [type = int]
+MODE       [type = int]
+
+ROOT(k)
+k = 0 .. NT-1
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+
+: descA(k, 0)
+
+RW A <- descA(k, 0)
+     -> A CE(k, 0 .. P-1 .. 2)  [ type_remote = DEFAULT  layout_remote = parsec_datatype_int8_t
+                                  count_remote = %{ return nbytes; %} ]
+     -> A CO(k, 1 .. P-1 .. 2)  [ type_remote = DEFAULT  layout_remote = parsec_datatype_int8_t
+                                  count_remote = %{ return nbytes; %} ]
+
+BODY
+{
+    for(int i = 0; i < nbytes; i++) ((uint8_t*)A)[i] = byte_of(k, i);
+}
+END
+
+CE(k, r)
+k = 0 .. NT-1
+r = 0 .. P-1 .. 2
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return r != k % P; %}
+
+: descA(r, 0)
+
+READ A <- A ROOT(k)  [ type = AUTO ]
+
+BODY
+{
+    check("CE", k, r, _f_A, (const uint8_t*)A, nbytes, 0, remote ? (size_t)nbytes : 0, remote);
+}
+END
+
+CO(k, r)
+k = 0 .. NT-1
+r = 1 .. P-1 .. 2
+nbytes = %{ return nbytes_of(k, MAX_BYTES); %}
+remote = %{ return r != k % P; %}
+
+: descA(r, 0)
+
+READ A <- (MODE == 0) ? A ROOT(k)  [ type = AUTO  layout = parsec_datatype_double_t ]
+       <- (MODE != 0) ? A ROOT(k)  [ type_remote = DEFAULT ]
+
+BODY
+{
+    if( 0 == MODE ) {
+        check("CO", k, r, _f_A, (const uint8_t*)A, nbytes, 0, remote ? (size_t)nbytes : 0, remote);
+    } else {
+        check("CO", k, r, _f_A, (const uint8_t*)A, nbytes, remote ? (size_t)MAX_BYTES : 0, 0, remote);
+    }
+}
+END
+
+extern "C" %{
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec = NULL;
+    parsec_receive_auto_bcast_taskpool_t *tp;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_arena_datatype_t *adt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    int rank = 0, world = 1, nt = 16, max_bytes = 4096, mode = 0, rc;
+    int32_t local[2], global[2];
+    int pargc = 0;
+    char **pargv = NULL;
+
+    for(int i = 1; i < argc; i++) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( 0 == strncmp(argv[i], "-n=", 3) ) {
+            nt = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-b=", 3) ) {
+            max_bytes = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-m=", 3) ) {
+            mode = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+    }
+    if( nt < 1 ) nt = 1;
+    if( max_bytes < 16 ) max_bytes = 16;
+    max_bytes &= ~7;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &pargc, &pargv,
+                                   &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    /* one tile of max_bytes bytes per k, round robin over the processes */
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_BYTE, PARSEC_MATRIX_TILE,
+                                    rank, max_bytes, 1, nt * max_bytes, 1,
+                                    0, 0, nt * max_bytes, 1,
+                                    world, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz *
+                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE));
+    rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_int8_t, max_bytes, 1, max_bytes);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+
+    tp = parsec_receive_auto_bcast_new(&descA, nt, world, max_bytes, mode);
+    assert(NULL != tp);
+    tp->arenas_datatypes[PARSEC_receive_auto_bcast_DEFAULT_ADT_IDX] = *adt;
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free(&tp->super);
+
+    local[0] = g_errors;
+    local[1] = g_remote;
+    rc = parsec_tests_allreduce(parsec, local, global, 2, parsec_datatype_int32_t,
+                                PARSEC_TESTS_REDUCE_SUM);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
+
+    parsec_matrix_adt_free(&adt);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+
+    if( 0 != global[0] ) {
+        fprintf(stderr, "receive_auto_bcast: FAILED (%d errors)\n", global[0]);
+        return EXIT_FAILURE;
+    }
+    if( global[1] != nt * (world - 1) ) {
+        fprintf(stderr, "receive_auto_bcast: FAILED (%d remote receptions, %d expected)\n",
+                global[1], nt * (world - 1));
+        return EXIT_FAILURE;
+    }
+    if( 0 == rank ) {
+        printf("receive_auto_bcast: PASS (nt=%d, max_bytes=%d, processes=%d, mode=%d, remote receptions=%d)\n",
+               nt, max_bytes, world, mode, global[1]);
+    }
+    return EXIT_SUCCESS;
+}
+%}

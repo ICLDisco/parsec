@@ -20,3 +20,83 @@ endif( MPI_C_FOUND )
 if(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
   parsec_addtest_cmd(dsl/ptg/batch_cpu ${SHM_TEST_CMD_LIST} dsl/ptg/batch_cpu)
 endif(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
+# the inline C code of a dependency property sees its parent and the size of
+# the incoming data: the receive count is computed from it
+parsec_addtest_cmd(dsl/ptg/receive_ctx ${SHM_TEST_CMD_LIST} dsl/ptg/receive_ctx)
+if( MPI_C_FOUND )
+  parsec_addtest_cmd(dsl/ptg/receive_ctx:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_ctx)
+  parsec_addtest_cmd(dsl/ptg/receive_ctx:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_ctx -d=4096 -- --mca runtime_comm_short_limit 0)
+endif( MPI_C_FOUND )
+
+# [type = AUTO] only matters when data crosses processes. The single
+# process flavor checks the generated code still runs when everything is local.
+if( MPI_C_FOUND )
+  parsec_addtest_cmd(dsl/ptg/receive_auto ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto)
+  parsec_addtest_cmd(dsl/ptg/receive_auto:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto)
+  # rendezvous only, no data embedded in the activation message
+  parsec_addtest_cmd(dsl/ptg/receive_auto:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto -- --mca runtime_comm_short_limit 0)
+  # payloads larger than the largest cached class of the AUTO arena (1GiB) would
+  # be slow to test; these are larger than the eager limit and than most classes
+  parsec_addtest_cmd(dsl/ptg/receive_auto:large:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto -n=8 -b=3145728)
+  if(PARSEC_HAVE_CUDA)
+    # SEND, MOD and RECV have CUDA incarnations: produce the data on a GPU,
+    # check it once staged in GPU memory, and keep checking the datatypes on
+    # the CPU incarnation. -G=1 gives each process its own GPU (none is
+    # shared). A NEW data keeps its host copy until the data goes away, so the
+    # stage out of D finds it and no mirror is rebuilt: -m is not asked for
+    # (see CHECK).
+    parsec_addtest_cmd(dsl/ptg/receive_auto:gpu:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto -g=1 -G=1 -- --mca device_cuda_enabled 1)
+    parsec_addtest_cmd(dsl/ptg/receive_auto:cpu:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto -- --mca device_cuda_enabled 0)
+    if(PARSEC_MPI_IS_GPU_AWARE)
+      # the tiles prefer the GPU: the data is received straight into GPU memory
+      parsec_addtest_cmd(dsl/ptg/receive_auto:gpudirect:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto -g=1 -G=1 -d=1 -- --mca device_cuda_enabled 1 --mca mpi_gpu_aware 3 --mca runtime_comm_short_limit 0)
+    endif(PARSEC_MPI_IS_GPU_AWARE)
+  endif(PARSEC_HAVE_CUDA)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_mixed ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_mixed)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_mixed:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_mixed)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_mixed:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_mixed -- --mca runtime_comm_short_limit 0)
+  # a padded receiver must not unpack more than was sent, and must not share
+  # its copy with the AUTO receivers of the same datatype
+  parsec_addtest_cmd(dsl/ptg/receive_auto_pad ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_pad)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_pad:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_pad)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_pad:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_pad -- --mca runtime_comm_short_limit 0)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_fwd ${SHM_TEST_CMD_LIST} dsl/ptg/receive_auto_fwd)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_auto_fwd -- --mca runtime_comm_short_limit 0)
+  if(PARSEC_HAVE_CUDA)
+    # R and R1 forward from a GPU copy: staged in from the host, eager and
+    # rendezvous, then received straight into GPU memory
+    parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpu:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -- --mca device_cuda_enabled 1)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpu:rdv:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -- --mca device_cuda_enabled 1 --mca runtime_comm_short_limit 0)
+    if(PARSEC_MPI_IS_GPU_AWARE)
+      parsec_addtest_cmd(dsl/ptg/receive_auto_fwd:gpudirect:mp ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/ptg/receive_auto_fwd -g=1 -G=1 -d=1 -- --mca device_cuda_enabled 1 --mca mpi_gpu_aware 3 --mca runtime_comm_short_limit 0)
+    endif(PARSEC_MPI_IS_GPU_AWARE)
+  endif(PARSEC_HAVE_CUDA)
+  # AUTO bytes on the even processes, AUTO doubles (-m=0) or a padded receive
+  # (-m=1) on the odd ones, each topology forwarding to both, eager and
+  # rendezvous (16 payloads of up to 4KiB)
+  parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:star:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 0)
+  if( PARSEC_DIST_COLLECTIVES )
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:chain:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 1)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:chain:rdv:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 1 --mca runtime_comm_short_limit 0)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_auto_bcast -m=0 -- --mca runtime_comm_coll_bcast 2)
+    parsec_addtest_cmd(dsl/ptg/receive_auto_bcast:binomial:rdv:mp ${MPI_TEST_CMD_LIST} 3 dsl/ptg/receive_auto_bcast -m=1 -- --mca runtime_comm_coll_bcast 2 --mca runtime_comm_short_limit 0)
+  endif( PARSEC_DIST_COLLECTIVES )
+  # two successors on one process receive one payload with the same datatype
+  # and count, at different displacements
+  parsec_addtest_cmd(dsl/ptg/receive_displ ${SHM_TEST_CMD_LIST} dsl/ptg/receive_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_displ:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_displ)
+  parsec_addtest_cmd(dsl/ptg/receive_displ:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_displ -- --mca runtime_comm_short_limit 0)
+  # a payload received packed and another one of the same flow received
+  # exactly, on the same process, in both orders; with -b=256 both payloads
+  # always come in the activation message
+  parsec_addtest_cmd(dsl/ptg/receive_packed_exact ${SHM_TEST_CMD_LIST} dsl/ptg/receive_packed_exact)
+  parsec_addtest_cmd(dsl/ptg/receive_packed_exact:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact)
+  parsec_addtest_cmd(dsl/ptg/receive_packed_exact:eager:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact -b=256)
+  parsec_addtest_cmd(dsl/ptg/receive_packed_exact:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact -- --mca runtime_comm_short_limit 0)
+  # tlr_bench is a benchmark; a short run of each mode keeps it working: every
+  # mode checks the payloads it receives and the span of their copies
+  foreach(mode auto ctx ctxtile padded fixed)
+    parsec_addtest_cmd(dsl/ptg/tlr_bench:${mode}:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/tlr_bench -m=${mode} -n=8 -k=4 -w=1 -b=64 -r=2-16 -t=2)
+  endforeach()
+endif( MPI_C_FOUND )
