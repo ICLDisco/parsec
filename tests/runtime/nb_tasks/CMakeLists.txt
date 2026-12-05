@@ -14,6 +14,10 @@ parsec_addtest_executable(C nested_wait_callback)
 target_ptg_sources(nested_wait_callback PRIVATE "nested_wait_callback.jdf")
 target_link_libraries(nested_wait_callback PRIVATE tests_common tests_runtime_common)
 
+parsec_addtest_executable(C callback_adds_taskpool)
+target_ptg_sources(callback_adds_taskpool PRIVATE "callback_adds_taskpool.jdf")
+target_link_libraries(callback_adds_taskpool PRIVATE tests_common tests_runtime_common)
+
 parsec_addtest_executable(C recursive_completion)
 target_ptg_sources(recursive_completion PRIVATE "recursive_completion.jdf")
 target_link_libraries(recursive_completion PRIVATE tests_common tests_runtime_common)

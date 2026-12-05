@@ -656,6 +656,27 @@ int __parsec_task_progress( parsec_execution_stream_t* es,
     return rc;
 }
 
+/**
+ * Take the task the stream kept for itself (es->next_task), or else ask the
+ * scheduler. Update the distance accordingly.
+ *
+ * @return either a valid task or NULL if no ready tasks exists.
+ */
+static inline parsec_task_t*
+__parsec_select_task( parsec_execution_stream_t *es,
+                      int* distance )
+{
+    parsec_task_t* task;
+
+    if( NULL == (task = es->next_task) ) {
+        task = parsec_current_scheduler->module.select(es, distance);
+    } else {
+        es->next_task = NULL;
+        *distance = 1;
+    }
+    return task;
+}
+
 parsec_task_t *__parsec_taskpool_nb_tasks_handback(parsec_execution_stream_t *es,
                                                    parsec_task_t *task, int *distance)
 {
@@ -665,10 +686,14 @@ parsec_task_t *__parsec_taskpool_nb_tasks_handback(parsec_execution_stream_t *es
     PARSEC_LIST_ITEM_SINGLETON(task);
     (void)__parsec_schedule(es, task, *distance);
     parsec_taskpool_nb_tasks_flush(es);
-    /* The flush leaves the stream holding nothing; still, check the task
+    /* The callback may also have added a taskpool, which leaves its first
+     * task in es->next_task, where no other stream sees it: select as the
+     * scheduling loops do, that task before any task of the scheduler, or the
+     * stream would run another task while it hides this one.
+     * The flush leaves the stream holding nothing; still, check the task
      * selected now as any other, so that the stream never runs a task of one
      * taskpool while it holds decrements of another. */
-    task = parsec_current_scheduler->module.select(es, distance);
+    task = __parsec_select_task(es, distance);
     return parsec_taskpool_nb_tasks_selected(es, task, distance);
 }
 
@@ -682,14 +707,7 @@ static inline parsec_task_t*
 __parsec_get_next_task( parsec_execution_stream_t *es,
                         int* distance )
 {
-    parsec_task_t* task;
-
-    if( NULL == (task = es->next_task) ) {
-        task = parsec_current_scheduler->module.select(es, distance);
-    } else {
-        es->next_task = NULL;
-        *distance = 1;
-    }
+    parsec_task_t* task = __parsec_select_task(es, distance);
     return parsec_taskpool_nb_tasks_selected(es, task, distance);
 }
 
