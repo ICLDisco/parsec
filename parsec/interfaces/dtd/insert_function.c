@@ -2324,6 +2324,7 @@ parsec_dtd_create_task_classv(const char *name,
     tc->task_snprintf = parsec_dtd_task_snprintf;
     tc->key_functions = &DTD_key_fns;
     tc->fini = NULL;
+    tc->iterate_local_tasks = NULL;
     tc->incarnations = *incarnations = (__parsec_chore_t *)calloc(PARSEC_DEV_MAX_NB_TYPE+1, sizeof(__parsec_chore_t));
     (*incarnations)[0].type = PARSEC_DEV_NONE;
     tc->find_deps = NULL;

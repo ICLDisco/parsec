@@ -174,6 +174,10 @@ struct parsec_taskpool_s {
                                                      *   Indexed on the same index as task_classes_array */
     data_repo_t**               repo_array; /**< Array of data repositories
                                              *   Indexed on the same index as functions array */
+    int32_t                     auto_merge; /**< PARSEC_AUTO_MERGE_*: is this taskpool ordered
+                                             *   with the others of its context */
+    struct parsec_merge_taskpool_s *merge;  /**< What automatic merging tracks for this taskpool,
+                                             *   NULL when it is not merged */
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
@@ -349,6 +353,19 @@ typedef struct parsec_data_ref_s {
 } parsec_data_ref_t;
 
 typedef int (parsec_data_ref_fn_t)(const parsec_task_t *task, parsec_data_ref_t *ref);
+/**
+ * Called for each task of a task class that runs on this rank, with the
+ * locals of the task in task->locals. A non-zero return stops the walk.
+ */
+typedef int (parsec_local_task_visit_fn_t)(parsec_task_t *task, void *cb_data);
+/**
+ * Walk the tasks of task->task_class that run on this rank, in the order and
+ * with the locals its DSL creates them with, calling visit on each. task is a
+ * scratch task with task_class and taskpool set; its locals are overwritten.
+ * Returns 0, or the first non-zero value visit returned.
+ */
+typedef int (parsec_iterate_local_tasks_fn_t)(parsec_task_t *task, parsec_local_task_visit_fn_t *visit,
+                                              void *cb_data);
 
 #define PARSEC_HAS_IN_IN_DEPENDENCIES     0x0001
 #define PARSEC_HAS_OUT_OUT_DEPENDENCIES   0x0002
@@ -464,6 +481,9 @@ struct parsec_task_class_s {
     parsec_new_task_function_t  *new_task;
     parsec_hook_t               *release_task;
     parsec_hook_t               *fini;
+    parsec_iterate_local_tasks_fn_t *iterate_local_tasks; /**< Walk the tasks this rank runs, as the DSL
+                                                           *   counts them, or NULL when the DSL does not
+                                                           *   know them up front */
 };
 
 /**

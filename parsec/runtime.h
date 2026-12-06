@@ -644,6 +644,103 @@ parsec_taskpool_t* parsec_compose(parsec_taskpool_t* start, parsec_taskpool_t* n
 /** @endcond */
 
 /**
+ * @brief Values of the automatic merging of PTG taskpools
+ */
+#define PARSEC_AUTO_MERGE_DEFAULT  (-1)  /**< taskpool only: do what its context does */
+#define PARSEC_AUTO_MERGE_OFF        0   /**< taskpools run side by side, unordered */
+#define PARSEC_AUTO_MERGE_ON         1   /**< taskpools are ordered tile by tile */
+
+/**
+ * @brief Order the PTG taskpools of a context as if their DAGs were merged
+ *
+ * @details
+ *  Taskpools added to a context run concurrently, in no particular order. When
+ *  two of them read or write the same tile of a data collection, nothing makes
+ *  the second wait for the first: with
+ *
+ *      JDF1:  RW A <- descA(m, n) -> descA(m, n)
+ *      JDF2:  RW B <- descA(m, n) -> descA(m, n)
+ *
+ *  added one after the other before parsec_context_wait(), JDF2 may read
+ *  descA(m, n) before JDF1 writes it back.
+ *
+ *  With automatic merging on, every PTG taskpool added to the context is
+ *  ordered after the ones added before it that are still running, tile by
+ *  tile, as if one DAG had been written for all of them:
+ *   - a task that reads a tile from a collection starts once the earlier
+ *     taskpools that write that tile are done with it;
+ *   - a task that writes a tile to a collection, or reads it to modify it,
+ *     starts once every earlier taskpool that uses that tile is done with it,
+ *     including the tasks it forwarded the tile to.
+ *  Tasks on other tiles are not held, so the taskpools overlap wherever their
+ *  data allow it. The order is enforced before a task is given to a device,
+ *  so CPU and GPU incarnations are ordered alike, and each rank orders the
+ *  tiles it owns, without extra communication.
+ *
+ *  Only accesses written as memory references in the JDF (`<- desc(...)`,
+ *  `-> desc(...)`) are ordered: a task body that reaches into a collection
+ *  through other means is not seen. Taskpools that are not PTG (DTD) are
+ *  neither ordered nor waited for. A compound (parsec_compose()) is ordered
+ *  through the taskpools it holds: they take their place, in their order,
+ *  when the compound is given to the context, before any taskpool given to
+ *  the context after it, although each one only starts once the previous one
+ *  is complete. Whether each of them is merged is decided then, so
+ *  parsec_taskpool_set_auto_merge() has to be called on them before.
+ *
+ *  PTG taskpools that count their own tasks or discover them
+ *  (nb_local_tasks_fn, user-triggered or dynamic termination detection), or
+ *  that have a task class with a dependency to or from memory that defines
+ *  its own local indices (`-> [k = ...] descA(k, n)`), are not ordered: each
+ *  rank refuses them from their description alone, with a warning naming the
+ *  task class, and runs them as if merging were off.
+ *
+ *  A taskpool added from inside a task of a merged taskpool and working on
+ *  the same tiles (a recursive call, or a nested taskpool the task waits for)
+ *  must opt out with parsec_taskpool_set_auto_merge(), or it would wait for
+ *  the very task that started it; parsec_recursivecall() does so. A merged
+ *  taskpool given to the context from the body of a task of another one gets
+ *  a warning, once.
+ *
+ *  In a distributed run, every rank must add the merged taskpools in the same
+ *  order: each rank orders its own tiles by the order it saw.
+ *
+ *  A tile is a parsec_data_t, compared by address: collections that hand out
+ *  different parsec_data_t for the same memory (aliases, views of one matrix,
+ *  a data_of() that builds a new one at each call) are not ordered with each
+ *  other. A memory reference counts on the rank of the context that rank_of()
+ *  names, while a task runs where its collection's myrank matches rank_of():
+ *  a collection whose myrank is not the rank of the process in the context
+ *  (a replicated collection, nodes = 1 and myrank = 0 on every rank, which
+ *  runs every task everywhere on local copies; a collection over a subset of
+ *  the ranks) is not ordered on the ranks where the two differ.
+ *
+ *  The default comes from the MCA parameter runtime_auto_merge (0, off).
+ *
+ * @param[inout] context the context
+ * @param[in] enable PARSEC_AUTO_MERGE_ON or PARSEC_AUTO_MERGE_OFF; applies to
+ *            the taskpools added from now on
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, or PARSEC_ERR_NOT_SUPPORTED
+ *         when the context could not set up the merging
+ */
+int parsec_context_set_auto_merge(parsec_context_t *context, int enable);
+
+/**
+ * @brief Choose whether one taskpool is merged with the others of its context
+ *
+ * @details
+ *  Overrides the choice of the context for this taskpool. Must be called
+ *  before the taskpool is added to the context, or before the compound that
+ *  holds it is. See parsec_context_set_auto_merge().
+ *
+ * @param[inout] tp the taskpool
+ * @param[in] enable PARSEC_AUTO_MERGE_ON, PARSEC_AUTO_MERGE_OFF, or
+ *            PARSEC_AUTO_MERGE_DEFAULT to follow the context
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM (also once tp was added to
+ *         a context)
+ */
+int parsec_taskpool_set_auto_merge(parsec_taskpool_t *tp, int enable);
+
+/**
  * @brief Free the resource allocated in the parsec taskpool.
  *
  * @details

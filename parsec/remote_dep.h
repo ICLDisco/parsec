@@ -161,6 +161,8 @@ struct remote_dep_output_param_s {
     int32_t                              priority;    /**< the priority of the message */
     uint32_t                             count_bits;  /**< The number of participants */
     uint32_t*                            rank_bits;   /**< The array of bits representing the propagation path */
+    struct parsec_data_s                *merge_held;  /**< The tile this message holds for a merged
+                                                       taskpool until it is sent, or NULL */
 };
 
 struct parsec_remote_deps_s {
@@ -396,6 +398,10 @@ union dep_cmd_u {
         parsec_data_copy_t            *source;
         parsec_data_copy_t            *destination;
         parsec_dep_type_description_t layout;
+        struct parsec_data_s          *merge_held_src;  /**< tiles held for a merged taskpool */
+        struct parsec_data_s          *merge_held_dst;  /**< until the copy is done, or NULL; the
+                                                         *   same bytes as memcpy_reshape.task
+                                                         *   and .future: DEP_MEMCPY only */
     } memcpy;
     struct {
         parsec_taskpool_t    *taskpool;

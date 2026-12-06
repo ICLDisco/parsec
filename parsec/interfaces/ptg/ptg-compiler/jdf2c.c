@@ -3503,11 +3503,307 @@ static  void jdf_generate_deps_key_functions(const jdf_t *jdf, const jdf_functio
             "\n", sname, sname);
 }
 
+/**
+ * Open the loops that walk the execution space of f, as internal_init walks it:
+ * one loop per range, one block per definition, with the local-indexed
+ * definitions iterated and saved in assignments.ldef[]. Every local is left
+ * in its variable and in assignments. The caller declares assignments, the
+ * locals and the __jdf2c_<local>_start/_end/_inc of every range or
+ * local-indexed definition (and the min/max trackers when need_min_max),
+ * emits what to do at each point, then calls
+ * jdf_generate_exec_space_close_innermost() and
+ * jdf_generate_exec_space_close_outer(). Returns the innermost local.
+ */
+static const jdf_variable_list_t *
+jdf_generate_exec_space_open(const jdf_function_entry_t *f, expr_info_t *info,
+                             int need_min_max, int *nesting_p)
+{
+    const jdf_variable_list_t *vl, *inner_vl = NULL;
+    jdf_expr_t *ld;
+    int nesting = *nesting_p;
+
+    for(vl = f->locals; vl != NULL; vl = vl->next) {
+        if(vl->expr->op == JDF_RANGE) {
+            coutput("%s    %s%s_start = %s;\n",
+                    indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta1, info));
+            coutput("%s    %s%s_end = %s;\n",
+                    indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta2, info));
+            coutput("%s    %s%s_inc = %s;\n",
+                    indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta3, info));
+
+            if( need_min_max ) {
+                coutput("%s    __%s_min = parsec_imin(%s%s_start, %s%s_end);\n",
+                        indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name);
+                coutput("%s    __%s_max = parsec_imax(%s%s_start, %s%s_end);\n",
+                        indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name);
+                coutput("%s    %s%s_min = parsec_imin(%s%s_min, __%s_min);\n",
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name, vl->name);
+                coutput("%s    %s%s_max = parsec_imax(%s%s_max, __%s_max);\n",
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name, vl->name);
+            }
+
+            /* Adapt the loop condition depending on the value of the increment. We can
+             * now handle both increasing and decreasing execution spaces. */
+            coutput("%s    for(%s =  %s%s_start;\n",
+                indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
+            if( JDF_OP_IS_CST(vl->expr->jdf_ta3->op) ) {
+                if( vl->expr->jdf_ta3->jdf_cst >= 0 ) {
+                    coutput("%s        %s <= %s%s_end;\n",
+                        indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
+                } else {
+                    coutput("%s        %s >= %s%s_end;\n",
+                        indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
+                }
+            } else {
+                coutput("%s        (((%s%s_inc >= 0) && (%s <= %s%s_end)) ||\n"
+                        "%s         ((%s%s_inc <  0) && (%s >= %s%s_end)));\n",
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, JDF2C_NAMESPACE, vl->name,
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, JDF2C_NAMESPACE, vl->name);
+            }
+            coutput("%s        %s += %s%s_inc) {\n",
+                indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
+        } else if ( NULL != vl->expr->local_variables) {
+            for(ld = jdf_expr_lv_first(vl->expr->local_variables); NULL != ld; ld = jdf_expr_lv_next(vl->expr->local_variables, ld)) {
+                assert(NULL != ld->alias);
+                assert(-1 != ld->ldef_index);
+                if( ld->op == JDF_RANGE ) {
+                    coutput("%s  { /* block for the local variable '%s' */\n"
+                            "%s    int %s;\n"
+                            "%s    for(assignments.ldef[%d].value = %s = %s;",
+                            indent(nesting), ld->alias,
+                            indent(nesting), ld->alias,
+                            indent(nesting), ld->ldef_index, ld->alias, dump_expr((void**)ld->jdf_ta1, info));
+                    coutput(" %s <= %s;", ld->alias, dump_expr((void**)ld->jdf_ta2, info));
+                    coutput(" assignments.ldef[%d].value = %s += %s ) { /* Iterator on %s */ \n",
+                            ld->ldef_index, ld->alias, dump_expr((void**)ld->jdf_ta3, info), ld->alias);
+                    nesting+=2;
+                } else {
+                    coutput("%s  { /* block for the local variable '%s' */\n"
+                            "%s    int %s = assignments.ldef[%d].value = %s;\n",
+                            indent(nesting), ld->alias,
+                            indent(nesting), ld->alias, ld->ldef_index, dump_expr((void**)ld, info));
+                    nesting++;
+                }
+            }
+            coutput("%s    %s = %s;\n", indent(nesting), vl->name, dump_expr((void**)vl->expr, info));
+        } else {
+            /* We need to start a new code block to have a similar layout as the cases above.
+             * Otherwise the } few lines below will match the wrong loop.
+             */
+            coutput("%s{  /* block for the non-range variable %s */\n",
+                    indent(nesting), vl->name);
+            coutput("%s    %s = %s;\n", indent(nesting), vl->name, dump_expr((void**)vl->expr, info));
+        }
+        coutput("%s    assignments.%s.value = %s;\n",
+                indent(nesting), vl->name, vl->name);
+        nesting++;
+        inner_vl = vl; /* remember what is the last local seen */
+    }
+
+    if( need_min_max ) {
+        for(vl = f->locals; vl != NULL; vl = vl->next) {
+            if ( NULL != vl->expr->local_variables) {
+                coutput("%s    %s%s_min = parsec_imin(__jdf2c_%s_min, %s);\n",
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, vl->name);
+                coutput("%s    %s%s_max = parsec_imax(__jdf2c_%s_max, %s);\n",
+                        indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, vl->name);
+            }
+        }
+    }
+
+    *nesting_p = nesting;
+    return inner_vl;
+}
+
+/**
+ * Close the blocks of the innermost definitions opened by
+ * jdf_generate_exec_space_open(), and the innermost loop. Returns the local
+ * whose loop or block is now the innermost one still open.
+ */
+static const jdf_variable_list_t *
+jdf_generate_exec_space_close_innermost(const jdf_function_entry_t *f, const jdf_variable_list_t *inner_vl, int *nesting_p)
+{
+    const jdf_variable_list_t *vl;
+    jdf_expr_t *ld;
+    int nesting = *nesting_p;
+
+    /* We close all non-range variables */
+    while( NULL != inner_vl &&
+           inner_vl->expr->op != JDF_RANGE &&
+           inner_vl->expr->local_variables == NULL ) {
+        coutput("%s} /* block for the non-range variable %s */ \n", indent(nesting--), inner_vl->name);
+        for(vl = f->locals; NULL != vl; vl = vl->next)
+            if( vl->next == inner_vl )
+                break;
+        inner_vl = vl;
+    }
+    if( NULL != inner_vl ) {
+        /* and we close the most inner loop */
+        if( inner_vl->expr->op == JDF_RANGE ) {
+            coutput("%s} /* Loop on normal range %s */\n", indent(nesting--), inner_vl->name);
+        } else {
+            assert(inner_vl->expr->local_variables != NULL);
+            for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
+                if( JDF_RANGE == ld->op )
+                    coutput("%s  } /* Iterator on %s */ \n", indent(nesting--), ld->alias);
+                coutput("%s  } /* Block for local definition of %s */ \n", indent(nesting--), ld->alias);
+            }
+        }
+        for(vl = f->locals; NULL != vl; vl = vl->next)
+            if( vl->next == inner_vl )
+                break;
+        inner_vl = vl;
+    }
+
+    *nesting_p = nesting;
+    return inner_vl;
+}
+
+/**
+ * Close the loops and blocks jdf_generate_exec_space_close_innermost() left
+ * open, outermost last, restoring at each level the local-indexed definitions
+ * the level above left in assignments.ldef[].
+ */
+static void
+jdf_generate_exec_space_close_outer(const jdf_function_entry_t *f, const jdf_variable_list_t *inner_vl, int *nesting_p)
+{
+    const jdf_variable_list_t *vl;
+    jdf_expr_t *ld;
+    int nesting = *nesting_p;
+
+    while( NULL != inner_vl ) {
+        /* We close all the other loops in reverse order */
+        if( inner_vl->expr->local_variables == NULL ) {
+            /* If it is a range or a simple expression without local indices, it's easy */
+            if( inner_vl->expr->op == JDF_RANGE ) {
+                coutput("%s} /* For loop of %s */ \n", indent(nesting--), inner_vl->name);
+            } else {
+                coutput("%s} /* Non-range variable %s */ \n", indent(nesting--), inner_vl->name);
+            }
+        } else {
+            for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
+                if( JDF_RANGE == ld->op )
+                    coutput("%s  } /* Iterator on %s */ \n", indent(nesting--), ld->alias);
+                coutput("%s  } /* Block for local definition of %s */ \n", indent(nesting--), ld->alias);
+            }
+        }
+        for(vl = f->locals; NULL != vl; vl = vl->next)
+            if( vl->next == inner_vl )
+                break;
+        inner_vl = vl;
+        if(NULL != inner_vl) {
+            /* As we can reuse a local definition alias for different deps or calls,
+             * and all that gets nested but stored in the same cell of the assignment,
+             * we need to restore last value left by the level above */
+            for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
+                assert(NULL != ld->alias);
+                assert(-1 != ld->ldef_index);
+                coutput("%s  assignments.ldef[%d].value = %s;\n", indent(nesting), ld->ldef_index, ld->alias);
+            }
+        }
+    }
+
+    *nesting_p = nesting;
+}
+
+/**
+ * Can the memory references of a task of f be found from its locals alone?
+ * Automatic taskpool merging evaluates, with the locals of the task, the
+ * guards of the input dependencies of each data flow, and the guards and
+ * parameters of its outputs to memory. A dependency that defines local
+ * indices of its own needs values that only the iteration over that
+ * dependency computes.
+ */
+static int jdf_function_memory_refs_from_locals(const jdf_function_entry_t *f)
+{
+    for( const jdf_dataflow_t *flow = f->dataflow; NULL != flow; flow = flow->next ) {
+        if( flow->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        for( const jdf_dep_t *dep = flow->deps; NULL != dep; dep = dep->next ) {
+            const jdf_call_t *calls[2] = { dep->guard->calltrue, dep->guard->callfalse };
+            for( int c = 0; c < 2; c++ ) {
+                if( NULL == calls[c] ) continue;
+                /* Outputs to other tasks are not evaluated */
+                if( (dep->dep_flags & JDF_DEP_FLOW_OUT) && (NULL != calls[c]->var) ) continue;
+                if( (NULL != dep->local_defs) || (NULL != calls[c]->local_defs) )
+                    return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/**
+ * Generate the function that walks the tasks of f this rank runs, calling a
+ * visitor on each (parsec_iterate_local_tasks_fn_t). The loops are those of
+ * internal_init, generated by the same code, and a task is visited where
+ * internal_init counts one: ranges, increments, local-indexed definitions and
+ * the predicate are handled exactly as PTG handles them.
+ */
+static void jdf_generate_iterate_local_tasks(const jdf_t *jdf, const jdf_function_entry_t *f, const char *fname)
+{
+    string_arena_t *sa1 = string_arena_new(64);
+    string_arena_t *sa2 = string_arena_new(64);
+    string_arena_t *sa_end = string_arena_new(64);
+    const jdf_variable_list_t *vl, *inner_vl;
+    expr_info_t info = EMPTY_EXPR_INFO;
+    int nesting = 0;
+
+    coutput("static int %s(parsec_task_t *task, parsec_local_task_visit_fn_t *visit, void *cb_data)\n"
+            "{\n"
+            "  %s *this_task = (%s*)task;\n"
+            "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t*)this_task->taskpool;\n",
+            fname, parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
+            jdf_basename, jdf_basename);
+    coutput("  %s assignments = {%s};\n",
+            parsec_get_name(jdf, f, "parsec_assignment_t"),
+            UTIL_DUMP_LIST_FIELD(sa1, f->locals, next, name, dump_string, NULL,
+                                 "  ", ".", ".value = 0, ", ".value = 0 "));
+    coutput("%s",
+            UTIL_DUMP_LIST_FIELD(sa1, f->locals, next, name, dump_string, NULL,
+                                 "  int32_t ", " ", ", ", ";\n"));
+    for(vl = f->locals; NULL != vl; vl = vl->next) {
+        if(vl->expr->op == JDF_RANGE || NULL != vl->expr->local_variables) {
+            coutput("  int32_t %s%s_start, %s%s_end, %s%s_inc;\n", JDF2C_NAMESPACE, vl->name,
+                    JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name );
+            string_arena_add_string(sa_end, "  (void)%s%s_start; (void)%s%s_end; (void)%s%s_inc;\n",
+                                    JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE,
+                                    vl->name, JDF2C_NAMESPACE, vl->name);
+        }
+    }
+    coutput("  int rc;\n\n");
+
+    string_arena_init(sa1);
+    info.sa = sa1;
+    info.prefix = "";
+    info.suffix = "";
+    info.assignments = "&assignments";
+
+    inner_vl = jdf_generate_exec_space_open(f, &info, 0, &nesting);
+    coutput("%s  if( %s_pred(%s) ) {\n"
+            "%s    this_task->locals = assignments;\n"
+            "%s    if( 0 != (rc = visit(task, cb_data)) ) return rc;\n"
+            "%s  }\n",
+            indent(nesting), f->fname,
+            UTIL_DUMP_LIST_FIELD(sa2, f->locals, next, name, dump_string, NULL, "", "", ", ", ""),
+            indent(nesting), indent(nesting), indent(nesting));
+    inner_vl = jdf_generate_exec_space_close_innermost(f, inner_vl, &nesting);
+    jdf_generate_exec_space_close_outer(f, inner_vl, &nesting);
+
+    coutput("%s"
+            "  (void)__parsec_tp; (void)assignments;\n"
+            "  return 0;\n"
+            "}\n\n",
+            string_arena_get_string(sa_end));
+
+    string_arena_free(sa1);
+    string_arena_free(sa2);
+    string_arena_free(sa_end);
+}
+
 static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entry_t *f, const char *fname)
 {
     string_arena_t *sa1, *sa2, *sa_end;
     const jdf_variable_list_t *vl, *inner_vl = NULL;
-    jdf_expr_t *ld;
     const jdf_param_list_t *pl;
     expr_info_t info = EMPTY_EXPR_INFO;
     int need_to_iterate, need_min_max, need_to_count_tasks;
@@ -3612,94 +3908,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
     info.assignments = "&assignments";
 
     if( need_to_iterate || need_min_max ) {
-        for(vl = f->locals; vl != NULL; vl = vl->next) {
-            if(vl->expr->op == JDF_RANGE) {
-                coutput("%s    %s%s_start = %s;\n",
-                        indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta1, &info));
-                coutput("%s    %s%s_end = %s;\n",
-                        indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta2, &info));
-                coutput("%s    %s%s_inc = %s;\n",
-                        indent(nesting), JDF2C_NAMESPACE, vl->name, dump_expr((void**)vl->expr->jdf_ta3, &info));
-
-                if( need_min_max ) {
-                    coutput("%s    __%s_min = parsec_imin(%s%s_start, %s%s_end);\n",
-                            indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name);
-                    coutput("%s    __%s_max = parsec_imax(%s%s_start, %s%s_end);\n",
-                            indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name);
-                    coutput("%s    %s%s_min = parsec_imin(%s%s_min, __%s_min);\n",
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name, vl->name);
-                    coutput("%s    %s%s_max = parsec_imax(%s%s_max, __%s_max);\n",
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, JDF2C_NAMESPACE, vl->name, vl->name);
-                }
-
-                /* Adapt the loop condition depending on the value of the increment. We can
-                 * now handle both increasing and decreasing execution spaces. */
-                coutput("%s    for(%s =  %s%s_start;\n",
-                    indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
-                if( JDF_OP_IS_CST(vl->expr->jdf_ta3->op) ) {
-                    if( vl->expr->jdf_ta3->jdf_cst >= 0 ) {
-                        coutput("%s        %s <= %s%s_end;\n",
-                            indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
-                    } else {
-                        coutput("%s        %s >= %s%s_end;\n",
-                            indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
-                    }
-                } else {
-                    coutput("%s        (((%s%s_inc >= 0) && (%s <= %s%s_end)) ||\n"
-                            "%s         ((%s%s_inc <  0) && (%s >= %s%s_end)));\n",
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, JDF2C_NAMESPACE, vl->name,
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, JDF2C_NAMESPACE, vl->name);
-                }
-                coutput("%s        %s += %s%s_inc) {\n",
-                    indent(nesting), vl->name, JDF2C_NAMESPACE, vl->name);
-            } else if ( NULL != vl->expr->local_variables) {
-                for(ld = jdf_expr_lv_first(vl->expr->local_variables); NULL != ld; ld = jdf_expr_lv_next(vl->expr->local_variables, ld)) {
-                    assert(NULL != ld->alias);
-                    assert(-1 != ld->ldef_index);
-                    if( ld->op == JDF_RANGE ) {
-                        coutput("%s  { /* block for the local variable '%s' */\n"
-                                "%s    int %s;\n"
-                                "%s    for(assignments.ldef[%d].value = %s = %s;",
-                                indent(nesting), ld->alias,
-                                indent(nesting), ld->alias,
-                                indent(nesting), ld->ldef_index, ld->alias, dump_expr((void**)ld->jdf_ta1, &info));
-                        coutput(" %s <= %s;", ld->alias, dump_expr((void**)ld->jdf_ta2, &info));
-                        coutput(" assignments.ldef[%d].value = %s += %s ) { /* Iterator on %s */ \n",
-                                ld->ldef_index, ld->alias, dump_expr((void**)ld->jdf_ta3, &info), ld->alias);
-                        nesting+=2;
-                    } else {
-                        coutput("%s  { /* block for the local variable '%s' */\n"
-                                "%s    int %s = assignments.ldef[%d].value = %s;\n",
-                                indent(nesting), ld->alias,
-                                indent(nesting), ld->alias, ld->ldef_index, dump_expr((void**)ld, &info));
-                        nesting++;
-                    }
-                }
-                coutput("%s    %s = %s;\n", indent(nesting), vl->name, dump_expr((void**)vl->expr, &info));
-            } else {
-                /* We need to start a new code block to have a similar layout as the cases above.
-                 * Otherwise the } few lines below will match the wrong loop.
-                 */
-                coutput("%s{  /* block for the non-range variable %s */\n",
-                        indent(nesting), vl->name);
-                coutput("%s    %s = %s;\n", indent(nesting), vl->name, dump_expr((void**)vl->expr, &info));
-            }
-            coutput("%s    assignments.%s.value = %s;\n",
-                    indent(nesting), vl->name, vl->name);
-            nesting++;
-            inner_vl = vl; /* remember what is the last local seen */
-        }
-
-        if( need_min_max ) {
-            for(vl = f->locals; vl != NULL; vl = vl->next) {
-                if ( NULL != vl->expr->local_variables) {
-                    coutput("%s    %s%s_min = parsec_imin(__jdf2c_%s_min, %s);\n",
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, vl->name);
-                    coutput("%s    %s%s_max = parsec_imax(__jdf2c_%s_max, %s);\n",
-                            indent(nesting), JDF2C_NAMESPACE, vl->name, vl->name, vl->name);
-                }
-            }
-        }
+        inner_vl = jdf_generate_exec_space_open(f, &info, need_min_max, &nesting);
 
         string_arena_init(sa1);
         string_arena_init(sa2);
@@ -3712,33 +3921,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
                     indent(nesting));
         }
 
-        /* We close all non-range variables */
-        while( NULL != inner_vl &&
-               inner_vl->expr->op != JDF_RANGE &&
-               inner_vl->expr->local_variables == NULL ) {
-            coutput("%s} /* block for the non-range variable %s */ \n", indent(nesting--), inner_vl->name);
-            for(vl = f->locals; NULL != vl; vl = vl->next)
-                if( vl->next == inner_vl )
-                    break;
-            inner_vl = vl;
-        }
-        if( NULL != inner_vl ) {
-            /* and we close the most inner loop */
-            if( inner_vl->expr->op == JDF_RANGE ) {
-                coutput("%s} /* Loop on normal range %s */\n", indent(nesting--), inner_vl->name);
-            } else {
-                assert(inner_vl->expr->local_variables != NULL);
-                for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
-                    if( JDF_RANGE == ld->op )
-                        coutput("%s  } /* Iterator on %s */ \n", indent(nesting--), ld->alias);
-                    coutput("%s  } /* Block for local definition of %s */ \n", indent(nesting--), ld->alias);
-                }
-            }
-            for(vl = f->locals; NULL != vl; vl = vl->next)
-                if( vl->next == inner_vl )
-                    break;
-            inner_vl = vl;
-        }
+        inner_vl = jdf_generate_exec_space_close_innermost(f, inner_vl, &nesting);
 
         if( JDF_COMPILER_GLOBAL_ARGS.dep_management == DEP_MANAGEMENT_INDEX_ARRAY ) {
             /* If no tasks have been generated during the last loop, there is no need
@@ -3780,37 +3963,7 @@ static void jdf_generate_internal_init(const jdf_t *jdf, const jdf_function_entr
             }
         }
 
-        while( NULL != inner_vl ) {
-            /* We close all the other loops in reverse order */
-            if( inner_vl->expr->local_variables == NULL ) {
-                /* If it is a range or a simple expression without local indices, it's easy */
-                if( vl->expr->op == JDF_RANGE ) {
-                    coutput("%s} /* For loop of %s */ \n", indent(nesting--), inner_vl->name);
-                } else {
-                    coutput("%s} /* Non-range variable %s */ \n", indent(nesting--), inner_vl->name);
-                }
-            } else {
-                for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
-                    if( JDF_RANGE == ld->op )
-                        coutput("%s  } /* Iterator on %s */ \n", indent(nesting--), ld->alias);
-                    coutput("%s  } /* Block for local definition of %s */ \n", indent(nesting--), ld->alias);
-                }
-            }
-            for(vl = f->locals; NULL != vl; vl = vl->next)
-                if( vl->next == inner_vl )
-                    break;
-            inner_vl = vl;
-            if(NULL != inner_vl) {
-                /* As we can reuse a local definition alias for different deps or calls,
-                 * and all that gets nested but stored in the same cell of the assignment,
-                 * we need to restore last value left by the level above */
-                for(ld = inner_vl->expr->local_variables; NULL != ld; ld = ld->next) {
-                    assert(NULL != ld->alias);
-                    assert(-1 != ld->ldef_index);
-                    coutput("%s  assignments.ldef[%d].value = %s;\n", indent(nesting), ld->ldef_index, ld->alias);
-                }
-            }
-        }
+        jdf_generate_exec_space_close_outer(f, inner_vl, &nesting);
 
         if(need_to_count_tasks) {
             coutput("%s   if( 0 != nb_tasks ) {\n"
@@ -4456,6 +4609,19 @@ static void jdf_generate_one_function( const jdf_t *jdf, jdf_function_entry_t *f
 
     sprintf(prefix, "%s_%s_internal_init", jdf_basename, f->fname);
     jdf_generate_internal_init(jdf, f, prefix);
+
+    /* Only where PTG walks the execution space itself to count the local
+     * tasks, asking rank_of() at every point: a taskpool that counts its own
+     * tasks, or discovers them, may have an execution space far beyond what it
+     * runs (and a rank_of() that builds what it is asked about). */
+    if( (0 == (f->user_defines & JDF_HAS_UD_NB_LOCAL_TASKS)) &&
+        (0 == (f->user_defines & JDF_HAS_DYNAMIC_TERMDET)) &&
+        (0 == (f->user_defines & JDF_HAS_USER_TRIGGERED_TERMDET)) &&
+        jdf_function_memory_refs_from_locals(f) ) {
+        sprintf(prefix, "%s_%s_iterate_local_tasks", jdf_basename, f->fname);
+        jdf_generate_iterate_local_tasks(jdf, f, prefix);
+        string_arena_add_string(sa, "  .iterate_local_tasks = (parsec_iterate_local_tasks_fn_t*)%s,\n", prefix);
+    }
     free(prefix);
 
     if( f->flags & JDF_FUNCTION_FLAG_CAN_BE_STARTUP ) {
