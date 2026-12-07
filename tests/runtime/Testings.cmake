@@ -10,3 +10,6 @@ if( MPI_C_FOUND )
 endif( MPI_C_FOUND )
 # an arena caching chunks of several elements by power-of-two class
 parsec_addtest_cmd(runtime/arena_classes ${SHM_TEST_CMD_LIST} runtime/arena_classes)
+# two or three users releasing the copy of a data without a collection at once: the data and its copy must go
+parsec_addtest_cmd(runtime/data_copy_release_race ${SHM_TEST_CMD_LIST} runtime/data_copy_release_race)
+set_tests_properties(runtime/data_copy_release_race PROPERTIES TIMEOUT 300)
