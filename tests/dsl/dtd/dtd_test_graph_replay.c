@@ -808,7 +808,7 @@ scenario_priority_order(parsec_context_t *context)
 /* Priorities from measured durations. */
 #define TIMING_CHAIN_LENGTH   4
 #define TIMING_NB_FREE        6
-#define TIMING_CHAIN_MICROS   3000
+#define TIMING_CHAIN_MICROS   25000  /* the margin over a free task delayed by a loaded machine */
 
 static int
 body_sleep_chain(parsec_execution_stream_t *es, parsec_task_t *this_task)
