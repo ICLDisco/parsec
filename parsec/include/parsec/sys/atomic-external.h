@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016-2022 The University of Tennessee and The University
+ * Copyright (c) 2016-2026 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  */
@@ -18,6 +18,10 @@ BEGIN_C_DECLS
 PARSEC_DECLSPEC void parsec_mfence(void);
 PARSEC_DECLSPEC void parsec_atomic_wmb(void);
 PARSEC_DECLSPEC void parsec_atomic_rmb(void);
+
+/* Load */
+
+PARSEC_DECLSPEC int32_t parsec_atomic_load_int32(volatile int32_t* location);
 
 /* Compare and Swap */
 

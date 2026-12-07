@@ -37,6 +37,7 @@ typedef struct {
     int            nb_tests;
     int            thid;
     unsigned short xsubi[3];
+    int            load_errors;
 
     values_t      *lv;
     values_t      *gv;
@@ -49,6 +50,7 @@ static void *pfunction(void *_param)
     int i;
     int r;
     int32_t l16_32, l32;
+    int32_t own_or = 0, seen_or = 0, own_and = ~0, seen_and = ~0;
     int64_t l32_64, l64;
 #if defined(PARSEC_ATOMIC_HAS_ATOMIC_CAS_INT128)
     __int128_t l64_128, l128;
@@ -78,6 +80,7 @@ static void *pfunction(void *_param)
         switch(r) {
         case 0:
             param->lv->mo32 |= l32;
+            own_or |= l32;
             parsec_atomic_fetch_or_int32(&param->gv->mo32, l32);
             break;
         case 1:
@@ -86,6 +89,7 @@ static void *pfunction(void *_param)
             break;
         case 2:
             param->lv->ma32 &= l32;
+            own_and &= l32;
             parsec_atomic_fetch_and_int32(&param->gv->ma32, l32);
             break;
         case 3:
@@ -153,6 +157,15 @@ static void *pfunction(void *_param)
         default:
             break;
         }
+        /* A load is atomic with the operations above. Bits are only set in
+         * mo32 and only cleared in ma32: a load never loses a bit an earlier
+         * load of this thread saw, nor one this thread changed itself. */
+        l32 = parsec_atomic_load_int32(&param->gv->mo32);
+        if( ((seen_or | own_or) & ~l32) != 0 ) param->load_errors++;
+        seen_or = l32;
+        l32 = parsec_atomic_load_int32(&param->gv->ma32);
+        if( (l32 & ~(seen_and & own_and)) != 0 ) param->load_errors++;
+        seen_and = l32;
     }
 
     return NULL;
@@ -210,7 +223,7 @@ int main(int argc, char *argv[])
     char *m;
     values_t *values;
     unsigned short xsubi[3];
-    int i, ret = 0;
+    int i, ret = 0, load_errors = 0;
     struct timeval now;
 #if defined(PARSEC_ATOMIC_HAS_ATOMIC_CAS_INT128)
     char v128a[128];
@@ -325,6 +338,16 @@ int main(int argc, char *argv[])
         values[nb_threads+1].mo128 |= values[i].mo128;
         values[nb_threads+1].ma128 &= values[i].ma128;
 #endif
+        load_errors += params[i].load_errors;
+    }
+
+    if( (0 != load_errors) ||
+        (parsec_atomic_load_int32(&values[nb_threads].i32) != values[nb_threads].i32) ) {
+        fprintf(stderr, "Error in Load operation on 32 bits: %d loads lost a bit that was set or got back one that was cleared\n",
+                load_errors);
+        ret++;
+    } else {
+        fprintf(stderr, "No error in Load Operation on 32 bits\n");
     }
 
     if( values[nb_threads+1].mo32 != values[i].mo32 ) {
