@@ -254,18 +254,21 @@ parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_ta
 }
 
 void
-parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile, int access)
+parsec_dtd_atomic_write_track_with(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile,
+                                   int access, parsec_dtd_tile_atomic_write_t *atomic_write)
 {
-    parsec_dtd_tile_atomic_write_t *atomic_write = &tile->atomic_write;
     const parsec_task_class_t *tc = this_task->super.task_class;
     const int run_is_open = (PARSEC_ATOMIC_WRITE == atomic_write->last_access);
     int in_run;
 
     if( PARSEC_ATOMIC_WRITE == access ) {
         if( !run_is_open ) {  /* a new run starts */
-            if( 0 == ++atomic_write->run ) {  /* 0 is for the tasks that are not part of a run */
-                atomic_write->run = 1;
+            /* The identifier comes from the tile, whoever keeps the state of the runs: the device
+             * of a run is latched in the tile under that identifier, which must not come twice. */
+            if( 0 == ++tile->atomic_write.run ) {  /* 0 is for the tasks that are not part of a run */
+                tile->atomic_write.run = 1;
             }
+            atomic_write->run = tile->atomic_write.run;
             atomic_write->gpu = 0;
         }
         atomic_write->rank = this_task->rank;
@@ -287,6 +290,12 @@ parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, pars
         this_task->atomic_write.flow = flow_index;
     }
     atomic_write->last_access = access;
+}
+
+void
+parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile, int access)
+{
+    parsec_dtd_atomic_write_track_with(this_task, flow_index, tile, access, &tile->atomic_write);
 }
 
 /**

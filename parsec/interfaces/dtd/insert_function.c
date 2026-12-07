@@ -2349,6 +2349,7 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
         /* A recorded task stays with its graph, ready for the next launch.
          * The graph is told first, so that a waiter released by the
          * termination detector never sees the launch as still running. */
+        parsec_dtd_graph_release_data((parsec_dtd_task_t *)this_task);
         parsec_dtd_graph_task_done((parsec_dtd_task_t *)this_task);
         tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
         return PARSEC_HOOK_RETURN_DONE;

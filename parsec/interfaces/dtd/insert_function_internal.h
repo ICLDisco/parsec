@@ -505,6 +505,10 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
 void
 parsec_dtd_graph_task_started(parsec_dtd_task_t *task);
 
+/** A graph task has completed: give back the data copies it kept alive while it waited and ran. */
+void
+parsec_dtd_graph_release_data(parsec_dtd_task_t *task);
+
 /** A graph task has completed and is done with the runtime. */
 void
 parsec_dtd_graph_task_done(parsec_dtd_task_t *task);
@@ -547,6 +551,12 @@ void
 parsec_dtd_atomic_write_order_with(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
                                    parsec_dtd_tile_t *tile, int tile_op_type,
                                    const parsec_dtd_tile_atomic_write_t *atomic_write);
+
+/* The same, for a caller that keeps its own state of the runs of the tile (see above). The identifiers
+ * of the runs are still taken from the tile. */
+void
+parsec_dtd_atomic_write_track_with(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile,
+                                   int access, parsec_dtd_tile_atomic_write_t *atomic_write);
 
 /* Record the access of the task as the last one inserted on the tile */
 void
