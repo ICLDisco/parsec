@@ -18,6 +18,7 @@ set_tests_properties(dsl/dtd/insert_window_one_thread PROPERTIES TIMEOUT 60)
 parsec_addtest_cmd(dsl/dtd/task_insertion ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_task_insertion)
 parsec_addtest_cmd(dsl/dtd/war ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war)
 parsec_addtest_cmd(dsl/dtd/reader_release ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_reader_release)
+parsec_addtest_cmd(dsl/dtd/war_loop:cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 0)
 parsec_addtest_cmd(dsl/dtd/interleave_actions ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_interleave_actions)
 # Few tasks and one rep: as a test this checks that every way of reading a
 # task's arguments returns the values that were inserted. Give it a realistic
@@ -69,6 +70,13 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
   set_tests_properties(dsl/dtd/new_tile:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   parsec_addtest_cmd(dsl/dtd/atomic_write:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
   set_tests_properties(dsl/dtd/atomic_write:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  # The readers and the writers of an array spread over the host and two GPUs.
+  foreach(where cpu gpu mix)
+    parsec_addtest_cmd(dsl/dtd/war_loop:${where}:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10
+                       -- -w ${where} -d ${where})
+    set_tests_properties(dsl/dtd/war_loop:${where}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endforeach()
   parsec_addtest_cmd(dsl/dtd/cuda_batch_status:gpu ${SHM_TEST_CMD_LIST}
                     ${CTEST_CUDA_LAUNCHER_OPTIONS}
                     dsl/dtd/dtd_test_cuda_again_async
@@ -128,6 +136,7 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/dtd/task_inserting_task:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_task_inserting_task)
   parsec_addtest_cmd(dsl/dtd/task_insertion:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_task_insertion)
   parsec_addtest_cmd(dsl/dtd/war:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_war)
+  parsec_addtest_cmd(dsl/dtd/war_loop:mp:cpu ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 0)
   parsec_addtest_cmd(dsl/dtd/interleave_actions:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_interleave_actions)
   parsec_addtest_cmd(dsl/dtd/allreduce:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_allreduce)
   # A chain and a binomial tree only differ from a star once a peer has to
@@ -180,5 +189,9 @@ if( MPI_C_FOUND )
     set_tests_properties(dsl/dtd/atomic_write:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(dsl/dtd/atomic_write_matrix:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_matrix --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/atomic_write_matrix:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    parsec_addtest_cmd(dsl/dtd/war_loop:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10
+                       -- -w mix -d mix)
+    set_tests_properties(dsl/dtd/war_loop:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
 endif( MPI_C_FOUND )

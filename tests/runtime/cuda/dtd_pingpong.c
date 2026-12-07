@@ -32,6 +32,12 @@
 static int TILE_FULL;
 static int32_t nb_errors = 0;
 static int verbose=0;
+/* Whether the pong tasks ask for their data to be pushed out to the host (-p).
+ * Without the hint the runtime has to bring the data back to the host by itself,
+ * either because it knows a successor that runs elsewhere when the task
+ * completes, or on demand when a successor shows up after the data was left on
+ * the device. */
+static int request_pushout = 0;
 
 #define NLOOP 8
 
@@ -143,6 +149,10 @@ int main(int argc, char **argv)
 #endif
 
     parsec = parsec_init( cores, &argc, &argv );
+    for(int arg_index = 1; arg_index < argc; arg_index++) {
+        if( 0 == strcmp(argv[arg_index], "-p") ) request_pushout = 1;
+        if( 0 == strcmp(argv[arg_index], "-v") ) verbose = 1;
+    }
 #if defined(PARSEC_PROF_TRACE)
     parsec_profiling_start();
 #endif
@@ -214,7 +224,7 @@ int main(int argc, char **argv)
     PARSEC_CHECK_ERROR(rc, "parsec_dtd_task_class_add_chore");
     parsec_task_class_t *pong_tc = parsec_dtd_create_task_class(dtd_tp, "pong",
                                                                 sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY | PARSEC_PROFILE_INFO, "rank",
-                                                                PASSED_BY_REF, PARSEC_INOUT | TILE_FULL | PARSEC_PUSHOUT,
+                                                                PASSED_BY_REF, PARSEC_INOUT | TILE_FULL | (request_pushout ? PARSEC_PUSHOUT : 0),
                                                                 sizeof(int), PARSEC_VALUE | PARSEC_PROFILE_INFO, "idx",
                                                                 PARSEC_DTD_ARG_END);
     assert(NULL != pong_tc);
