@@ -657,14 +657,14 @@ int __parsec_task_progress( parsec_execution_stream_t* es,
 }
 
 /**
- * Get the next task to execute, either from local storage or from the scheduler.
- * Update the distance accordingly.
+ * Take the task the stream kept for itself (es->next_task), or else ask the
+ * scheduler. Update the distance accordingly.
  *
  * @return either a valid task or NULL if no ready tasks exists.
  */
 static inline parsec_task_t*
-__parsec_get_next_task( parsec_execution_stream_t *es,
-                        int* distance )
+__parsec_select_task( parsec_execution_stream_t *es,
+                      int* distance )
 {
     parsec_task_t* task;
 
@@ -677,11 +677,46 @@ __parsec_get_next_task( parsec_execution_stream_t *es,
     return task;
 }
 
+parsec_task_t *__parsec_taskpool_nb_tasks_handback(parsec_execution_stream_t *es,
+                                                   parsec_task_t *task, int *distance)
+{
+    /* Publishing may end the taskpool whose decrements we hold and run its
+     * completion callback right here. Make the task we selected visible to
+     * every stream first: the callback may wait for it. */
+    PARSEC_LIST_ITEM_SINGLETON(task);
+    (void)__parsec_schedule(es, task, *distance);
+    parsec_taskpool_nb_tasks_flush(es);
+    /* The callback may also have added a taskpool, which leaves its first
+     * task in es->next_task, where no other stream sees it: select as the
+     * scheduling loops do, that task before any task of the scheduler, or the
+     * stream would run another task while it hides this one.
+     * The flush leaves the stream holding nothing; still, check the task
+     * selected now as any other, so that the stream never runs a task of one
+     * taskpool while it holds decrements of another. */
+    task = __parsec_select_task(es, distance);
+    return parsec_taskpool_nb_tasks_selected(es, task, distance);
+}
+
+/**
+ * Get the next task to execute, either from local storage or from the scheduler.
+ * Update the distance accordingly.
+ *
+ * @return either a valid task or NULL if no ready tasks exists.
+ */
+static inline parsec_task_t*
+__parsec_get_next_task( parsec_execution_stream_t *es,
+                        int* distance )
+{
+    parsec_task_t* task = __parsec_select_task(es, distance);
+    return parsec_taskpool_nb_tasks_selected(es, task, distance);
+}
+
 static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_stream_t *es )
 {
     parsec_context_t* parsec_context = es->virtual_process->parsec_context;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop;
 
     /* Any thread may get here: a task is allowed to submit a nested taskpool
      * and poll it, in which case a worker drives this. Only the master owes the
@@ -695,6 +730,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
         parsec_fatal("Main thread entered parsec_taskpool_test, while a scheduler is not selected yet!");
         return -1;
     }
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
 
     if( tp->tdm.module->taskpool_state(tp) != PARSEC_TERM_TP_TERMINATED ) {
 #if defined(DISTRIBUTED)
@@ -716,6 +752,7 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     PARSEC_PINS(es, SELECT_END, NULL);
 
@@ -727,6 +764,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
     uint64_t misses_in_a_row;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop;
     struct timespec rqtp;
 
     rqtp.tv_sec = 0;
@@ -744,6 +782,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
         parsec_fatal("Main thread entered parsec_taskpool_wait, while a scheduler is not selected yet!");
         return -1;
     }
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
 
 #if defined(DISTRIBUTED)
     progress_comms = progress_comms && (1 == parsec_communication_engine_up) &&
@@ -787,6 +826,7 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     if( NULL != tp->on_leave_wait ) tp->on_leave_wait(tp, tp->on_leave_wait_data);
 
@@ -830,6 +870,7 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
     int32_t my_barrier_counter = parsec_context->__parsec_internal_finalization_counter;
     parsec_task_t* task;
     int nbiterations = 0, distance, rc;
+    int32_t outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
     struct timespec rqtp;
 
     rqtp.tv_sec = 0;
@@ -915,6 +956,9 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
             nbiterations++;
         }
     }
+    /* The round is over: hold nothing, and keep nothing until the next round
+     * (a worker) or the next scheduling loop (the master). */
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
 
     parsec_rusage_per_es(es, true);
 

@@ -758,6 +758,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_task_t *task;
     int rc, distance;
+    int32_t outer_loop;
     struct timespec rqtp;
 
     /* A thread that is not an execution stream cannot help run tasks: it goes
@@ -783,9 +784,13 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
 
     /* we wait for all tasks inserted in the taskpool but not for the communication
      * invoked by those tasks. The frames blocked here, this one included, are
-     * not counted against the threshold (see above).
+     * not counted against the threshold (see above). Count the task-count
+     * decrements this stream keeps, or it would run up to
+     * PARSEC_NB_TASKS_DEFER_MAX tasks past the threshold before going back to
+     * inserting.
      */
-    while(tp->nb_tasks > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {
+    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
+    while(parsec_taskpool_nb_tasks_seen(es, tp) > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
             nanosleep(&rqtp, NULL);
@@ -798,6 +803,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             es->next_task = NULL;
             distance = 1;
         }
+        task = parsec_taskpool_nb_tasks_selected(es, task, &distance);
 
         if( task != NULL) {
             misses_in_a_row = 0;  /* reset the misses counter */
@@ -806,6 +812,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
+    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
     (void)parsec_atomic_fetch_dec_int32(&dtd_tp->window_frames);
 }
 
@@ -2133,7 +2140,6 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
                                    parsec_task_t *this_task)
 {
     parsec_taskpool_t *tp = this_task->taskpool;
-    (void)es;
 
     /*
      * Return the task to its task-class mempool before decrementing the
@@ -2142,7 +2148,7 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
      * still using them.
      */
     parsec_hook_return_t rc = parsec_dtd_release_local_task( (parsec_dtd_task_t *)this_task );
-    tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
+    parsec_taskpool_nb_tasks_done(es, tp);
     return rc;
 }
 
@@ -3472,7 +3478,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
     }
 
     if( parsec_dtd_task_is_local(this_task) ) {/* Task is local */
-        dtd_tp->super.tdm.module->taskpool_addto_nb_tasks(&dtd_tp->super, 1);
+        parsec_taskpool_nb_tasks_added(parsec_my_execution_stream(), &dtd_tp->super);
         should_block = parsec_dtd_record_local_task_inserted(dtd_tp);
         PARSEC_DEBUG_VERBOSE(parsec_dtd_dump_traversal_info, parsec_dtd_debug_output,
                              "Task generated -> %s %d rank %d\n", this_task->super.task_class->name,

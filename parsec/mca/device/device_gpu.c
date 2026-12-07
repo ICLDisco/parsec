@@ -6073,6 +6073,15 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
     if( PARSEC_SUCCESS != rc ) {
         return PARSEC_HOOK_RETURN_ERROR;
     }
+    /* The manager completes tasks without going back to its scheduling loop,
+     * possibly for as long as the device has work: it must not hold task-count
+     * decrements meanwhile (see scheduling.h). What it holds can only belong to
+     * the taskpool of the task in hand, which that live task keeps from ending,
+     * so publishing here runs no completion callback. */
+    assert( NULL == es->nb_tasks_deferred_tp ||
+            (NULL != gpu_task && NULL != gpu_task->ec &&
+             gpu_task->ec->taskpool == es->nb_tasks_deferred_tp) );
+    parsec_taskpool_nb_tasks_stop_deferring(es);
 
     PARSEC_DEBUG_VERBOSE(5, parsec_gpu_output_stream, "GPU[%d:%s]: Entering GPU management",
                          gpu_device->super.device_index, gpu_device->super.name);
@@ -6349,6 +6358,9 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
         } else {
             parsec_device_kernel_epilog( gpu_device, iter );
             __parsec_complete_execution( es, iter->ec );
+            /* A completion callback may have run a nested scheduling loop,
+             * which lets the stream hold decrements again. */
+            parsec_taskpool_nb_tasks_stop_deferring(es);
             /* Completing a GPU task can reserve one newly enabled successor in this
              * manager's private next_task slot. The manager does not return to normal
              * task selection while GPU work remains, so make that successor stealable.

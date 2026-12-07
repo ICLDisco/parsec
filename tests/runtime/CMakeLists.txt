@@ -4,6 +4,7 @@
 
 add_subdirectory(scheduling)
 add_Subdirectory(cuda)
+add_subdirectory(nb_tasks)
 
 if( MPI_C_FOUND )
   parsec_addtest_executable(C multichain)

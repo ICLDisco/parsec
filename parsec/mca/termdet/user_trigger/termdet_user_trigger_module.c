@@ -64,7 +64,8 @@ const parsec_termdet_module_t parsec_termdet_user_trigger_module = {
         parsec_termdet_user_trigger_outgoing_message_pack,
         parsec_termdet_user_trigger_incoming_message_start,
         parsec_termdet_user_trigger_incoming_message_end,
-        NULL
+        NULL,
+        0 /* nb_tasks_ends_taskpool: the user ends the taskpool, whatever its count */
     }
 };
 
