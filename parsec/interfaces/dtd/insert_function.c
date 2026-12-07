@@ -375,14 +375,14 @@ parsec_dtd_taskpool_alloc_stream_windows(parsec_dtd_taskpool_t *dtd_tp)
             stride = context->virtual_processes[vp]->nb_cores;
     }
     /* + 1: room to align the array on a cache line */
-    mem = calloc((size_t)context->nb_vp * (size_t)stride + 1, PARSEC_DTD_CACHE_LINE);
+    mem = calloc((size_t)context->nb_vp * (size_t)stride + 1, PARSEC_CACHE_LINE_SIZE);
     if( NULL == mem ) return;  /* every stream then counts in local_task_inserted */
     dtd_tp->stream_windows_alloc = mem;
     dtd_tp->stream_windows_stride = stride;
     dtd_tp->stream_windows_nb_vp = context->nb_vp;
     parsec_atomic_wmb();
     dtd_tp->stream_windows = (parsec_dtd_stream_window_t *)
-        (((uintptr_t)mem + PARSEC_DTD_CACHE_LINE - 1) & ~(uintptr_t)(PARSEC_DTD_CACHE_LINE - 1));
+        (((uintptr_t)mem + PARSEC_CACHE_LINE_SIZE - 1) & ~(uintptr_t)(PARSEC_CACHE_LINE_SIZE - 1));
 }
 
 /* enqueue wrapper for dtd */

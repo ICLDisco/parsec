@@ -61,8 +61,7 @@ struct parsec_mempool_s {
 /* The thread-mempools of a mempool are stored in one array: keep each one on its
  * own cache line(s), so that the threads that each operate on their own do not
  * invalidate the line of their neighbours. */
-#define PARSEC_THREAD_MEMPOOL_ALIGNMENT 64
-struct __attribute__((aligned(PARSEC_THREAD_MEMPOOL_ALIGNMENT))) parsec_thread_mempool_s {
+struct __attribute__((aligned(PARSEC_CACHE_LINE_SIZE))) parsec_thread_mempool_s {
     parsec_obj_allocator_t super; /**< allocator interface, must be first */
     parsec_mempool_t  *parent;   /**<  back pointer to the mempool */
     uint32_t nb_elt;             /**< this is the number of elements this thread

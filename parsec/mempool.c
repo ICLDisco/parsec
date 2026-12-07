@@ -72,7 +72,7 @@ void parsec_mempool_construct( parsec_mempool_t *mempool,
     mempool->obj_class = obj_class;
     {
         void *storage = NULL;
-        int rc = posix_memalign(&storage, PARSEC_THREAD_MEMPOOL_ALIGNMENT,
+        int rc = posix_memalign(&storage, PARSEC_CACHE_LINE_SIZE,
                                 sizeof(parsec_thread_mempool_t) * nbthreads);
         assert(0 == rc && NULL != storage); (void)rc;
         mempool->thread_mempools = (parsec_thread_mempool_t *)storage;
