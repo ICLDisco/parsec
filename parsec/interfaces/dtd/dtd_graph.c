@@ -197,6 +197,19 @@ graph_flow_is_tracked(const parsec_dtd_flow_info_t *flow)
     return (NULL != flow->tile) && !(flow->op_type & PARSEC_DONT_TRACK);
 }
 
+/* A copy is held for the task that is going to work on it: kept alive, and, for a reader,
+ * counted among the readers, which is what keeps a device from evicting it in the meantime
+ * and a writer from starting on it. The two are given back at different times, see
+ * parsec_dtd_graph_release_deps() and parsec_dtd_graph_release_data(). */
+static inline void
+graph_pin_copy(parsec_data_copy_t *copy, const parsec_dtd_flow_info_t *flow)
+{
+    parsec_dtd_retain_data_copy(copy);
+    if( PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
+        (void)parsec_dtd_data_copy_reader_retain(copy);
+    }
+}
+
 static inline int
 graph_op_is_writer(int op_type)
 {
@@ -389,23 +402,6 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
 
     assert(parsec_dtd_task_is_local(task));
 
-    /* Only CPU bodies are supported for now: the device layer keeps its own
-     * accounting on the data copies of a task. */
-    for( int chore = 0; NULL != task_class->incarnations[chore].hook; chore++ ) {
-        if( !(task->super.chore_mask & (1U << chore)) ||
-            !PARSEC_DEV_IS_GPU(task_class->incarnations[chore].type) ) {
-            continue;
-        }
-        if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)task_class) ) {
-            /* The GPU chore of an epilogue only pushes the data out of the device that ran the
-             * run. Nothing runs on a device here, the CPU chore does the job. */
-            task->super.chore_mask &= ~(1U << chore);
-        } else {
-            parsec_fatal("DTD graph: task class '%s' has a device chore, only CPU tasks can be captured\n",
-                         task_class->name);
-        }
-    }
-
     graph_insert_atomic_write_fences(dtd_tp, graph, task);
 
     const int32_t task_index = graph->nb_tasks;
@@ -478,10 +474,11 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
                                                    state->nb_readers + 1, sizeof(int32_t));
             state->readers[state->nb_readers++] = task_index;
         }
-        /* What the regular insertion tracks for the runs, as the access is now the last one. */
-        state->atomic_write.rank = (PARSEC_ATOMIC_WRITE == (flow->op_type & PARSEC_GET_OP_TYPE)) ?
-                                   task->rank : -1;
-        state->atomic_write.last_access = flow->op_type & PARSEC_GET_OP_TYPE;
+        /* What the regular insertion tracks for the runs, as the access is now the last one. This
+         * also gives the members of a run, and the epilogue, the run they belong to: the device they
+         * must share is latched under that identifier when the first of them is selected. */
+        parsec_dtd_atomic_write_track_with(task, flow_index, flow->tile, flow->op_type & PARSEC_GET_OP_TYPE,
+                                           &state->atomic_write);
     }
 }
 
@@ -719,6 +716,13 @@ graph_reset_task(parsec_dtd_graph_t *graph, int32_t task_index)
     task->super.pinned_input_mask = 0;
     task->super.repo_entry = NULL;
 
+    /* The members of a run share the device the first of them is selected on. Every launch picks
+     * it again: the data may be somewhere else by now, and the device that was picked for the
+     * previous launch is not a reason to go there. Nothing is selected yet, this is the time. */
+    if( 0 != task->atomic_write.run ) {
+        FLOW_OF(task, task->atomic_write.flow)->tile->atomic_write.latch = 0;
+    }
+
     for( int flow_index = 0; flow_index < nb_flows; flow_index++ ) {
         parsec_data_pair_t *data = &task->super.data[flow_index];
         const parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
@@ -730,10 +734,15 @@ graph_reset_task(parsec_dtd_graph_t *graph, int32_t task_index)
         if( NULL == flow->tile ) {
             continue;
         }
-        /* Flows nobody feeds start from whatever the tile holds right now. */
+        /* Flows nobody feeds start from whatever the tile holds right now. Each task keeps the
+         * copy it works on alive until it completes, as an inserted task does: a device may
+         * otherwise evict and recycle it before the task has run. */
         if( !graph_flow_is_tracked(flow) ||
             !(graph->task_info[task_index].data_fed_flows & (1U << flow_index)) ) {
             data->data_in = flow->tile->data_copy;
+            if( graph_flow_is_tracked(flow) && NULL != data->data_in ) {
+                graph_pin_copy(data->data_in, flow);
+            }
         }
     }
 }
@@ -788,6 +797,17 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
         graph->start_ns[task_index] = 0;
     }
 
+    /* A reader is not one any more once it has completed. Its successors may be writers of the
+     * same copy, which would be turned away while the count is up. */
+    for( int flow_index = 0; flow_index < task->super.task_class->nb_flows; flow_index++ ) {
+        const parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
+        parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
+        if( graph_flow_is_tracked(flow) && NULL != copy &&
+            PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
+            (void)parsec_dtd_data_copy_reader_release(copy);
+        }
+    }
+
     for( int32_t edge_index = graph->successor_start[task_index];
          edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
         const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
@@ -797,8 +817,12 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
          * the atomic decrement below orders it for whoever releases the last
          * dependency. */
         if( edge->carries_data ) {
-            successor->super.data[edge->successor_flow].data_in =
-                task->super.data[edge->predecessor_flow].data_out;
+            parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
+            successor->super.data[edge->successor_flow].data_in = handed_over;
+            if( NULL != handed_over ) {
+                /* given back when the successor completes */
+                graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
+            }
         }
         if( 1 == parsec_atomic_fetch_dec_int32(&successor->flow_count) ) {
             parsec_list_item_t *item = (parsec_list_item_t *)successor;
@@ -807,6 +831,18 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
     }
     if( NULL != ready_ring ) {
         __parsec_schedule(es, (parsec_task_t *)ready_ring, 0);
+    }
+}
+
+void
+parsec_dtd_graph_release_data(parsec_dtd_task_t *task)
+{
+    const int nb_flows = task->super.task_class->nb_flows;
+    for( int flow_index = 0; flow_index < nb_flows; flow_index++ ) {
+        parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
+        if( graph_flow_is_tracked(FLOW_OF(task, flow_index)) && NULL != copy ) {
+            parsec_dtd_release_data_copy(copy);
+        }
     }
 }
 

@@ -110,6 +110,12 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
   parsec_addtest_cmd(dsl/dtd/memory_pressure:gpu:short ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cuda_memory_pressure --require-gpu --tile-ints 131072 --tasks 12 --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 6 --mca device_cuda_stall_abort_time 30)
   set_tests_properties(dsl/dtd/memory_pressure:gpu dsl/dtd/memory_pressure:gpu:short PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
                                                                                               TIMEOUT 120)
+  parsec_addtest_cmd(dsl/dtd/graph_replay:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+  # Tiles of a device block each, and less device memory than they take: the device keeps
+  # evicting while the recorded graph runs.
+  parsec_addtest_cmd(dsl/dtd/graph_replay:gpu:evict ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 30 --mca device_cuda_memory_block_size 524288)
+  set_tests_properties(dsl/dtd/graph_replay:gpu dsl/dtd/graph_replay:gpu:evict PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  set_tests_properties(dsl/dtd/graph_replay:gpu:evict PROPERTIES TIMEOUT 300)
   parsec_addtest_cmd(dsl/dtd/cuda_batch_status:gpu ${SHM_TEST_CMD_LIST}
                     ${CTEST_CUDA_LAUNCHER_OPTIONS}
                     dsl/dtd/dtd_test_cuda_again_async
