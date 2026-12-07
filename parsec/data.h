@@ -61,6 +61,8 @@ typedef uint8_t parsec_data_flag_t;
 /* The data was destroyed while this copy was still referenced: the copy keeps
  * the data alive until its last reference is released. */
 #define PARSEC_DATA_FLAG_ORPHAN         ((parsec_data_flag_t)1<<3)
+/* Somebody asked for this device copy to be written back to the host, and the device has yet to finish. */
+#define PARSEC_DATA_FLAG_WRITEBACK_REQUESTED ((parsec_data_flag_t)1<<4)
 #define PARSEC_DATA_FLAG_EVICTED        ((parsec_data_flag_t)1<<5)
 #define PARSEC_DATA_FLAG_PARSEC_MANAGED ((parsec_data_flag_t)1<<6)
 #define PARSEC_DATA_FLAG_PARSEC_OWNED   ((parsec_data_flag_t)1<<7)

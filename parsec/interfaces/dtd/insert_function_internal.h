@@ -83,7 +83,8 @@ parsec_dtd_access_is_unordered(int op_type)
 
 #define GET_VALUE_BLOCK(HEAD, PARAM_COUNT) ((char *)HEAD) + PARAM_COUNT * sizeof(parsec_dtd_task_param_t)
 
-#define SET_LAST_ACCESSOR(TILE) TILE->last_user.flow_index  = -1;                       \
+#define SET_LAST_ACCESSOR(TILE) TILE->readers               = 0;                        \
+                                TILE->last_user.flow_index  = -1;                       \
                                 TILE->last_user.op_type     = -1;                       \
                                 TILE->last_user.task        = NULL;                     \
                                 TILE->last_user.alive       = TASK_IS_NOT_ALIVE;        \
@@ -253,6 +254,10 @@ struct parsec_dtd_tile_s {
     parsec_dtd_tile_user_t    last_user;
     parsec_dtd_tile_user_t    last_writer;
     parsec_dtd_tile_atomic_write_t atomic_write;
+    /* Readers that precede the next writer of this data, in the order the tasks
+     * were inserted. Not to be confused with data_copy->readers, which counts
+     * whoever reads a particular copy right now. */
+    volatile int32_t          readers;
 };
 /* For creating objects of class parsec_dtd_tile_t */
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_dtd_tile_t);
@@ -541,10 +546,37 @@ parsec_dtd_release_data_copy(parsec_data_copy_t *copy)
 }
 
 /*
- * DTD uses data_copy->readers as a lightweight gate between readers and later
- * writers. Keep all DTD-side updates atomic because the same counter can also
- * be touched by device and remote-dependency paths.
+ * DTD keeps the readers that precede a writer on the tile. A writer waits for
+ * them before it starts, and they are counted there, and not on a copy of the
+ * data, because the copy a writer is handed depends on the device that wrote
+ * the previous version, whose reader count that device keeps for itself.
  */
+static inline int32_t
+parsec_dtd_tile_reader_count(parsec_dtd_tile_t *tile)
+{
+    assert(NULL != tile);
+    return parsec_atomic_fetch_add_int32(&tile->readers, 0);
+}
+
+static inline int32_t
+parsec_dtd_tile_reader_retain(parsec_dtd_tile_t *tile)
+{
+    assert(NULL != tile);
+    return parsec_atomic_fetch_inc_int32(&tile->readers) + 1;
+}
+
+static inline int32_t
+parsec_dtd_tile_reader_release(parsec_dtd_tile_t *tile)
+{
+    int32_t previous;
+    assert(NULL != tile);
+    previous = parsec_atomic_fetch_dec_int32(&tile->readers);
+    assert(previous > 0);
+    return previous - 1;
+}
+
+/* The same, for the readers of a host copy: this is what a message in flight
+ * and a task body keep, and DTD only looks at it. */
 static inline int32_t
 parsec_dtd_data_copy_reader_count(parsec_data_copy_t *data)
 {
@@ -571,7 +603,6 @@ parsec_dtd_data_copy_reader_release(parsec_data_copy_t *data)
     assert(previous > 0);
     return previous - 1;
 }
-
 
 /***************************************************************************//**
  *

@@ -69,7 +69,7 @@ static int parsec_dtd_debug_verbose = -1;
 
 static int parsec_dtd_profile_verbose = 0;
 
-static volatile int64_t parsec_dtd_dc_id = 0;
+static parsec_dc_key_t parsec_dtd_dc_id = 0;
 int32_t __parsec_dtd_is_initialized = 0; /**< Indicates init of dtd environment is completed */
 
 int parsec_dtd_window_size             = 8000;   /**< Default window size */
@@ -1472,7 +1472,7 @@ parsec_dtd_data_collection_init(parsec_data_collection_t *dc)
                            nb,
                            DTD_key_fns,
                            dc->tile_h_table);
-    parsec_dc_register_id(dc, (parsec_dc_key_t)parsec_atomic_fetch_inc_int64(&parsec_dtd_dc_id));
+    parsec_dc_register_id(dc, parsec_dtd_dc_id++);
 }
 
 void
@@ -2219,7 +2219,18 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
          * other users of the copy, and holds a reader itself: it never waits for an empty count. */
         if( PARSEC_OUTPUT == op_type_on_current_flow ||
             PARSEC_INOUT == op_type_on_current_flow ) {
-            if( parsec_dtd_data_copy_reader_count(copy) > 0 ) {
+            /* The readers that precede the writer on this data are counted on the
+             * tile, which is DTD's, and not on the copy: a copy changes with the
+             * device that last wrote it, and its reader count belongs to whoever
+             * manages that device. */
+            parsec_dtd_tile_t *tile = (FLOW_OF(current_task, current_dep))->tile;
+            if( (NULL != tile) && (parsec_dtd_tile_reader_count(tile) > 0) ) {
+                return PARSEC_HOOK_RETURN_AGAIN;
+            }
+            /* Whatever else reads the host copy (a message in flight, a task
+             * body) also keeps the writer out. A device copy is not held to
+             * that: the device it lives on arbitrates its own accesses. */
+            if( (0 == copy->device_index) && (parsec_dtd_data_copy_reader_count(copy) > 0) ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
             }
         }
@@ -2247,8 +2258,12 @@ output_data_of_dtd_task(parsec_execution_stream_t *es,
             parsec_fatal("Please make sure you are not assigning data in data_out when data_in is provided as NULL.\n"
                          "No dependency tracking is performed for a flow when NULL is passed as as INPUT for that flow.\n");
         }
-        if( NULL != current_task->super.data[current_dep].data_in ) {
-            /* printf("[output_data_of_dtd_task] %s, data_in = %p, data_out = %p\n", current_task->super.task_class->name, current_task->super.data[current_dep].data_in, current_task->super.data[current_dep].data_out); */
+        /* A task that ran on a device has left the copy it worked on in
+         * data_out, and that is the one its successors have to be handed: it
+         * holds the value, and the version, that the task produced. A task that
+         * stayed on the host worked on its input. */
+        if( (NULL != current_task->super.data[current_dep].data_in) &&
+            (NULL == current_task->super.data[current_dep].data_out) ) {
             current_task->super.data[current_dep].data_out = current_task->super.data[current_dep].data_in;
         }
     }
@@ -3360,7 +3375,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
 /* #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 /*                            parsec_atomic_lock(&this_task->super.data[flow_index].data_in->original->lock); */
 /* #endif */
-                            parsec_dtd_data_copy_reader_release(this_task->super.data[flow_index].data_in);
+                            parsec_dtd_tile_reader_release(tile);
 /* #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 /*                            parsec_atomic_unlock(&this_task->super.data[flow_index].data_in->original->lock); */
 /* #endif */
@@ -3404,7 +3419,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
 /* #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 /*                            parsec_atomic_lock(&this_task->super.data[last_user.flow_index].data_in->original->lock); */
 /* #endif */
-                            parsec_dtd_data_copy_reader_release(this_task->super.data[last_user.flow_index].data_in);
+                            parsec_dtd_tile_reader_release(tile);
 /* #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 /*                            parsec_atomic_unlock(&this_task->super.data[last_user.flow_index].data_in->original->lock); */
 /* #endif */
