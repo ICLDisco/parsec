@@ -437,6 +437,10 @@ parsec_dtd_track_remote_dep( parsec_dtd_taskpool_t *tp,
                              void                  *value );
 
 void *
+parsec_dtd_find_remote_dep( parsec_dtd_taskpool_t *tp,
+                            uint64_t               key );
+
+void *
 parsec_dtd_untrack_remote_dep( parsec_dtd_taskpool_t *tp,
                                uint64_t               key );
 
@@ -516,6 +520,23 @@ parsec_dtd_graph_task_done(parsec_dtd_task_t *task);
 /** Destroy every graph still attached to the taskpool. */
 void
 parsec_dtd_graph_taskpool_fini(parsec_dtd_taskpool_t *tp);
+
+/** Insert the task that gives a tile its first user on the rank that owns it, as a regular
+ *  insertion does when the first access is a read or comes from another rank. */
+void
+parsec_dtd_insert_fake_first_out(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int region_info);
+
+/** A data activation has arrived for a stand-in of a recorded task of another rank. @p received is the
+ *  bare task of the communication engine, @p flow_mask the flows that arrived. The data is handed to
+ *  the local successors, which are released. */
+void
+parsec_dtd_graph_receive(parsec_execution_stream_t *es, const parsec_task_t *received, uint32_t flow_mask);
+
+/** Iterate the local successors of a stand-in on the flows of @p flow_mask, to let the communication
+ *  engine find out which datatype the data is received with. */
+void
+parsec_dtd_graph_iterate_stand_in(parsec_execution_stream_t *es, parsec_dtd_task_t *stand_in,
+                                  uint32_t flow_mask, parsec_ontask_function_t *ontask, void *ontask_arg);
 
 void
 parsec_dtd_fini();

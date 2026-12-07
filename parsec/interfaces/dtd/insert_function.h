@@ -560,7 +560,18 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
  * @endcode
  *
  * Current restrictions (see the design document for the rationale):
- *  - single process only (nb_nodes == 1), CPU task classes only;
+ *  - the tasks of the graph run on the CPU or on GPUs on one process, on CPUs only on several
+ *    (a distributed graph with accelerators is not covered yet);
+ *  - on several processes every rank records the same sequence, as it has to insert it, and
+ *    keeps what concerns it: its tasks, and what it receives or sends for them. The ranks must
+ *    launch the graph the same number of times, in the same order relative to the other graphs
+ *    of the taskpool, as the identifiers of the tasks that the activations carry come from the
+ *    launches. A tile that is written away from its owner has to be flushed inside the capture
+ *    for the data to come back at every launch, the way it does for a sequence that is
+ *    inserted. Tiles can only be renamed by tiles of the same owner; the tasks that have the
+ *    label of an update are found on the ranks that run them, and a rank that does not run
+ *    any has nothing to update (it is not an error). parsec_dtd_graph_nb_tasks() and the indexes
+ *    of the tasks count what runs on the rank;
  *  - the taskpool must be quiescent (no task in flight) when capture begins,
  *    and no task using the same tiles may be inserted while a launch is
  *    running;
@@ -685,7 +696,7 @@ int parsec_dtd_graph_set_reference(parsec_dtd_graph_t *graph, int64_t label, int
 int parsec_dtd_graph_rebind_tiles(parsec_dtd_graph_t *graph, int count,
                                   parsec_dtd_tile_t *const from[], parsec_dtd_tile_t *const to[]);
 
-/** Number of tasks recorded in the graph. */
+/** Number of tasks recorded in the graph; on several ranks, the ones that run on this rank. */
 int parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph);
 
 /** Number of dependencies (edges) between recorded tasks. */

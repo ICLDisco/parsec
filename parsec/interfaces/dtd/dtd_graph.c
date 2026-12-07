@@ -27,18 +27,24 @@
  * row of the successor table, forwards the data copy along the data edges and
  * decrements the counters of the successors.
  *
- * See docs/design/dtd-record-replay.md.
+ * On several ranks every rank records the whole sequence, as it has to insert
+ * it, and closing the capture keeps what concerns the rank: its tasks, stand-ins
+ * for the tasks of other ranks that feed them, and the ranks it sends data to.
+ * Launches take identifiers that are the same on all ranks, which is what the
+ * activations carry.
  */
 
 #include "parsec/parsec_config.h"
 
 #include <stdint.h>
+#include <alloca.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "parsec/parsec_internal.h"
 #include "parsec/scheduling.h"
+#include "parsec/remote_dep.h"
 #include "parsec/runtime.h"
 #include "parsec/constants.h"
 #include "parsec/mca/device/device.h"
@@ -80,8 +86,19 @@ typedef struct parsec_dtd_graph_task_info_s {
     uint32_t  data_fed_flows;    /* flows that receive their data from a predecessor, one bit
                                   * per flow; the other tracked flows start from the data
                                   * copy their tile holds at launch time */
+    uint32_t  stand_in_flows;    /* a task of another rank that feeds a local one: the flows
+                                  * whose data is expected from there */
+    int32_t   global_id;         /* where the task was recorded, the same on every rank: the
+                                  * identifier of a launch is the base of the launch plus this */
     uint8_t   chore_mask;
 } parsec_dtd_graph_task_info_t;
+
+/* Data a local task has to send to a rank when it completes, one entry per flow and rank. */
+typedef struct parsec_dtd_graph_send_s {
+    int32_t  rank;
+    int32_t  priority;           /* of the most urgent task of the rank that waits for it */
+    uint8_t  flow;
+} parsec_dtd_graph_send_t;
 
 /* The tasks that carry a label, sorted, to find them without a scan. */
 typedef struct parsec_dtd_graph_label_entry_s {
@@ -119,11 +136,20 @@ struct parsec_dtd_graph_s {
     struct parsec_dtd_graph_s       *next;          /* list of the taskpool's graphs */
     parsec_dtd_graph_state_t         state;
 
-    /* The recorded tasks, in insertion order. */
+    /* The recorded tasks, in insertion order. On several ranks, once the capture is closed, the tasks
+     * of this rank and the stand-ins for the tasks of other ranks that feed them. */
     int32_t                          nb_tasks;
     int32_t                          capacity_tasks;
     parsec_dtd_task_t              **tasks;
     parsec_dtd_graph_task_info_t    *task_info;      /* same indexing as tasks */
+
+    /* What is recorded of the whole sequence of tasks, and what part of it runs here. Every rank
+     * records all the tasks it is inserted. */
+    int32_t                          nb_recorded;
+    int32_t                          nb_local;       /* tasks of this rank, the ones that run */
+    int32_t                          nb_stand_in_flows; /* data activations a launch waits for */
+    int32_t                         *send_start;     /* nb_tasks + 1 offsets in sends, NULL if none */
+    parsec_dtd_graph_send_t         *sends;
 
     /* Dependencies found so far (capture only). */
     int32_t                          nb_raw_edges;
@@ -152,6 +178,9 @@ struct parsec_dtd_graph_s {
      * the labeled tasks, and for every tile of graph->tiles the flows that name it. */
     int64_t                          pending_label;  /* for the next task recorded */
     int32_t                          nb_labeled;
+    int32_t                          nb_recorded_labels;
+    int64_t                         *recorded_labels;/* every label recorded, sorted, when a rank keeps only
+                                                      * some of the tasks: the others are not an error */
     parsec_dtd_graph_label_entry_t  *label_index;
     int                              label_index_built;
     parsec_dtd_graph_tile_ref_t     *tile_refs;      /* NULL when it has to be rebuilt */
@@ -350,10 +379,6 @@ parsec_dtd_graph_begin_capture(parsec_taskpool_t *taskpool)
     if( NULL != dtd_tp->graph_capture ) {
         return PARSEC_ERR_EXISTS;
     }
-    if( taskpool->context->nb_nodes > 1 ) {
-        return PARSEC_ERR_NOT_SUPPORTED;
-    }
-
     parsec_dtd_graph_t *graph = (parsec_dtd_graph_t *)calloc(1, sizeof(*graph));
     if( NULL == graph ) {
         return PARSEC_ERR_OUT_OF_RESOURCE;
@@ -365,30 +390,39 @@ parsec_dtd_graph_begin_capture(parsec_taskpool_t *taskpool)
     return PARSEC_SUCCESS;
 }
 
-/* The fences of the runs of PARSEC_ATOMIC_WRITE accesses (the empty prologue and epilogue tasks) are
- * recorded like in a regular insertion, with the same rule and from the same kind of state, so that a
- * recorded run is ordered as an inserted one: the members of a run depend on what came before it and
- * are not ordered among themselves, and whatever follows the run depends on its epilogue, which waits
- * for all of them. The fences must be recorded before the task that needs them. */
+/* What a regular insertion puts in front of a task, recorded the same way, from the same kind of
+ * state, and before the task: the fences of the runs of PARSEC_ATOMIC_WRITE accesses (the empty
+ * prologue and epilogue tasks), and, on several ranks, the task that gives a tile its first user
+ * on the rank that owns it when the first access comes from another rank or only reads.
+ *
+ * A recorded run is ordered as an inserted one: the members of a run depend on what came before
+ * it and are not ordered among themselves, and whatever follows the run depends on its epilogue,
+ * which waits for all of them. */
 static void
-graph_insert_atomic_write_fences(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_graph_t *graph,
-                                 parsec_dtd_task_t *task)
+graph_insert_prerequisites(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_graph_t *graph,
+                           parsec_dtd_task_t *task)
 {
     const parsec_task_class_t *task_class = task->super.task_class;
+    const int is_fence = parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)task_class);
+    const int distributed = dtd_tp->super.context->nb_nodes > 1;
 
-    if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)task_class) ) {
-        return;  /* a fence needs no fence */
-    }
     for( int flow_index = 0; flow_index < task_class->nb_flows; flow_index++ ) {
         parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
         if( !graph_flow_is_tracked(flow) || FLUSHED == flow->tile->flushed ) {
             continue;  /* the second one is reported with the task */
         }
         parsec_dtd_graph_tile_state_t *state = graph_tile_state(graph, flow->tile);
-        /* A label is meant for the task of the user, not for a fence. */
+        const int access = flow->op_type & PARSEC_GET_OP_TYPE;
+        /* A label is meant for the task of the user, not for what is added to it. */
         const int64_t pending_label = graph->pending_label;
         graph->pending_label = GRAPH_NO_LABEL;
-        parsec_dtd_atomic_write_order_with(dtd_tp, task, flow->tile, flow->op_type, &state->atomic_write);
+        if( !is_fence ) {
+            parsec_dtd_atomic_write_order_with(dtd_tp, task, flow->tile, flow->op_type, &state->atomic_write);
+        }
+        if( distributed && GRAPH_NO_TASK == state->last_writer && 0 == state->nb_readers &&
+            (task->rank != flow->tile->rank || PARSEC_INPUT == access || PARSEC_ATOMIC_WRITE == access) ) {
+            parsec_dtd_insert_fake_first_out(&dtd_tp->super, flow->tile, flow->op_type);
+        }
         graph->pending_label = pending_label;
     }
 }
@@ -400,9 +434,7 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     const parsec_task_class_t *task_class = task->super.task_class;
     assert(NULL != graph);
 
-    assert(parsec_dtd_task_is_local(task));
-
-    graph_insert_atomic_write_fences(dtd_tp, graph, task);
+    graph_insert_prerequisites(dtd_tp, graph, task);
 
     const int32_t task_index = graph->nb_tasks;
     if( task_index + 1 > graph->capacity_tasks ) {
@@ -421,6 +453,8 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     graph->pending_label = GRAPH_NO_LABEL;
     graph->task_info[task_index].chore_mask = task->super.chore_mask;
     graph->task_info[task_index].data_fed_flows = 0;
+    graph->task_info[task_index].stand_in_flows = 0;
+    graph->task_info[task_index].global_id = task_index;
     graph->nb_tasks++;
 
     task->graph = graph;
@@ -443,6 +477,13 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
         if( !graph_flow_is_tracked(flow) ) {
             continue;  /* the user manages the ordering of this one */
         }
+
+        /* What a regular insertion does to the tile and the flow, which a distributed dependency
+         * needs to know the datatype of the data. */
+        if( -1 == flow->tile->arena_index ) {
+            flow->tile->arena_index = (int16_t)(flow->op_type & PARSEC_GET_REGION_INFO);
+        }
+        flow->arena_index = (int16_t)(flow->op_type & PARSEC_GET_REGION_INFO);
 
         for( int earlier = 0; earlier < flow_index; earlier++ ) {
             if( graph_flow_is_tracked(FLOW_OF(task, earlier)) &&
@@ -482,6 +523,20 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     }
 }
 
+static void
+graph_record_flush_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile_t *tile, int32_t rank)
+{
+    const parsec_task_class_t *flush_class = dtd_tp->super.task_classes_array[PARSEC_DTD_FLUSH_TC_ID];
+    parsec_dtd_task_t *flush_task = parsec_dtd_create_and_initialize_task(dtd_tp,
+                                        (parsec_task_class_t *)flush_class, rank);
+    flush_task->super.priority = 0;
+    flush_task->super.chore_mask = 1;  /* the flush class has a single incarnation */
+    int flow_index = 0;
+    parsec_dtd_set_params_of_task(flush_task, tile, PARSEC_INOUT, &flow_index, NULL, NULL, PASSED_BY_REF);
+    FLOW_OF(flush_task, 0)->arena_index = tile->arena_index;
+    parsec_dtd_graph_capture_task(dtd_tp, flush_task);
+}
+
 int
 parsec_dtd_graph_capture_flush(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *tile)
 {
@@ -496,20 +551,29 @@ parsec_dtd_graph_capture_flush(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *til
     /* The flush is a task like any other that writes the tile: it is ordered
      * after the last writer and after every reader that followed it, which is
      * all the data copy dependencies there are. On one process its body has
-     * nothing to move, but the node marks the last use of the tile. */
-    const parsec_task_class_t *flush_class = dtd_tp->super.task_classes_array[PARSEC_DTD_FLUSH_TC_ID];
-    parsec_dtd_task_t *flush_task = parsec_dtd_create_and_initialize_task(dtd_tp,
-                                        (parsec_task_class_t *)flush_class,
-                                        dtd_tp->super.context->my_rank);
-    flush_task->super.priority = 0;
-    flush_task->super.chore_mask = 1;  /* the flush class has a single incarnation */
-    int flow_index = 0;
-    parsec_dtd_set_params_of_task(flush_task, tile, PARSEC_INOUT, &flow_index, NULL, NULL, PASSED_BY_REF);
-    FLOW_OF(flush_task, 0)->arena_index = tile->arena_index;
-    /* A label set for the next task is meant for a task of the user, not for this one. */
+     * nothing to move, but the node marks the last use of the tile. On several
+     * ranks the data has to come back to the rank that owns the tile, and the flush
+     * is a pair as in a regular insertion: the first runs where the last writer
+     * ran (when that is not the owner) and hands the data to the second, on the owner. */
+    int32_t first_rank = -1;
+    const int32_t owner_rank = tile->rank;
+    const int32_t last_writer = graph_tile_state_find(graph, tile)->last_writer;
+    if( dtd_tp->super.context->nb_nodes > 1 ) {
+        if( GRAPH_NO_TASK != last_writer && graph->tasks[last_writer]->rank != owner_rank ) {
+            first_rank = graph->tasks[last_writer]->rank;
+        }
+    } else {
+        first_rank = dtd_tp->super.context->my_rank;
+    }
+    /* A label set for the next task is meant for a task of the user, not for these. */
     const int64_t pending_label = graph->pending_label;
     graph->pending_label = GRAPH_NO_LABEL;
-    parsec_dtd_graph_capture_task(dtd_tp, flush_task);
+    if( first_rank >= 0 ) {
+        graph_record_flush_task(dtd_tp, tile, first_rank);
+    }
+    if( dtd_tp->super.context->nb_nodes > 1 && GRAPH_NO_TASK != last_writer ) {
+        graph_record_flush_task(dtd_tp, tile, owner_rank);
+    }
     graph->pending_label = pending_label;
 
     /* What a flush does once, as opposed to at every launch: the tile is out of
@@ -616,6 +680,164 @@ graph_release_capture_state(parsec_dtd_graph_t *graph)
     graph->nb_raw_edges = graph->capacity_raw_edges = 0;
 }
 
+/* On several ranks every rank has recorded the whole sequence of tasks, and keeps what concerns it:
+ *   - its own tasks, with the dependencies among them, the control ones as well;
+ *   - a stand-in for each task of another rank that sends data to one of its tasks, with those
+ *     data dependencies: this is where the activation of the communication engine lands at launch;
+ *   - for each of its tasks, the ranks the data of a flow goes to, which is what it sends when it
+ *     completes (one activation per flow, whatever the number of tasks that wait for it there).
+ * A dependency between two tasks of other ranks, and a control dependency across ranks, concern nobody
+ * here: a writer does not need to wait for a remote reader, as the activation that feeds that
+ * reader counts as a reader of the data and keeps a local writer away from it until it is done. */
+typedef struct parsec_dtd_graph_send_item_s {
+    int32_t                     task;     /* before the tasks are renumbered */
+    parsec_dtd_graph_send_t     send;
+} parsec_dtd_graph_send_item_t;
+
+static int
+graph_send_item_compare(const void *left, const void *right)
+{
+    const parsec_dtd_graph_send_item_t *first = (const parsec_dtd_graph_send_item_t *)left;
+    const parsec_dtd_graph_send_item_t *second = (const parsec_dtd_graph_send_item_t *)right;
+    if( first->task != second->task ) {
+        return (first->task > second->task) ? 1 : -1;
+    }
+    if( first->send.flow != second->send.flow ) {
+        return (first->send.flow > second->send.flow) ? 1 : -1;
+    }
+    return (first->send.rank > second->send.rank) - (first->send.rank < second->send.rank);
+}
+
+static int
+graph_label_compare(const void *left, const void *right)
+{
+    const int64_t first = *(const int64_t *)left;
+    const int64_t second = *(const int64_t *)right;
+    return (first > second) - (first < second);
+}
+
+static void
+graph_prune(parsec_dtd_graph_t *graph)
+{
+    const int32_t nb_recorded = graph->nb_tasks;
+    int32_t *new_index = (int32_t *)malloc(((size_t)nb_recorded + 1) * sizeof(int32_t));
+    uint32_t *feeds_flows = (uint32_t *)calloc((size_t)nb_recorded + 1, sizeof(uint32_t));
+    parsec_dtd_graph_send_item_t *items = (parsec_dtd_graph_send_item_t *)malloc(
+        ((size_t)graph->nb_raw_edges + 1) * sizeof(*items));
+    if( NULL == new_index || NULL == feeds_flows || NULL == items ) {
+        parsec_fatal("DTD graph: out of memory pruning the graph\n");
+    }
+
+    /* A label belongs to the whole sequence, whichever rank the task runs on. */
+    graph->recorded_labels = (int64_t *)malloc(((size_t)nb_recorded + 1) * sizeof(int64_t));
+    if( NULL == graph->recorded_labels ) {
+        parsec_fatal("DTD graph: out of memory pruning the graph\n");
+    }
+    for( int32_t task_index = 0; task_index < nb_recorded; task_index++ ) {
+        if( GRAPH_NO_LABEL != graph->task_info[task_index].label ) {
+            graph->recorded_labels[graph->nb_recorded_labels++] = graph->task_info[task_index].label;
+        }
+    }
+    qsort(graph->recorded_labels, (size_t)graph->nb_recorded_labels, sizeof(int64_t), graph_label_compare);
+
+    /* The tasks of other ranks that feed a task of this one, and the data this one sends away. */
+    int32_t nb_items = 0;
+    for( int32_t edge_index = 0; edge_index < graph->nb_raw_edges; edge_index++ ) {
+        const parsec_dtd_graph_raw_edge_t *edge = &graph->raw_edges[edge_index];
+        const int predecessor_local = parsec_dtd_task_is_local(graph->tasks[edge->predecessor]);
+        const int successor_local = parsec_dtd_task_is_local(graph->tasks[edge->successor]);
+        if( !edge->carries_data ) {
+            continue;
+        }
+        if( !predecessor_local && successor_local ) {
+            feeds_flows[edge->predecessor] |= (1U << edge->predecessor_flow);
+        } else if( predecessor_local && !successor_local ) {
+            items[nb_items].task = edge->predecessor;
+            items[nb_items].send.flow = edge->predecessor_flow;
+            items[nb_items].send.rank = graph->tasks[edge->successor]->rank;
+            items[nb_items].send.priority = graph->task_info[edge->successor].priority;
+            nb_items++;
+        }
+    }
+
+    /* One entry per flow and rank, with the priority of the most urgent task that waits there. */
+    qsort(items, (size_t)nb_items, sizeof(*items), graph_send_item_compare);
+    int32_t nb_sends = 0;
+    for( int32_t item = 0; item < nb_items; item++ ) {
+        if( nb_sends > 0 && 0 == graph_send_item_compare(&items[nb_sends - 1], &items[item]) ) {
+            if( items[item].send.priority > items[nb_sends - 1].send.priority ) {
+                items[nb_sends - 1].send.priority = items[item].send.priority;
+            }
+        } else {
+            items[nb_sends++] = items[item];
+        }
+    }
+
+    /* Renumber what is kept (in the recorded order, which is still a topological one). */
+    int32_t nb_kept = 0;
+    graph->nb_local = 0;
+    graph->nb_stand_in_flows = 0;
+    for( int32_t task_index = 0; task_index < nb_recorded; task_index++ ) {
+        parsec_dtd_task_t *task = graph->tasks[task_index];
+        const int local = parsec_dtd_task_is_local(task);
+        if( !local && 0 == feeds_flows[task_index] ) {
+            new_index[task_index] = -1;
+            task->graph = NULL;
+            task->super.super.super.obj_reference_count = 1;
+            parsec_thread_mempool_free(task->mempool_owner, task);
+            continue;
+        }
+        new_index[task_index] = nb_kept;
+        graph->tasks[nb_kept] = task;
+        graph->task_info[nb_kept] = graph->task_info[task_index];
+        graph->task_info[nb_kept].stand_in_flows = feeds_flows[task_index];
+        task->graph_index = nb_kept;
+        if( local ) {
+            graph->nb_local++;
+        } else {
+            graph->nb_stand_in_flows += __builtin_popcount(feeds_flows[task_index]);
+        }
+        nb_kept++;
+    }
+    graph->nb_recorded = nb_recorded;
+    graph->nb_tasks = nb_kept;
+
+    int32_t nb_kept_edges = 0;
+    for( int32_t edge_index = 0; edge_index < graph->nb_raw_edges; edge_index++ ) {
+        parsec_dtd_graph_raw_edge_t edge = graph->raw_edges[edge_index];
+        if( new_index[edge.predecessor] < 0 || new_index[edge.successor] < 0 ) {
+            continue;
+        }
+        const int predecessor_local = (0 == graph->task_info[new_index[edge.predecessor]].stand_in_flows);
+        const int successor_local = (0 == graph->task_info[new_index[edge.successor]].stand_in_flows);
+        if( !successor_local || (!predecessor_local && !edge.carries_data) ) {
+            continue;  /* nothing here waits for what a task of another rank runs, or for the control of one */
+        }
+        edge.predecessor = new_index[edge.predecessor];
+        edge.successor = new_index[edge.successor];
+        graph->raw_edges[nb_kept_edges++] = edge;
+    }
+    graph->nb_raw_edges = nb_kept_edges;
+
+    if( nb_sends > 0 ) {
+        graph->send_start = (int32_t *)calloc((size_t)nb_kept + 1, sizeof(int32_t));
+        graph->sends = (parsec_dtd_graph_send_t *)malloc((size_t)nb_sends * sizeof(*graph->sends));
+        if( NULL == graph->send_start || NULL == graph->sends ) {
+            parsec_fatal("DTD graph: out of memory pruning the graph\n");
+        }
+        for( int32_t send = 0; send < nb_sends; send++ ) {
+            graph->send_start[new_index[items[send].task] + 1]++;
+            graph->sends[send] = items[send].send;
+        }
+        for( int32_t task_index = 0; task_index < nb_kept; task_index++ ) {
+            graph->send_start[task_index + 1] += graph->send_start[task_index];
+        }
+    }
+    free(items);
+    free(feeds_flows);
+    free(new_index);
+}
+
 int
 parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **graph_out)
 {
@@ -629,6 +851,11 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
         return PARSEC_ERR_BAD_PARAM;
     }
 
+    graph->nb_recorded = graph->nb_tasks;
+    graph->nb_local = graph->nb_tasks;
+    if( dtd_tp->super.context->nb_nodes > 1 ) {
+        graph_prune(graph);
+    }
     const int32_t nb_tasks = graph->nb_tasks;
     graph->in_degree = (int32_t *)calloc((size_t)nb_tasks + 1, sizeof(int32_t));
     graph->successor_start = (int32_t *)calloc((size_t)nb_tasks + 1, sizeof(int32_t));
@@ -667,7 +894,7 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
 
     graph->nb_roots = 0;
     for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
-        if( 0 == graph->in_degree[task_index] ) {
+        if( 0 == graph->in_degree[task_index] && 0 == graph->task_info[task_index].stand_in_flows ) {
             graph->roots[graph->nb_roots++] = task_index;
         }
     }
@@ -747,6 +974,227 @@ graph_reset_task(parsec_dtd_graph_t *graph, int32_t task_index)
     }
 }
 
+static void
+graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task, uint32_t flow_mask);
+
+/* The datatype a flow is sent and received with, as the iteration of a regular task describes it. */
+static void
+graph_describe_flow_data(parsec_execution_stream_t *es, const parsec_dtd_task_t *task, int flow_index,
+                         parsec_dep_data_description_t *data)
+{
+    parsec_arena_datatype_t *adt = parsec_dtd_get_arena_datatype(es->virtual_process->parsec_context,
+                                                                 FLOW_OF(task, flow_index)->arena_index);
+    data->data = task->super.data[flow_index].data_out;
+    if( NULL != adt ) {
+        /* Not all programs need to define types for each flow: they might not create a communication. */
+        data->remote.arena = adt->arena;
+        data->remote.src_datatype = data->remote.dst_datatype = adt->opaque_dtt;
+    }
+    data->remote.src_count = data->remote.dst_count = 1;
+    data->remote.src_displ = data->remote.dst_displ = 0;
+    data->data_future = NULL;
+    data->local.arena = NULL;
+    data->local.src_datatype = data->local.dst_datatype = PARSEC_DATATYPE_NULL;
+    data->local.src_count = data->local.dst_count = data->local.src_displ = data->local.dst_displ = 0;
+}
+
+void
+parsec_dtd_graph_iterate_stand_in(parsec_execution_stream_t *es, parsec_dtd_task_t *stand_in,
+                                  uint32_t flow_mask, parsec_ontask_function_t *ontask, void *ontask_arg)
+{
+    const parsec_dtd_graph_t *graph = stand_in->graph;
+    const int32_t task_index = stand_in->graph_index;
+
+    for( int flow_index = 0; flow_index < stand_in->super.task_class->nb_flows; flow_index++ ) {
+        if( !(flow_mask & (1U << flow_index)) ) {
+            continue;
+        }
+        parsec_dep_data_description_t data;
+        graph_describe_flow_data(es, stand_in, flow_index, &data);
+        for( int32_t edge_index = graph->successor_start[task_index];
+             edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
+            const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
+            if( !edge->carries_data || edge->predecessor_flow != flow_index ) {
+                continue;
+            }
+            parsec_dtd_task_t *successor = graph->tasks[edge->successor];
+            parsec_dep_t dep;
+            dep.cond = NULL;
+            dep.ctl_gather_nb = NULL;
+            dep.task_class_id = successor->super.task_class->task_class_id;
+            dep.flow = successor->super.task_class->in[edge->successor_flow];
+            dep.dep_index = 0;  /* not used for DTD */
+            dep.belongs_to = stand_in->super.task_class->out[flow_index];
+            dep.direct_data = NULL;
+            dep.dep_datatype_index = flow_index;
+            ontask(es, (parsec_task_t *)successor, (parsec_task_t *)stand_in, &dep, &data,
+                   stand_in->rank, successor->rank, 0, NULL, 0, ontask_arg);
+        }
+    }
+}
+
+#if defined(DISTRIBUTED)
+/* What a task of this rank sends when it completes: for each flow, one activation that goes to all
+ * the ranks that wait for the data, the way a regular task does. It counts the activation among the
+ * readers of the data, which keeps a writer that follows locally from overwriting it before it
+ * has left, so it must be done before the successors are scheduled. */
+static void
+graph_send_data(parsec_execution_stream_t *es, const parsec_dtd_graph_t *graph, parsec_dtd_task_t *task)
+{
+    if( NULL == graph->send_start ) {
+        return;
+    }
+    const int32_t task_index = task->graph_index;
+    const int32_t my_rank = es->virtual_process->parsec_context->my_rank;
+    int32_t send = graph->send_start[task_index];
+    const int32_t last_send = graph->send_start[task_index + 1];
+
+    while( send < last_send ) {
+        const int flow_index = graph->sends[send].flow;
+        parsec_remote_deps_t *remote_deps = NULL;
+        PARSEC_ALLOCATE_REMOTE_DEPS_IF_NULL(remote_deps, task, MAX_PARAM_COUNT);
+        parsec_dep_data_description_t data;
+        graph_describe_flow_data(es, task, flow_index, &data);
+        assert(NULL != data.data);
+
+        struct remote_dep_output_param_s *output = &remote_deps->output[flow_index];
+        remote_deps->root = my_rank;
+        remote_deps->outgoing_mask |= (1U << flow_index);
+        output->data.data_future = NULL;
+#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
+        output->data.repo = NULL;
+        output->data.repo_key = -1;
+#endif
+        for( ; send < last_send && graph->sends[send].flow == flow_index; send++ ) {
+            uint32_t bank, bit;
+            remote_dep_rank_to_bit(graph->sends[send].rank, &bank, &bit, my_rank);
+            if( output->rank_bits[bank] & (1U << bit) ) {
+                continue;
+            }
+            output->rank_bits[bank] |= (1U << bit);
+            output->deps_mask |= 1U;  /* means nothing for DTD */
+            if( 0 == output->count_bits ) {
+                output->data = data;
+            }
+            output->count_bits++;
+            if( graph->sends[send].priority > output->priority ) {
+                output->priority = graph->sends[send].priority;
+                if( output->priority > remote_deps->max_priority ) {
+                    remote_deps->max_priority = output->priority;
+                }
+            }
+        }
+        parsec_remote_dep_activate(es, (parsec_task_t *)task, remote_deps, remote_deps->outgoing_mask);
+    }
+}
+#endif /* defined(DISTRIBUTED) */
+
+/* The data activation of a task of another rank is there: the successors that wait for the flows
+ * that arrived are told about it. */
+void
+parsec_dtd_graph_receive(parsec_execution_stream_t *es, const parsec_task_t *received, uint32_t flow_mask)
+{
+    parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)received->taskpool;
+    parsec_dtd_task_t *stand_in = NULL;
+    int nb_arrived = 0;
+
+    for( int flow_index = 0; flow_index < received->task_class->nb_flows; flow_index++ ) {
+        if( !(flow_mask & (1U << flow_index)) ) {
+            continue;
+        }
+        const uint64_t key = ((uint64_t)received->locals[0].value << 32) | (1U << flow_index);
+        parsec_hash_table_lock_bucket(dtd_tp->task_hash_table, (parsec_key_t)key);
+        stand_in = (parsec_dtd_task_t *)parsec_dtd_find_task(dtd_tp, key);
+        assert(NULL != stand_in && NULL != stand_in->graph);
+        stand_in->super.data[flow_index].data_in = received->data[flow_index].data_in;
+        stand_in->super.data[flow_index].data_out = received->data[flow_index].data_out;
+        (void)parsec_dtd_untrack_task(dtd_tp, key);
+        parsec_hash_table_unlock_bucket(dtd_tp->task_hash_table, (parsec_key_t)key);
+        nb_arrived++;
+    }
+    assert(NULL != stand_in);
+
+    graph_release_successors(es, stand_in, flow_mask);
+    /* Only now may the taskpool see that the activation is not awaited any more. */
+    parsec_taskpool_update_runtime_nbtask(&dtd_tp->super, -nb_arrived);
+}
+
+#if defined(DISTRIBUTED)
+/* The stand-in of a task of another rank waits for the activation of its data from this launch on. */
+static void
+graph_expect_activation(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *stand_in, int flow_index)
+{
+    const uint64_t key = ((uint64_t)stand_in->super.locals[0].value << 32) | (1U << flow_index);
+
+    parsec_hash_table_lock_bucket(dtd_tp->task_hash_table, (parsec_key_t)key);
+    /* The sender may have been quicker than us: its activation is waiting to be released. */
+    parsec_remote_deps_t *early = (parsec_remote_deps_t *)parsec_dtd_find_remote_dep(dtd_tp, key);
+    if( NULL != early ) {
+        (void)parsec_dtd_untrack_remote_dep(dtd_tp, key);
+    }
+    parsec_dtd_track_task(dtd_tp, key, stand_in);
+    if( NULL != early ) {
+        remote_dep_dequeue_delayed_dep_release(early);
+    }
+    parsec_hash_table_unlock_bucket(dtd_tp->task_hash_table, (parsec_key_t)key);
+}
+#endif /* defined(DISTRIBUTED) */
+
+/* Tell the successors of a task, on the flows given, that it is done, and schedule the ones that
+ * became ready. The data goes along the data dependencies. For a task of this rank every
+ * dependency is released, a stand-in only releases what its data activation carried. */
+static void
+graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task, uint32_t flow_mask)
+{
+    const parsec_dtd_graph_t *graph = task->graph;
+    const int32_t task_index = task->graph_index;
+    parsec_list_item_t *ready_ring = NULL;
+
+    for( int32_t edge_index = graph->successor_start[task_index];
+         edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
+        const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
+        parsec_dtd_task_t *successor = graph->tasks[edge->successor];
+
+        if( UINT32_MAX != flow_mask &&
+            !(edge->carries_data && (flow_mask & (1U << edge->predecessor_flow))) ) {
+            continue;
+        }
+        /* The data must be in place before the successor can be seen ready:
+         * the atomic decrement below orders it for whoever releases the last
+         * dependency. */
+        if( edge->carries_data ) {
+            parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
+            successor->super.data[edge->successor_flow].data_in = handed_over;
+            if( NULL != handed_over ) {
+                /* given back when the successor completes */
+                graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
+            }
+        }
+        if( 1 == parsec_atomic_fetch_dec_int32(&successor->flow_count) ) {
+            parsec_list_item_t *item = (parsec_list_item_t *)successor;
+            ready_ring = (NULL == ready_ring) ? item : parsec_list_item_ring_push(ready_ring, item);
+        }
+    }
+#if defined(DISTRIBUTED)
+    if( UINT32_MAX == flow_mask ) {
+        graph_send_data(es, graph, task);
+    }
+#endif
+    if( NULL != ready_ring ) {
+        if( NULL == es->scheduler_object ) {
+            /* The communication thread, which has no scheduler of its own: the tasks go to the
+             * streams of the first virtual process. */
+            parsec_task_t **rings = (parsec_task_t **)alloca(sizeof(parsec_task_t *) *
+                                                             es->virtual_process->parsec_context->nb_vp);
+            memset(rings, 0, sizeof(parsec_task_t *) * es->virtual_process->parsec_context->nb_vp);
+            rings[0] = (parsec_task_t *)ready_ring;
+            __parsec_schedule_vp(es, rings, 0);
+        } else {
+            __parsec_schedule(es, (parsec_task_t *)ready_ring, 0);
+        }
+    }
+}
+
 int
 parsec_dtd_graph_launch(parsec_dtd_graph_t *graph)
 {
@@ -754,7 +1202,7 @@ parsec_dtd_graph_launch(parsec_dtd_graph_t *graph)
         return PARSEC_ERR_BAD_PARAM;
     }
     const int32_t nb_tasks = graph->nb_tasks;
-    if( 0 == nb_tasks ) {
+    if( 0 == graph->nb_recorded ) {
         return PARSEC_SUCCESS;
     }
     parsec_dtd_taskpool_t *dtd_tp = graph->taskpool;
@@ -762,16 +1210,54 @@ parsec_dtd_graph_launch(parsec_dtd_graph_t *graph)
         return PARSEC_ERR_BAD_PARAM;
     }
     /* Claim the graph: only one launch may be in flight. */
-    if( !parsec_atomic_cas_int32(&graph->remaining, 0, nb_tasks) ) {
+    if( !parsec_atomic_cas_int32(&graph->remaining, 0, graph->nb_local) ) {
         return PARSEC_ERR_EXISTS;
     }
 
+    /* On several ranks the tasks are identified across ranks, by what the activations carry. A
+     * launch takes as many identifiers as tasks were recorded, on every rank, whether it runs them
+     * or not: the ranks must agree on what an identifier means. */
+    const int distributed = dtd_tp->super.context->nb_nodes > 1;
+    int32_t first_identifier = 0;
+    if( distributed ) {
+        first_identifier = parsec_atomic_fetch_add_int32(&dtd_tp->task_id, graph->nb_recorded);
+    }
+
     for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
-        graph_reset_task(graph, task_index);
+        parsec_dtd_task_t *task = graph->tasks[task_index];
+        if( distributed ) {
+            const int32_t identifier = first_identifier + graph->task_info[task_index].global_id;
+            task->ht_item.key = (parsec_key_t)(uintptr_t)identifier;
+            task->super.locals[0].value = identifier;
+        }
+        if( 0 != graph->task_info[task_index].stand_in_flows ) {
+            for( int flow_index = 0; flow_index < task->super.task_class->nb_flows; flow_index++ ) {
+                task->super.data[flow_index].data_in = NULL;
+                task->super.data[flow_index].data_out = NULL;
+            }
+        } else {
+            graph_reset_task(graph, task_index);
+        }
     }
 
     /* One update for the whole graph, before any task can complete. */
-    dtd_tp->super.tdm.module->taskpool_addto_nb_tasks(&dtd_tp->super, nb_tasks);
+    if( graph->nb_local > 0 ) {
+        dtd_tp->super.tdm.module->taskpool_addto_nb_tasks(&dtd_tp->super, graph->nb_local);
+    }
+#if defined(DISTRIBUTED)
+    if( graph->nb_stand_in_flows > 0 ) {
+        /* The taskpool is not done as long as an activation is awaited. */
+        parsec_taskpool_update_runtime_nbtask(&dtd_tp->super, graph->nb_stand_in_flows);
+        for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+            const uint32_t stand_in_flows = graph->task_info[task_index].stand_in_flows;
+            for( int flow_index = 0; 0 != (stand_in_flows >> flow_index); flow_index++ ) {
+                if( stand_in_flows & (1U << flow_index) ) {
+                    graph_expect_activation(dtd_tp, graph->tasks[task_index], flow_index);
+                }
+            }
+        }
+    }
+#endif
 
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_list_item_t *ready_ring = NULL;
@@ -790,7 +1276,6 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
 {
     parsec_dtd_graph_t *graph = task->graph;
     const int32_t task_index = task->graph_index;
-    parsec_list_item_t *ready_ring = NULL;
 
     if( graph->timing_enabled && 0 != graph->start_ns[task_index] ) {
         graph->measured_ns[task_index] = (int64_t)(graph_now_ns() - graph->start_ns[task_index]);
@@ -808,30 +1293,7 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
         }
     }
 
-    for( int32_t edge_index = graph->successor_start[task_index];
-         edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
-        const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
-        parsec_dtd_task_t *successor = graph->tasks[edge->successor];
-
-        /* The data must be in place before the successor can be seen ready:
-         * the atomic decrement below orders it for whoever releases the last
-         * dependency. */
-        if( edge->carries_data ) {
-            parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
-            successor->super.data[edge->successor_flow].data_in = handed_over;
-            if( NULL != handed_over ) {
-                /* given back when the successor completes */
-                graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
-            }
-        }
-        if( 1 == parsec_atomic_fetch_dec_int32(&successor->flow_count) ) {
-            parsec_list_item_t *item = (parsec_list_item_t *)successor;
-            ready_ring = (NULL == ready_ring) ? item : parsec_list_item_ring_push(ready_ring, item);
-        }
-    }
-    if( NULL != ready_ring ) {
-        __parsec_schedule(es, (parsec_task_t *)ready_ring, 0);
-    }
+    graph_release_successors(es, task, UINT32_MAX);
 }
 
 void
@@ -986,7 +1448,9 @@ parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable)
             return PARSEC_ERR_OUT_OF_RESOURCE;
         }
         for( size_t slot = 0; slot < nb_slots; slot++ ) {
-            graph->measured_ns[slot] = -1;
+            /* What runs on another rank is not ours to measure, it costs nothing here. */
+            graph->measured_ns[slot] =
+                (slot < (size_t)graph->nb_tasks && 0 != graph->task_info[slot].stand_in_flows) ? 0 : -1;
         }
     }
     graph->timing_enabled = enable ? 1 : 0;
@@ -1019,8 +1483,20 @@ parsec_dtd_graph_assign_priorities_from_timing(parsec_dtd_graph_t *graph, int64_
 int
 parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index, int32_t *priority)
 {
-    if( NULL == graph || NULL == priority || task_index < 0 || task_index >= graph->nb_tasks ) {
+    if( NULL == graph || NULL == priority || task_index < 0 || task_index >= graph->nb_local ) {
         return PARSEC_ERR_BAD_PARAM;
+    }
+    if( graph->nb_local != graph->nb_tasks ) {
+        /* The tasks of this rank are numbered among themselves: skip the stand-ins. */
+        int32_t position = -1;
+        int32_t internal_index = -1;
+        while( position < task_index ) {
+            internal_index++;
+            if( 0 == graph->task_info[internal_index].stand_in_flows ) {
+                position++;
+            }
+        }
+        task_index = internal_index;
     }
     *priority = graph->task_info[task_index].priority;
     return PARSEC_SUCCESS;
@@ -1065,7 +1541,8 @@ graph_build_label_index(parsec_dtd_graph_t *graph)
     }
     int32_t nb_labeled = 0;
     for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
-        if( GRAPH_NO_LABEL != graph->task_info[task_index].label ) {
+        if( GRAPH_NO_LABEL != graph->task_info[task_index].label &&
+            0 == graph->task_info[task_index].stand_in_flows ) {
             nb_labeled++;
         }
     }
@@ -1075,7 +1552,8 @@ graph_build_label_index(parsec_dtd_graph_t *graph)
     }
     graph->nb_labeled = 0;
     for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
-        if( GRAPH_NO_LABEL != graph->task_info[task_index].label ) {
+        if( GRAPH_NO_LABEL != graph->task_info[task_index].label &&
+            0 == graph->task_info[task_index].stand_in_flows ) {
             graph->label_index[graph->nb_labeled].label = graph->task_info[task_index].label;
             graph->label_index[graph->nb_labeled].task_index = task_index;
             graph->nb_labeled++;
@@ -1133,8 +1611,12 @@ graph_update_param(parsec_dtd_graph_t *graph, int64_t label, int param_index, in
     int32_t first, last;
     graph_find_label(graph, label, &first, &last);
     if( first == last ) {
+        /* On several ranks the task may simply run elsewhere. */
+        const int recorded = (NULL != graph->recorded_labels) &&
+            (NULL != bsearch(&label, graph->recorded_labels, (size_t)graph->nb_recorded_labels,
+                             sizeof(int64_t), graph_label_compare));
         graph_unhold(graph);
-        return PARSEC_ERR_NOT_FOUND;
+        return recorded ? PARSEC_SUCCESS : PARSEC_ERR_NOT_FOUND;
     }
 
     for( int32_t entry = first; entry < last; entry++ ) {
@@ -1309,6 +1791,8 @@ parsec_dtd_graph_rebind_tiles(parsec_dtd_graph_t *graph, int count,
             rc = PARSEC_ERR_BAD_PARAM;                 /* named twice */
         } else if( FLUSHED == from[item]->flushed || FLUSHED == to[item]->flushed ) {
             rc = PARSEC_ERR_BAD_PARAM;                 /* flushed tiles are gone for good */
+        } else if( graph->taskpool->super.context->nb_nodes > 1 && from[item]->rank != to[item]->rank ) {
+            rc = PARSEC_ERR_BAD_PARAM;                 /* where tasks run and data go was recorded */
         } else {
             is_rebound[slot_of[item]] = 1;
             sorted_to[item] = to[item];
@@ -1417,6 +1901,9 @@ graph_free(parsec_dtd_graph_t *graph)
     free(graph->successor_start);
     free(graph->successors);
     free(graph->roots);
+    free(graph->send_start);
+    free(graph->sends);
+    free(graph->recorded_labels);
     free(graph);
 }
 
@@ -1447,7 +1934,7 @@ parsec_dtd_graph_taskpool_fini(parsec_dtd_taskpool_t *dtd_tp)
 int
 parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph)
 {
-    return (NULL == graph) ? 0 : graph->nb_tasks;
+    return (NULL == graph) ? 0 : graph->nb_local;
 }
 
 int

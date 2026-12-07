@@ -143,6 +143,11 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                                void *ontask_arg )
 {
     parsec_dtd_task_t *current_task = (parsec_dtd_task_t *)this_task;
+    if( NULL != current_task->graph && parsec_dtd_task_is_remote(current_task) ) {
+        /* A stand-in of a recorded task: it has no chain of successors, the graph knows them. */
+        parsec_dtd_graph_iterate_stand_in(es, current_task, action_mask, ontask, ontask_arg);
+        return;
+    }
     int current_dep;
     parsec_dtd_task_t *current_desc = NULL;
     int op_type_on_current_flow, desc_op_type, desc_flow_index;

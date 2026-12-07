@@ -2190,6 +2190,28 @@ parsec_dtd_release_deps(parsec_execution_stream_t *es,
     const parsec_task_class_t *tc = this_task->task_class;
     parsec_dtd_taskpool_t *tp = (parsec_dtd_taskpool_t *)this_task->taskpool;
 
+#if defined(DISTRIBUTED)
+    if( !(action_mask & PARSEC_ACTION_COMPLETE_LOCAL_TASK) ) {
+        /* An activation for a stand-in of a recorded task: the graph owns it, it is not a skeleton
+         * of the regular insertion. All the flows of a message belong to the same task. */
+        for( int flow_index = 0; flow_index < tc->nb_flows; flow_index++ ) {
+            if( !(action_mask & (1U << flow_index)) ) {
+                continue;
+            }
+            const uint64_t key = (((uint64_t)this_task->locals[0].value << 32) | (1U << flow_index));
+            parsec_hash_table_lock_bucket(tp->task_hash_table, (parsec_key_t)key);
+            parsec_dtd_task_t *found = (parsec_dtd_task_t *)parsec_dtd_find_task(tp, key);
+            parsec_hash_table_unlock_bucket(tp->task_hash_table, (parsec_key_t)key);
+            if( NULL != found && NULL != found->graph ) {
+                parsec_dtd_graph_receive(es, this_task, action_mask);
+                PARSEC_PINS(es, RELEASE_DEPS_END, this_task);
+                return 0;
+            }
+            break;
+        }
+    }
+#endif /* defined(DISTRIBUTED) */
+
     if((action_mask & PARSEC_ACTION_COMPLETE_LOCAL_TASK)) {
         this_dtd_task = (parsec_dtd_task_t *)this_task;
     } else {
@@ -3335,6 +3357,15 @@ fake_first_out_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
     (void)es;
     (void)this_task;
     return PARSEC_HOOK_RETURN_DONE;
+}
+
+void
+parsec_dtd_insert_fake_first_out(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int region_info)
+{
+    parsec_dtd_insert_task(tp, &fake_first_out_body, 0, PARSEC_DEV_CPU, "Fake_FIRST_OUT",
+                           PASSED_BY_REF, tile,
+                           PARSEC_INOUT | (region_info & PARSEC_GET_REGION_INFO) | PARSEC_AFFINITY,
+                           PARSEC_DTD_ARG_END);
 }
 
 int
