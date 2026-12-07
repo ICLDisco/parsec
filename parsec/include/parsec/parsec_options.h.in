@@ -158,6 +158,11 @@
 #define PARSEC_SIZEOF_VOID_P @CMAKE_SIZEOF_VOID_P@
 #define PARSEC_SIZEOF_SIZE_T @PARSEC_SIZEOF_SIZE_T@
 
+/* Size, in bytes, of the unit that keeps data written by different threads from
+ * invalidating each other's cache (a power of two): the padding and alignment of
+ * every per-thread structure of the runtime use it. */
+#define PARSEC_CACHE_LINE_SIZE @PARSEC_CACHE_LINE_SIZE@
+
 /* The max number of local variables for each task */
 #define MAX_LOCAL_COUNT   @PARSEC_MAX_LOCAL_COUNT@
 /* The max number of parameter variables for each task */

@@ -268,10 +268,9 @@ struct hook_info {
  * that streams inserting into the same taskpool share none
  * (parsec_dtd_record_local_task_inserted()).
  */
-#define PARSEC_DTD_CACHE_LINE 64
 typedef struct parsec_dtd_stream_window_s {
     uint32_t inserted;
-    char     pad[PARSEC_DTD_CACHE_LINE - sizeof(uint32_t)];
+    char     pad[PARSEC_CACHE_LINE_SIZE - sizeof(uint32_t)];
 } parsec_dtd_stream_window_t;
 
 /**

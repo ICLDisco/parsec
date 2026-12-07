@@ -152,6 +152,17 @@ set(PARSEC_MAX_LOCAL_COUNT 20 CACHE STRING "Number of local variables for tasks 
 set(PARSEC_MAX_PARAM_COUNT 20 CACHE STRING "Number of parameters for tasks (default 20)")
 set(PARSEC_MAX_DEP_IN_COUNT 10 CACHE STRING "Number of input flows for each task (default 10)")
 set(PARSEC_MAX_DEP_OUT_COUNT 10 CACHE STRING "Number of output flows for each task (default 10)")
+set(PARSEC_CACHE_LINE_SIZE 64 CACHE STRING
+    "Cache line size in bytes (a power of two, at least 8), used to pad and align the data that different threads write (default 64; 128 on POWER and Apple Silicon, 256 on A64FX)")
+mark_as_advanced(PARSEC_CACHE_LINE_SIZE)
+if(NOT PARSEC_CACHE_LINE_SIZE MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "PARSEC_CACHE_LINE_SIZE must be a positive integer (got '${PARSEC_CACHE_LINE_SIZE}')")
+endif()
+math(EXPR _parsec_cls_check "${PARSEC_CACHE_LINE_SIZE} & (${PARSEC_CACHE_LINE_SIZE} - 1)")
+if(PARSEC_CACHE_LINE_SIZE LESS 8 OR NOT _parsec_cls_check EQUAL 0)
+  message(FATAL_ERROR "PARSEC_CACHE_LINE_SIZE must be a power of two of at least 8 (got '${PARSEC_CACHE_LINE_SIZE}')")
+endif()
+unset(_parsec_cls_check)
 
 ### PaRSEC PP options
 set(PARSEC_PTGPP_FLAGS "--noline" CACHE STRING "Additional parsec-ptgpp precompiling flags (separate flags with ';')" )

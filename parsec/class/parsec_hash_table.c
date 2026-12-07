@@ -62,7 +62,7 @@ struct parsec_hash_table_bucket_s {
  */
 typedef struct parsec_ht_reader_s {
     volatile int32_t count;     /**< Number of reads of the table in progress by this thread */
-    char             pad[PARSEC_HT_CACHE_LINE - sizeof(int32_t)];
+    char             pad[PARSEC_CACHE_LINE_SIZE - sizeof(int32_t)];
 } parsec_ht_reader_t;
 
 #if defined(__GNUC__)
@@ -283,10 +283,10 @@ void parsec_hash_table_init(parsec_hash_table_t *ht, int64_t offset, int nb_bits
         if( parsec_ht_nb_threads > 0 )
             nb_readers = (size_t)parsec_ht_nb_threads;
 #endif
-        ht->readers_alloc = calloc(1 + nb_readers + 1, PARSEC_HT_CACHE_LINE);  /* + 1: alignment */
+        ht->readers_alloc = calloc(1 + nb_readers + 1, PARSEC_CACHE_LINE_SIZE);  /* + 1: alignment */
         assert( NULL != ht->readers_alloc );
-        ht->readers = (void*)(((uintptr_t)ht->readers_alloc + PARSEC_HT_CACHE_LINE - 1) &
-                              ~(uintptr_t)(PARSEC_HT_CACHE_LINE - 1));
+        ht->readers = (void*)(((uintptr_t)ht->readers_alloc + PARSEC_CACHE_LINE_SIZE - 1) &
+                              ~(uintptr_t)(PARSEC_CACHE_LINE_SIZE - 1));
         ht->nb_readers = (int32_t)nb_readers;
     }
 
