@@ -3718,7 +3718,11 @@ parsec_device_send_transfercomplete_cmd_to_device(parsec_data_copy_t *copy,
     gpu_task->priority = INT32_MAX;
     gpu_task->nb_flows = 1;
     gpu_task->flow_info[0].flow = &parsec_device_d2d_complete_flow;
-    gpu_task->flow_info[0].flow_span = copy->original->span;
+    /* The sender holds a reader of the copy, and parsec_data_release_copies()
+     * does not detach a copy on an accelerator that is read, so the copy is
+     * still attached to its data. A copy that never was has no span to report. */
+    parsec_data_t *original = copy->original;
+    gpu_task->flow_info[0].flow_span = (NULL != original) ? original->span : 0;
     gpu_task->flow_info[0].source = NULL;
     gpu_task->stage_in  = parsec_default_gpu_stage_in;
     gpu_task->stage_out = parsec_default_gpu_stage_out;

@@ -89,6 +89,8 @@ static void parsec_data_construct(parsec_data_t* obj )
  * With KEEP_HELD_HOST, a lone host copy that somebody else still references is
  * not detached: it is orphaned instead. It stays attached to OBJ, which it keeps
  * alive through its attachment reference, until its last reference is released.
+ * A copy on an accelerator that is read or referenced is left attached too, but
+ * it is not orphaned: its device still owns the reference the data would drop.
  */
 static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
 {
@@ -123,6 +125,18 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
                 copy->flags |= PARSEC_DATA_FLAG_ORPHAN;
                 parsec_atomic_unlock(&obj->lock);
                 PARSEC_DATA_COPY_RELEASE(copy);
+                break;
+            }
+            if( keep_held_host && !releasable && (NULL == copy->older)
+             && ((0 != copy->readers) || (copy->super.super.obj_reference_count > 1)) ) {
+                /* A copy on an accelerator that somebody still reads, or holds,
+                 * must stay attached: whoever holds it dereferences its original
+                 * (a reader handing its pin back does so to find the data to
+                 * keep alive), and detaching would let the data go from under
+                 * them. The device owns the reference that keeps the copy in its
+                 * lists, so there is none to give up here. The copy keeps the
+                 * data, which the release of the last reader, or the eviction of
+                 * the copy, takes down through the self-contained logic. */
                 break;
             }
             assert(obj->super.obj_reference_count > 1);
