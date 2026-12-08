@@ -215,6 +215,12 @@ extern struct parsec_sched_module_s *parsec_current_scheduler;
  * selection that feeds it, __parsec_get_next_task(); the loops that call them
  * need no knowledge of the batching, except for the three exits above.
  *
+ * The exits publish on every call, by design: a thread that returns to its
+ * caller must not leave tasks completed but unaccounted for, since the caller
+ * may wait for their taskpool from elsewhere. A thread that polls
+ * parsec_taskpool_test() therefore publishes at each poll, and batches only
+ * within one call.
+ *
  * A stream keeps decrements only while __parsec_task_progress() runs
  * (es->nb_tasks_defer_ok). Outside it the stream may still complete tasks, a
  * task that returned PARSEC_HOOK_RETURN_ASYNC for instance, and nothing would

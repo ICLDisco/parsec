@@ -27,7 +27,8 @@ extern "C" %{
  *
  * The order in which the stream selects A's and C's tasks is the scheduler's.
  * If C's task runs before A has ended, the case is not exercised: the test
- * says so and passes.
+ * says so and exits with the code ctest reports as skipped (every test of the
+ * suite has SKIP_RETURN_CODE 10, see tests/CMakeLists.txt), not as passed.
  */
 #include "parsec/runtime.h"
 #include "parsec/data_distribution.h"
@@ -38,6 +39,9 @@ extern "C" %{
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+/* The return code that ctest reports as skipped, see parsec_addtest_cmd in tests/CMakeLists.txt */
+#define TEST_SKIPPED 10
 
 typedef void (*cat_hook_t)(void);
 %}
@@ -147,10 +151,12 @@ int main(int argc, char *argv[])
     free_data(dcA);
     rc = parsec_tests_context_fini(&context);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
-    if( 0 == errors && !exercised )
-        printf("callback_adds_taskpool: note C's task ran before A's %s, the case was not exercised\n",
+    if( 0 == errors && !exercised ) {
+        printf("callback_adds_taskpool: C's task ran before A's %s, the case was not exercised (skipped)\n",
                1 != a_ran_before_c ? "task" : "completion callback");
-    else if( 0 == errors )
+        return TEST_SKIPPED;
+    }
+    if( 0 == errors )
         printf("callback_adds_taskpool: B's task, added by A's completion callback, is visible to every stream\n");
     return errors ? EXIT_FAILURE : EXIT_SUCCESS;
 }
