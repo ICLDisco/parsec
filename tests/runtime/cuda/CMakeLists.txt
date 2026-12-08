@@ -67,6 +67,11 @@ if(PARSEC_HAVE_CUDA)
     set_source_files_properties(ping_kernel.cu PROPERTIES LANGUAGE CUDA)
     list(APPEND PINGPONG_GPU_KERNEL_SOURCES ping_kernel.cu)
 
+    # The prefetch advice and the device queues (see prefetch_advice.c)
+    set_source_files_properties(prefetch_advice_kernels.cu PROPERTIES LANGUAGE CUDA)
+    parsec_addtest_executable(C prefetch_advice SOURCES prefetch_advice.c prefetch_advice_kernels.cu)
+    target_link_libraries(prefetch_advice PRIVATE tests_common tests_runtime_common)
+
     # Can the kernels this build produces run on the device the tests will use?
     set_source_files_properties(arch_probe_kernel.cu PROPERTIES LANGUAGE CUDA)
     parsec_addtest_executable(C cuda_arch_probe SOURCES arch_probe_main.c arch_probe_kernel.cu)
