@@ -21,6 +21,11 @@ if(PARSEC_HAVE_CUDA)
     # copies constantly. Nothing else in the suite makes it reclaim memory,
     # where a copy left with readers leaks and teardown reports it.
     parsec_addtest_cmd(runtime/cuda/stress:gpu:capped ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/stress -n 512 -d 60 -- --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 32 --mca device_show_statistics 1)
+    # A task needs 8 blocks (its two tiles) and the device has 6: it can never be
+    # placed. It goes back to the scheduler and runs on a CPU instead of being
+    # retried for ever, so the timeout is what fails the test.
+    parsec_addtest_cmd(runtime/cuda/stress:gpu:capped:oversized ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/stress -n 512 -d 60 -- --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 6 --mca device_show_statistics 1)
+    set_tests_properties(runtime/cuda/stress:gpu:capped:oversized PROPERTIES TIMEOUT 60)
     if(PARSEC_DEBUG OR PARSEC_DEBUG_NOISIER)
       # device_inject_disable is debug-only. It sends a task back out through
       # parsec_device_kernel_cleanout(), the exit that skips the pop stage.
@@ -104,6 +109,13 @@ if(PARSEC_HAVE_CUDA)
       set_tests_properties(runtime/cuda/${_name}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     endif()
   endforeach()
+  if(TARGET user_gpu_copy)
+    # The tile takes 4 blocks and the device has 2, but its device copy is the user's: the tasks run.
+    parsec_addtest_cmd(runtime/cuda/user_gpu_copy:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/user_gpu_copy --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 2)
+    set_tests_properties(runtime/cuda/user_gpu_copy:gpu PROPERTIES
+                         TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "TEST PASSED: 64 of 64 CUDA bodies ran")
+  endif()
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/ptg_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
