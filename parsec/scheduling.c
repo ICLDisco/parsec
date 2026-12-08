@@ -283,8 +283,39 @@ static inline int all_tasks_done(parsec_context_t* context)
     return (context->active_taskpools == 0);
 }
 
+#if !defined(NDEBUG)
+/* The number of execution streams that hold task-count decrements for tp. A
+ * taskpool cannot be detected as terminated while one does: the published
+ * count includes the decrements the streams hold. A stream that held decrements
+ * and then cancelled them all (a DTD insertion) still points to the taskpool,
+ * with nothing held. The streams are read while they run: only call this for a
+ * taskpool whose termination has been detected, which no stream can start
+ * holding decrements for. */
+static int parsec_taskpool_nb_tasks_streams_holding(const parsec_context_t *context,
+                                                    const parsec_taskpool_t *tp)
+{
+    int nb_holding = 0;
+
+    for( int32_t vp_id = 0; vp_id < context->nb_vp; vp_id++ ) {
+        const parsec_vp_t *vp = context->virtual_processes[vp_id];
+        for( int32_t th_id = 0; th_id < vp->nb_cores; th_id++ ) {
+            const parsec_execution_stream_t *es = vp->execution_streams[th_id];
+            if( tp == *(const parsec_taskpool_t * volatile *)&es->nb_tasks_deferred_tp &&
+                0 != *(const volatile int32_t *)&es->nb_tasks_deferred ) {
+                nb_holding++;
+            }
+        }
+    }
+    return nb_holding;
+}
+#endif  /* !defined(NDEBUG) */
+
 void parsec_taskpool_termination_detected(parsec_taskpool_t *tp)
 {
+    /* A stream that still holds decrements for tp, and publishes them later,
+     * would do it into a taskpool that has ended, and may be freed. This is
+     * what a thread that returns to its caller without publishing causes. */
+    assert( 0 == parsec_taskpool_nb_tasks_streams_holding(tp->context, tp) );
     if( NULL != tp->on_complete ) {
         (void)tp->on_complete( tp, tp->on_complete_data );
     }
