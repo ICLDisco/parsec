@@ -980,7 +980,7 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
         parsec_inform("============================================================================");
     }
 
-    parsec_mca_device_init();
+    parsec_mca_device_init(context);
     /* Init data distribution structure */
     parsec_data_dist_init();
 

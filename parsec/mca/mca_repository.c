@@ -120,6 +120,20 @@ mca_base_component_t **mca_components_open_bytype(char *type)
     return mca_components_open_bytype_in(NULL, type);
 }
 
+void mca_components_register_bytype_in(const parsec_mca_overlay_t *overlay, char *type)
+{
+    char **list = mca_components_get_user_selection_in(overlay, type);
+
+    for(int i = 0; mca_static_components[i] != NULL; i++) {
+        if( !strcmp( mca_static_components[i]->mca_type_name, type ) &&
+            mca_components_belongs_to_user_list(list, mca_static_components[i]->mca_component_name) &&
+            (NULL != mca_static_components[i]->mca_register_component_params) ) {
+            (void)mca_static_components[i]->mca_register_component_params();
+        }
+    }
+    mca_components_free_user_list(list);
+}
+
 mca_base_component_t **mca_components_open_bytype_in(const parsec_mca_overlay_t *overlay, char *type)
 {
     int i, nb, n, rc;

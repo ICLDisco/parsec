@@ -59,6 +59,12 @@ if(CMAKE_Fortran_COMPILER_WORKS AND CMAKE_Fortran_COMPILER_SUPPORTS_F90)
   parsec_addtest_cmd(api/kv_config:fortran ${SHM_TEST_CMD_LIST} api/kv_config_f)
 endif()
 
+# The devices follow the keys of the configuration of the context, over the MCA parameters
+if( PARSEC_HAVE_CUDA )
+  parsec_addtest_cmd(api/device_config:off ${SHM_TEST_CMD_LIST} api/device_config off -- --mca device_cuda_enabled 1)
+  parsec_addtest_cmd(api/device_config:one ${SHM_TEST_CMD_LIST} api/device_config one -- --mca device_cuda_enabled 0 --mca device_cuda_mask 2)
+endif( PARSEC_HAVE_CUDA )
+
 parsec_addtest_cmd(api/compose ${SHM_TEST_CMD_LIST} api/compose)
 parsec_addtest_cmd(api/arena_datatype ${SHM_TEST_CMD_LIST} api/arena_datatype)
 

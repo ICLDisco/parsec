@@ -31,6 +31,15 @@ void mca_components_free_user_list(char **list);
 char *mca_components_list_compiled(char* type_name);
 mca_base_component_t **mca_components_open_bytype(char *type);
 
+/**
+ * Register the parameters of the components of a framework that the user selected (as an
+ * overlay gives the selection, see mca_components_get_user_selection_in()), as opening
+ * them does, without opening them. Registering a parameter twice is harmless: this is for
+ * the code that builds an overlay for the parameters of components that have not been
+ * opened yet, so the keys of a configuration are known when they open.
+ */
+void mca_components_register_bytype_in(const parsec_mca_overlay_t *overlay, char *type);
+
 /** mca_components_open_bytype() for the selection of the user as an overlay gives it,
  *  see mca_components_get_user_selection_in() */
 mca_base_component_t **mca_components_open_bytype_in(const parsec_mca_overlay_t *overlay, char *type);

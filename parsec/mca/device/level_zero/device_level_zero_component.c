@@ -248,9 +248,12 @@ static int device_level_zero_component_register(void)
     parsec_device_level_zero_index = parsec_mca_param_reg_int_name("device_level_zero", "enabled",
                                                    "The number of LEVEL_ZERO device to enable for the next PaRSEC context (-1 for all available)",
                                                    false, false, -1, &parsec_device_level_zero_enabled);
-    (void)parsec_mca_param_reg_int_name("device_level_zero", "mask",
+    const int mask_index = parsec_mca_param_reg_int_name("device_level_zero", "mask",
                                         "The bitwise mask of LEVEL_ZERO devices to be enabled (default all)",
                                         false, false, 0xffffffff, &level_zero_mask);
+    /* The configuration of the context that is being created can give both */
+    (void)parsec_mca_device_lookup_int(parsec_device_level_zero_index, &parsec_device_level_zero_enabled);
+    (void)parsec_mca_device_lookup_int(mask_index, &level_zero_mask);
      (void)parsec_mca_param_reg_int_name("device_level_zero", "nvlink_mask",
                                         "What devices are allowed to use NVLINK if available (default all)",
                                         false, false, 0xffffffff, &level_zero_nvlink_mask);

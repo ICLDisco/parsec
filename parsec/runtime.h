@@ -229,8 +229,11 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[]);
  * "mca_sched" selects the scheduler of the context, and "mca_pins" and
  * "mca_comm" the PINS modules and the communication engine, over the MCA
  * parameter. A key is the full name of a parameter, not one of its synonyms.
- * The devices ("mca_device") and the termination detectors are chosen once for
- * the process, and are not affected.
+ * The devices are opened once for the process: the first context decides, from its own
+ * keys ("mca_device", and the ones of the components, like "device_cuda_enabled" and
+ * "device_cuda_mask"), and the keys of the contexts created after it have no effect on
+ * them. The termination detectors are chosen when a taskpool is created, from the MCA
+ * parameter only.
  *
  * The key "runtime_comm_ctx" gives the communication context of the context: with
  * the MPI communication engine, an MPI_Comm, set with parsec_config_set_intptr().

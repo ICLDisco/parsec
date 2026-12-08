@@ -36,9 +36,10 @@ Unreleased
    `mca_pins`, `mca_comm`), so a configuration selects them for its context:
    the key `mca_sched` picks the scheduler of the context, over the MCA
    parameter. The keys are the full names of the parameters, not their
-   synonyms (`mca_sched`, not `sched`). The devices and the termination
-   detectors are chosen process-wide, and the configuration does not apply to
-   them.
+   synonyms (`mca_sched`, not `sched`). The devices are opened once for the
+   process, from the keys of the first context (`mca_device`,
+   `device_cuda_enabled`, `device_cuda_mask`, ...); the termination detectors
+   and the PAPI SDE are chosen from the MCA parameter only.
  - The Fortran bindings gain the configurations: the type `parsec_config_t`, the
    subroutines `parsec_config_create`, `_dup`, `_free`, `_set`, `_set_intptr`,
    `_set_comm` (an MPI communicator of Fortran), `_delete`, `_get`,
