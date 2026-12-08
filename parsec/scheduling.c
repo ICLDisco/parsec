@@ -246,7 +246,10 @@ int __parsec_execute( parsec_execution_stream_t* es,
         parsec_task_unpin_inputs(task);
     }
 #if defined(PARSEC_PROF_TRACE)
-    task->prof_info.task_return_code = rc;
+    /* A task that went ASYNC belongs to whoever took it, and may have been
+     * completed and released by now: it is not ours to write to. */
+    if( PARSEC_HOOK_RETURN_ASYNC != rc )
+        task->prof_info.task_return_code = rc;
 #endif
     /* Record EXEC_END event to ensure the EXEC_BEGIN is completed
      * return code was stored in task_return_code */
