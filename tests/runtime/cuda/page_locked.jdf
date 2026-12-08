@@ -1,0 +1,460 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      Stony Brook University. All rights reserved.
+ */
+
+/*
+ * An application may page-lock the memory of a data collection itself, so
+ * that the taskpools that use it do not lock and unlock it each time. Check
+ * that:
+ *  - a taskpool then runs its tasks on the device and leaves the memory
+ *    page-locked when it is destroyed, also when the application locked it
+ *    in several pieces, and for a second taskpool on the same memory;
+ *  - memory the application locked only in part keeps the device out (the
+ *    tasks run on the CPU), and the application's part stays page-locked;
+ *  - memory the application did not lock is locked by the taskpool and
+ *    unlocked when the taskpool is destroyed, as before.
+ * Every case ends with the application unlocking its pieces, which fails if
+ * anything else unlocked them.
+ *
+ * The test validates itself and reports the result through its exit code.
+ * "-b cuda" or "-b hip" selects the backend, as in device_statistics.
+ */
+
+#include "parsec.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include <cuda_runtime.h>
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#include <hip/hip_runtime.h>
+#endif
+
+%}
+
+descA [type = "parsec_matrix_block_cyclic_t*"]
+fill_base [type = "int"]
+
+/**************************************************
+ * Write (fill_base + k) into every byte of tile k.*
+ **************************************************/
+FILL_TILE(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> descA(0, k)
+
+BODY [type=CUDA]
+{
+    cudaError_t status;
+
+    status = cudaMemsetAsync(A, (fill_base + k) & 0xff,
+                             (size_t)descA->super.bsiz * sizeof(double),
+                             parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+BODY [type=HIP]
+{
+    hipError_t status;
+
+    status = hipMemsetAsync(A, (fill_base + k) & 0xff,
+                            (size_t)descA->super.bsiz * sizeof(double),
+                            parsec_body.stream);
+    if(hipSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+BODY
+{
+    memset(A, (fill_base + k) & 0xff, (size_t)descA->super.bsiz * sizeof(double));
+}
+END
+
+extern "C" %{
+
+/* Tiles of 128 KiB: a whole number of pages also with 64 KiB pages, so that
+ * the tiles can be page-locked one by one. */
+#define TILE_NB  128
+#define NT       8
+#define TILE_SIZE ((size_t)TILE_NB * TILE_NB * sizeof(double))
+
+/* What the application page-locks before the taskpools run. */
+typedef enum {
+    LOCK_NOTHING,     /* the taskpool locks and unlocks the memory */
+    LOCK_ALL,         /* one piece */
+    LOCK_TILES,       /* one piece per tile */
+    LOCK_FIRST_HALF,  /* the first NT/2 tiles */
+    LOCK_SECOND_HALF  /* the last NT/2 tiles */
+} lock_t;
+
+static uint8_t gpu_type;
+
+/* The application's page-locking calls, for the backend under test. */
+static int app_lock(void *ptr, size_t length)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if(PARSEC_DEV_CUDA == gpu_type)
+        return (cudaSuccess == cudaHostRegister(ptr, length, cudaHostRegisterPortable)) ? 0 : -1;
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if(PARSEC_DEV_HIP == gpu_type)
+        return (hipSuccess == hipHostRegister(ptr, length, hipHostRegisterPortable)) ? 0 : -1;
+#endif
+    (void)ptr; (void)length;
+    return -1;
+}
+
+static int app_unlock(void *ptr)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if(PARSEC_DEV_CUDA == gpu_type) {
+        cudaError_t status = cudaHostUnregister(ptr);
+        (void)cudaGetLastError();
+        return (cudaSuccess == status) ? 0 : -1;
+    }
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if(PARSEC_DEV_HIP == gpu_type) {
+        hipError_t status = hipHostUnregister(ptr);
+        (void)hipGetLastError();
+        return (hipSuccess == status) ? 0 : -1;
+    }
+#endif
+    (void)ptr;
+    return -1;
+}
+
+static int is_page_locked(void *ptr)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if(PARSEC_DEV_CUDA == gpu_type) {
+        struct cudaPointerAttributes attr;
+        int locked = (cudaSuccess == cudaPointerGetAttributes(&attr, ptr)) &&
+                     (cudaMemoryTypeHost == attr.type);
+        (void)cudaGetLastError();
+        return locked;
+    }
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if(PARSEC_DEV_HIP == gpu_type) {
+        hipPointerAttribute_t attr;
+        int locked = (hipSuccess == hipPointerGetAttributes(&attr, ptr)) &&
+                     (hipMemoryTypeHost == attr.type);
+        (void)hipGetLastError();
+        return locked;
+    }
+#endif
+    (void)ptr;
+    return 0;
+}
+
+/* Tasks the devices of the backend under test executed since *start. */
+static uint64_t gpu_tasks_since(const uint64_t *start)
+{
+    const uint32_t nb_devices = (uint32_t)parsec_mca_device_enabled();
+    uint64_t *now = NULL, total = 0;
+
+    parsec_devices_save_statistics(&now);
+    for(uint32_t dev = 0; dev < nb_devices; dev++) {
+        const parsec_device_module_t *device = parsec_mca_device_get(dev);
+        const size_t idx = (size_t)PARSEC_DEVICE_STAT_EXECUTED_TASKS * nb_devices + dev;
+        if((NULL != device) && (0 != (device->type & gpu_type)))
+            total += now[idx] - start[idx];
+    }
+    parsec_devices_free_statistics(&now);
+    return total;
+}
+
+static int run_taskpool(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *dcA, int value)
+{
+    parsec_page_locked_taskpool_t *taskpool;
+    int rc;
+
+    taskpool = parsec_page_locked_new(dcA, value);
+    assert(NULL != taskpool);
+    /* The CPU runs the startup tasks, and the tasks when the device is left
+     * out; no other accelerator may take a task. */
+    parsec_mca_device_taskpool_restrict((parsec_taskpool_t *)taskpool,
+                                        PARSEC_DEV_CPU | gpu_type);
+    parsec_matrix_adt_define_square(
+        &taskpool->arenas_datatypes[PARSEC_page_locked_DEFAULT_ADT_IDX],
+        parsec_datatype_double_t, dcA->super.mb);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t *)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    parsec_matrix_arena_datatype_destruct_free_type(
+        &taskpool->arenas_datatypes[PARSEC_page_locked_DEFAULT_ADT_IDX]);
+    /* Destroying the taskpool unlocks the memory it locked itself. */
+    parsec_taskpool_free((parsec_taskpool_t *)taskpool);
+    return 0;
+}
+
+static int check_values(const char *name, parsec_matrix_block_cyclic_t *dcA, int value)
+{
+    parsec_data_collection_t *dc = &dcA->super.super;
+    int errors = 0;
+
+    for(int k = 0; k < dcA->super.nt; k++) {
+        parsec_data_t *data = dc->data_of(dc, 0, k);
+        const unsigned char *tile = parsec_data_copy_get_ptr(parsec_data_get_copy(data, 0));
+        const unsigned char expected = (unsigned char)((value + k) & 0xff);
+
+        for(size_t i = 0; i < TILE_SIZE; i++) {
+            if(tile[i] != expected) {
+                fprintf(stderr, "%s: tile %d, byte %zu is %u, expected %u\n",
+                        name, k, i, (unsigned int)tile[i], (unsigned int)expected);
+                errors++;
+                break;
+            }
+        }
+    }
+    return errors;
+}
+
+/*
+ * Is every tile page-locked when the application locked it, and only then?
+ * Looks at the first and the last byte of each tile.
+ */
+static int check_locks(const char *name, const char *when, char *mat, const int *app_locked)
+{
+    int errors = 0;
+
+    for(int k = 0; k < NT; k++) {
+        char *first = mat + (size_t)k * TILE_SIZE, *last = first + TILE_SIZE - 1;
+        int expected = app_locked[k];
+
+        if((expected != is_page_locked(first)) || (expected != is_page_locked(last))) {
+            fprintf(stderr, "%s: %s, tile %d is %s, expected %s\n", name, when, k,
+                    is_page_locked(first) ? "page-locked" : "not page-locked",
+                    expected ? "page-locked (by the application)" : "not page-locked");
+            errors++;
+        }
+    }
+    return errors;
+}
+
+/*
+ * Lock the memory of a new collection as @p lock says, run @p runs taskpools
+ * on it, and check where the tasks ran (@p expect_gpu: 1 on the device, 0 on
+ * the CPU, -1 either), the values, and what is page-locked after each
+ * taskpool. Then the application unlocks its pieces.
+ */
+static int run_case(parsec_context_t *parsec, int rank, const char *name,
+                    lock_t lock, int runs, int expect_gpu)
+{
+    parsec_matrix_block_cyclic_t dcA;
+    int app_locked[NT] = { 0 };
+    char *pieces[NT] = { NULL };
+    int nb_pieces = 0, errors = 0;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *mat = NULL;
+
+    parsec_matrix_block_cyclic_init(&dcA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, NT * TILE_NB,
+                                    0, 0, TILE_NB, NT * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    assert(NT == dcA.super.nt);
+    assert((size_t)dcA.super.nb_local_tiles * dcA.super.bsiz * sizeof(double) == NT * TILE_SIZE);
+    if(0 != posix_memalign((void **)&mat, page, NT * TILE_SIZE)) {
+        fprintf(stderr, "%s: cannot allocate the matrix\n", name);
+        return 1;
+    }
+    memset(mat, 0, NT * TILE_SIZE);
+    dcA.mat = mat;
+    parsec_data_collection_set_key((parsec_data_collection_t *)&dcA, name);
+
+    switch(lock) {
+    case LOCK_NOTHING:
+        break;
+    case LOCK_ALL:
+        pieces[nb_pieces++] = mat;
+        errors += app_lock(mat, NT * TILE_SIZE);
+        for(int k = 0; k < NT; k++) app_locked[k] = 1;
+        break;
+    case LOCK_TILES:
+        for(int k = 0; k < NT; k++) {
+            pieces[nb_pieces++] = mat + (size_t)k * TILE_SIZE;
+            errors += app_lock(mat + (size_t)k * TILE_SIZE, TILE_SIZE);
+            app_locked[k] = 1;
+        }
+        break;
+    case LOCK_FIRST_HALF:
+        pieces[nb_pieces++] = mat;
+        errors += app_lock(mat, (NT / 2) * TILE_SIZE);
+        for(int k = 0; k < NT / 2; k++) app_locked[k] = 1;
+        break;
+    case LOCK_SECOND_HALF:
+        pieces[nb_pieces++] = mat + (NT / 2) * TILE_SIZE;
+        errors += app_lock(mat + (NT / 2) * TILE_SIZE, (NT / 2) * TILE_SIZE);
+        for(int k = NT / 2; k < NT; k++) app_locked[k] = 1;
+        break;
+    }
+    if(0 != errors) {
+        fprintf(stderr, "%s: the application cannot page-lock the matrix\n", name);
+        for(int p = 0; p < nb_pieces; p++) (void)app_unlock(pieces[p]);
+        free(mat);
+        parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+        return 1;
+    }
+    errors += check_locks(name, "before the first taskpool", mat, app_locked);
+
+    for(int run = 0; run < runs; run++) {
+        uint64_t *start = NULL, on_gpu;
+        int value = 1 + 16 * run;
+        char when[64];
+
+        parsec_devices_save_statistics(&start);
+        run_taskpool(parsec, &dcA, value);
+        on_gpu = gpu_tasks_since(start);
+        parsec_devices_free_statistics(&start);
+
+        errors += check_values(name, &dcA, value);
+        if(((1 == expect_gpu) && (NT != on_gpu)) || ((0 == expect_gpu) && (0 != on_gpu))) {
+            fprintf(stderr, "%s: taskpool %d ran %" PRIu64 " of its %d tasks on the device, expected %d\n",
+                    name, run + 1, on_gpu, NT, expect_gpu ? NT : 0);
+            errors++;
+        }
+        snprintf(when, sizeof(when), "after taskpool %d", run + 1);
+        errors += check_locks(name, when, mat, app_locked);
+        printf("%s: taskpool %d ran %" PRIu64 " of %d tasks on the device\n",
+               name, run + 1, on_gpu, NT);
+    }
+
+    /* The application unlocks its pieces: this fails if something else did. */
+    for(int p = 0; p < nb_pieces; p++) {
+        if(0 != app_unlock(pieces[p])) {
+            fprintf(stderr, "%s: the application cannot unlock its piece at %p\n",
+                    name, (void *)pieces[p]);
+            errors++;
+        }
+    }
+    memset(app_locked, 0, sizeof(app_locked));
+    errors += check_locks(name, "after the application unlocked it", mat, app_locked);
+
+    free(mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+    printf("%s: %s\n", name, (0 == errors) ? "ok" : "FAILED");
+    return errors;
+}
+
+/*
+ * Take "-b <backend>" out of the arguments, so that parsec_init() does not see
+ * it, and return the device type of that backend, or PARSEC_DEV_NONE if it is
+ * unknown. *name is the name of the backend.
+ */
+static uint8_t
+parse_backend(int *pargc, char **argv, const char **name)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    const char *backend = "cuda";
+#else
+    const char *backend = "hip";
+#endif
+    int i, j;
+
+    for(i = j = 1; i < *pargc; i++) {
+        if((0 == strcmp(argv[i], "-b")) && (i + 1 < *pargc)) {
+            backend = argv[++i];
+            continue;
+        }
+        argv[j++] = argv[i];
+    }
+    argv[j] = NULL;
+    *pargc = j;
+
+    if(0 == strcmp(backend, "cuda")) {
+        *name = "CUDA";
+        return PARSEC_DEV_CUDA;
+    }
+    if(0 == strcmp(backend, "hip")) {
+        *name = "HIP";
+        return PARSEC_DEV_HIP;
+    }
+    *name = backend;
+    return PARSEC_DEV_NONE;
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    const char *gpu_name;
+    int rank = 0, world = 1;
+    int rc, errors = 0;
+
+    gpu_type = parse_backend(&argc, argv, &gpu_name);
+    if(PARSEC_DEV_NONE == gpu_type) {
+        fprintf(stderr, "page_locked: unknown backend '%s', use -b cuda or -b hip\n", gpu_name);
+        return EXIT_FAILURE;
+    }
+
+    /* A single device, of the requested backend only. A backend that is not
+     * compiled in has no device, and the test reports itself skipped below. */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    parsec_setenv_mca_param("device_cuda_enabled",
+                            (PARSEC_DEV_CUDA == gpu_type) ? "1" : "0", &environ);
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    parsec_setenv_mca_param("device_hip_enabled",
+                            (PARSEC_DEV_HIP == gpu_type) ? "1" : "0", &environ);
+#endif
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if(parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, gpu_type) <= 0) {
+        /* Report "skipped" to ctest (SKIP_RETURN_CODE in tests/CMakeLists.txt). */
+        parsec_warning("This test requires at least one %s device", gpu_name);
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    errors += run_case(parsec, rank, "not locked by the application", LOCK_NOTHING, 1, 1);
+    errors += run_case(parsec, rank, "locked by the application", LOCK_ALL, 2, 1);
+    errors += run_case(parsec, rank, "locked by the application tile by tile", LOCK_TILES, 2, 1);
+    errors += run_case(parsec, rank, "first half locked by the application", LOCK_FIRST_HALF, 1, 0);
+    /* CUDA reports the overlap when the taskpool locks the whole matrix, and
+     * so does HIP where it checks for overlap (its development branch, not in
+     * ROCm 7.2.4). Other HIP versions lock the memory a second time; the
+     * taskpool then uses the device and unlocks only its own lock. */
+    errors += run_case(parsec, rank, "second half locked by the application", LOCK_SECOND_HALF, 1,
+                       (PARSEC_DEV_CUDA == gpu_type) ? 0 : -1);
+
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if(0 != errors) {
+        fprintf(stderr, "page_locked: %d error(s)\n", errors);
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+%}
