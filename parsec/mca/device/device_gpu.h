@@ -420,6 +420,12 @@ struct parsec_device_gpu_module_s {
     parsec_gpu_exec_stream_t **exec_stream;
     size_t                     mem_block_size;
     int64_t                    mem_nb_blocks;
+    /* Private to the manager: how long it went without a task completing, see
+     * parsec_device_watch_stall(). */
+    uint64_t                   stall_executed;  /**< executed_tasks when the manager last saw one complete */
+    int64_t                    stall_since;     /**< when that was, in seconds, 0 when not started */
+    uint32_t                   stall_ticks;     /**< turns of the manager loop, to look at the clock rarely */
+    int                        stall_reported;
 #if defined(PARSEC_PROF_TRACE)
     int                        trackable_events;
 #endif /* PARSEC_PROF_TRACE */
@@ -465,6 +471,11 @@ PARSEC_DECLSPEC extern int32_t parsec_gpu_exec_delay_batch;
  * the ring if they all have another one to fall back on. 0 disables either. */
 PARSEC_DECLSPEC extern int32_t parsec_gpu_again_warn_threshold;
 PARSEC_DECLSPEC extern int32_t parsec_gpu_again_disable_threshold;
+/* Seconds a device manager may go with tasks to run and none completing before it
+ * reports the state of the device memory (warn), and before it stops the run (abort).
+ * 0 disables either. */
+PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_warn_time;
+PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_abort_time;
 
 /**
  * Debugging functions.
