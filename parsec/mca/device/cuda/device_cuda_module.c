@@ -186,17 +186,66 @@ static int parsec_cuda_all_devices_attached(parsec_device_module_t *device)
     return PARSEC_SUCCESS;
 }
 
+/*
+ * How much of [ptr, ptr + length) is page-locked already: all of it (1), not
+ * the byte at ptr (0), or the byte at ptr but not all that follows (-1). The
+ * memory may have been locked in several pieces, so walk them: each lookup
+ * gives the locked range that holds an address, and the walk goes on at its
+ * end. The start of that range comes from the pointer attribute and its size
+ * from cuMemGetAddressRange(), as HIP returns the attribute's size in 32 bits.
+ */
+static int
+parsec_cuda_memory_page_locked(void* ptr, size_t length)
+{
+    uintptr_t addr = (uintptr_t)ptr, end = addr + length;
+
+    while( addr < end ) {
+        struct cudaPointerAttributes attr;
+        CUdeviceptr start = 0, base = 0;
+        size_t size = 0;
+
+        /* The runtime call comes first: it makes a context current for the
+         * driver calls. */
+        if( (cudaSuccess != cudaPointerGetAttributes(&attr, (void*)addr)) ||
+            (cudaMemoryTypeHost != attr.type) ||
+            (CUDA_SUCCESS != cuPointerGetAttribute(&start, CU_POINTER_ATTRIBUTE_RANGE_START_ADDR, (CUdeviceptr)addr)) ||
+            (CUDA_SUCCESS != cuMemGetAddressRange(&base, &size, (CUdeviceptr)addr)) ||
+            ((uintptr_t)start > addr) || ((uintptr_t)start + size <= addr) ) {
+            (void)cudaGetLastError();  /* HIP keeps the error of a failed lookup */
+            return (addr == (uintptr_t)ptr) ? 0 : -1;
+        }
+        addr = (uintptr_t)start + size;
+    }
+    return 1;
+}
+
 static int
 parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collection_t* desc,
                             void* ptr, size_t length)
 {
     cudaError_t status;
-    int rc = PARSEC_ERROR;
+    int rc = PARSEC_ERROR, locked;
 
     /* Memory needs to be registered only once with CUDA. */
     if (desc->memory_registration_status == PARSEC_MEMORY_STATUS_REGISTERED) {
         rc = PARSEC_SUCCESS;
         return rc;
+    }
+
+    /*
+     * The application may have page-locked the memory itself, so that it does
+     * not pay for it at every taskpool. If all of it is, use it as it is: the
+     * status stays unregistered, so that unregistering it is a no-op, and the
+     * application unlocks it. Look before registering: some HIP versions
+     * register the same memory twice without an error, and the taskpool would
+     * then unlock it for the application.
+     */
+    locked = parsec_cuda_memory_page_locked(ptr, length);
+    if( 1 == locked ) {
+        return PARSEC_SUCCESS;
+    }
+    if( -1 == locked ) {
+        goto partly_locked;
     }
 
     /*
@@ -207,12 +256,10 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
      */
     status = cudaHostRegister(ptr, length, cudaHostRegisterPortable );
     if( cudaErrorHostMemoryAlreadyRegistered == status ) {
-        /* The application page-locked this memory itself, so that it does not
-         * pay for it at every taskpool: use it as it is. The status stays
-         * unregistered, so that unregistering it is a no-op, and the
-         * application unlocks it. Clear the error from the thread's state. */
+        /* Locked memory further in the range: the lookup above starts at ptr.
+         * Clear the error from the thread's state. */
         (void)cudaGetLastError();
-        return PARSEC_SUCCESS;
+        goto partly_locked;
     }
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_register) cudaHostRegister", status,
                             { goto restore_and_return; } );
@@ -223,6 +270,15 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
   restore_and_return:
     (void)device;
     return rc;
+
+  partly_locked:
+    /* Leave the device out, as when registering fails, rather than copy
+     * from memory that is partly pageable. */
+    parsec_warning("Device %s: only part of [%p, %p), the memory of data collection %p, is page-locked. "
+                   "Page-lock all of it with cudaHostRegister(..., cudaHostRegisterPortable), or none of it, "
+                   "for this device to run tasks on it.",
+                   device->name, ptr, (void*)((char*)ptr + length), (void*)desc);
+    return PARSEC_ERROR;
 }
 
 static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_data_collection_t* desc, void* ptr)
