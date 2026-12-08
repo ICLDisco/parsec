@@ -207,6 +207,9 @@ struct parsec_gpu_task_s {
     /* Number of consecutive AGAIN continuations of the ring this task heads on
      * an execution stream; see parsec_gpu_again_warn_threshold. */
     int32_t                                again_count;
+    /* Number of times the manager woke this task from starved_tasks because the
+     * device owed nothing else; see parsec_device_starved_prefetch_tour(). */
+    int32_t                                starve_tours;
     parsec_advance_task_function_t         submit;
     parsec_complete_stage_function_t       complete_stage;
     parsec_stage_in_function_t            *stage_in;

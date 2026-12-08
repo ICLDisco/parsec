@@ -244,6 +244,7 @@ static void parsec_device_task_t_constructor(parsec_gpu_task_t *gpu_task)
     gpu_task->prof_exec_state = PARSEC_GPU_TASK_PROF_EXEC_PENDING;
 #endif
     gpu_task->again_count = 0;
+    gpu_task->starve_tours = 0;
     gpu_task->ec = NULL;
     gpu_task->last_data_check_epoch = UINT64_MAX; /* force at least one validation for the task */
     gpu_task->nb_flows = 0;
@@ -804,6 +805,13 @@ parsec_device_data_advise(parsec_device_module_t *dev, parsec_data_t *data, int 
             }
             parsec_gpu_task_t* gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
             gpu_task->task_type = PARSEC_GPU_TASK_TYPE_PREFETCH;
+            /* A prefetch is advice, and the device may have no manager to hand it
+             * to: it is left in the pending queue without a slot in
+             * gpu_device->mutex, and the manager takes the slot when it takes
+             * the prefetch from the queue (see parsec_gpu_prepare_incoming_tasks()).
+             * Taking one here would make a device without manager look managed.
+             * One that no manager took by the time the device is finalized is
+             * dropped when the device is torn down (parsec_device_memory_release()). */
             gpu_task->ec = calloc(1, sizeof(parsec_task_t));
             PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
             gpu_task->ec->task_class = &parsec_device_data_prefetch_tc;
@@ -1178,6 +1186,47 @@ parsec_device_flush_lru( parsec_device_module_t *device )
     return PARSEC_SUCCESS;
 }
 
+/* The prefetch requests still queued when the device is torn down: the ones
+ * advised while the device had no manager and that no manager has taken since.
+ * They hold a copy of their data, and are the only kind of task left.
+ *
+ * This is done device by device. A prefetch retains the copy of the device that
+ * owns the data, which may not be the device it is queued on: if it is still
+ * pending on one GPU when another GPU, owner of the copy, is finalized first,
+ * that one reports the copy as still in use. Finalizing with advice still
+ * pending on a device for data last written on another one is not handled.
+ *
+ * Anything else found in the queues is a bug: every other command is counted in
+ * gpu_device->mutex, which keeps a manager until it has seen it. All of them are
+ * reported before giving up, so that the report names every one, and they are
+ * not released, as nobody knows what they hold.
+ */
+static void
+parsec_device_gpu_drop_pending(parsec_device_gpu_module_t *gpu_device)
+{
+    parsec_gpu_task_t *gpu_task;
+    int nb_unexpected = 0;
+
+    /* No manager runs on a device that is finalized: nobody else touches the queues. */
+    for( int from_heap = 0; from_heap < 2; from_heap++ ) {
+        while( NULL != (gpu_task = from_heap ? (parsec_gpu_task_t *)parsec_heap_pop(&gpu_device->pending_heap)
+                                             : (parsec_gpu_task_t *)parsec_lifo_pop(&gpu_device->pending)) ) {
+            if( PARSEC_GPU_TASK_TYPE_PREFETCH == gpu_task->task_type ) {
+                (void)parsec_device_release_resources_prefetch_task(gpu_device, &gpu_task);
+                PARSEC_OBJ_RELEASE(gpu_task);
+                continue;
+            }
+            nb_unexpected++;
+            parsec_warning("GPU[%d:%s]: a command of type %d (%p, execution context %p) is still in the %s queue at finalization",
+                           gpu_device->super.device_index, gpu_device->super.name,
+                           (int)gpu_task->task_type, (void *)gpu_task, (void *)gpu_task->ec,
+                           from_heap ? "pending heap" : "pending");
+        }
+    }
+    assert( 0 == nb_unexpected );
+    (void)nb_unexpected;
+}
+
 /**
  * This function release the GPU memory reserved for this device.
  *
@@ -1194,6 +1243,16 @@ parsec_device_memory_release( parsec_device_gpu_module_t* gpu_device )
     rc = gpu_device->set_device(gpu_device);
     if(PARSEC_SUCCESS != rc)
         return rc;
+
+    /* Whatever advice is left in the queues holds copies of data: give them
+     * back before the memory is released, whichever module tears the device
+     * down. It has to be done before the copies are flushed, which cannot let
+     * go of one that is still held, and it cannot wait for the check below: that
+     * check is the flush itself. A device that is still managed is not touched,
+     * its manager owns the queues, and the flush reports it. */
+    if( 0 == gpu_device->mutex ) {
+        parsec_device_gpu_drop_pending(gpu_device);
+    }
 
     /* Nobody may be managing a device that is being torn down: the copies it
      * still holds are about to lose the memory they point at, and the manager
@@ -5129,6 +5188,89 @@ parsec_device_issue_transfers(parsec_device_gpu_module_t  *gpu_device,
     (void)dev;
 }
 
+static void
+parsec_device_task_leaves_device( parsec_device_gpu_module_t *gpu_device,
+                                  parsec_task_t              *this_task );
+
+/* Does the task have an incarnation left, other than the one this device is
+ * running? Only a task a DSL hands to the device to run has any. */
+static inline int
+parsec_device_task_has_other_incarnation(const parsec_gpu_task_t *gpu_task)
+{
+    const parsec_task_t *this_task = gpu_task->ec;
+
+    return (PARSEC_GPU_TASK_TYPE_KERNEL == gpu_task->task_type) && (NULL != this_task) &&
+           (this_task->selected_chore >= 0) &&
+           (0 != (this_task->chore_mask & ~(1 << this_task->selected_chore)));
+}
+
+#if !defined(PARSEC_GPU_ALLOC_PER_TILE)
+/**
+ * @brief Tell whether a task needs more device memory than the device has.
+ *
+ * What a task needs is the pool memory of the copies PaRSEC owns on this device,
+ * the ones already resident as well as the ones the reservation would allocate:
+ * they all have to sit in the pool at once for the task to run, so no eviction
+ * or write-back can ever make a task that needs more than the pool fit. A copy
+ * the user provided on the device does not come from the pool, and is not
+ * counted. The same data used by several flows is counted once.
+ *
+ * This is a statement about the capacity of the pool, not about what is free in
+ * it now. Fragmentation, or copies pinned by others, are not foreseen: a task
+ * that needs less than the pool can still starve, and if nothing is left to
+ * give it room, it waits forever.
+ *
+ * The common case must cost nothing: the sum of the spans of the flows is an
+ * upper bound of what is needed, and when even that fits there is no need to
+ * look at the copies, and take the lock of their data.
+ */
+static int
+parsec_device_task_exceeds_pool(parsec_device_gpu_module_t *gpu_device,
+                                parsec_gpu_task_t *gpu_task)
+{
+    const zone_malloc_t *pool = gpu_device->memory;
+    const size_t capacity = (size_t)pool->max_segment;
+    parsec_task_t *this_task = gpu_task->ec;
+    parsec_data_t *masters[MAX_PARAM_COUNT];
+    size_t nb_units = 0;
+    uint32_t i, j, nb_masters = 0;
+
+    for( i = 0; i < gpu_task->nb_flows; i++ ) {
+        if( (NULL == gpu_task->flow_info[i].flow) || (NULL == this_task->data[i].data_in) ||
+            (PARSEC_FLOW_ACCESS_NONE == (PARSEC_FLOW_ACCESS_MASK & gpu_task->flow_info[i].flow->flow_flags)) )
+            continue;
+        nb_units += (gpu_task->flow_info[i].flow_span + pool->unit_size - 1) / pool->unit_size;
+    }
+    if( nb_units <= capacity )
+        return 0;
+
+    nb_units = 0;
+    for( i = 0; i < gpu_task->nb_flows; i++ ) {
+        parsec_data_copy_t *device_copy;
+        parsec_data_t *master;
+
+        if( (NULL == gpu_task->flow_info[i].flow) || (NULL == this_task->data[i].data_in) ||
+            (PARSEC_FLOW_ACCESS_NONE == (PARSEC_FLOW_ACCESS_MASK & gpu_task->flow_info[i].flow->flow_flags)) )
+            continue;
+        master = this_task->data[i].data_in->original;
+        for( j = 0; j < nb_masters; j++ )
+            if( masters[j] == master ) break;
+        if( j < nb_masters )
+            continue;
+        masters[nb_masters++] = master;
+
+        parsec_atomic_lock(&master->lock);
+        device_copy = PARSEC_DATA_GET_COPY(master, gpu_device->super.device_index);
+        if( (NULL == device_copy) || (0 != (device_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED)) )
+            nb_units += (gpu_task->flow_info[i].flow_span + pool->unit_size - 1) / pool->unit_size;
+        parsec_atomic_unlock(&master->lock);
+    }
+    return nb_units > capacity;
+}
+#else
+#define parsec_device_task_exceeds_pool(gpu_device, gpu_task) 0
+#endif  /* !defined(PARSEC_GPU_ALLOC_PER_TILE) */
+
 /**
  *  @brief This function prepare memory on the target device for all the inputs and output
  *  of the task, and then decides which copies are needed from the best location of the input
@@ -5147,6 +5289,7 @@ parsec_device_issue_transfers(parsec_device_gpu_module_t  *gpu_device,
  */
 static int
 parsec_device_kernel_push_task( parsec_device_gpu_module_t      *gpu_device,
+                                parsec_execution_stream_t       *es,
                                 parsec_gpu_task_t               *gpu_task,
                                 parsec_gpu_exec_stream_t        *gpu_stream,
                                 uint32_t                        *transfer_mask )
@@ -5194,6 +5337,44 @@ parsec_device_kernel_push_task( parsec_device_gpu_module_t      *gpu_device,
             parsec_device_release_resources_prefetch_task(gpu_device, &gpu_task);
             return PARSEC_HOOK_RETURN_ASYNC;
         }
+    }
+
+    /* A task that needs more memory than the device has can never be satisfied, however
+     * much is evicted or written back: parking it would only keep the manager busy
+     * forever. A prefetch is advice, and is dropped. A task that has to run is declined
+     * like a body that refuses the device: it goes on with another incarnation, and only
+     * a task with none left has nowhere to go.
+     *
+     * Nothing was reserved for it yet, so there is nothing to give back: the load it
+     * was charged and the choice of the device are all it holds here. */
+    if( parsec_device_task_exceeds_pool(gpu_device, gpu_task) ) {
+        char task_name[MAX_TASK_STRLEN];
+
+        if( PARSEC_GPU_TASK_TYPE_PREFETCH == gpu_task->task_type ) {
+            PARSEC_DEBUG_VERBOSE(3, parsec_gpu_output_stream,
+                                 "GPU[%d:%s]: %s needs more memory than the device has, destroying prefetch request",
+                                 gpu_device->super.device_index, gpu_device->super.name,
+                                 parsec_device_describe_gpu_task(tmp, MAX_TASK_STRLEN, gpu_task));
+            parsec_device_release_resources_prefetch_task(gpu_device, &gpu_task);
+            return PARSEC_HOOK_RETURN_ASYNC;
+        }
+        parsec_task_snprintf(task_name, MAX_TASK_STRLEN, this_task);
+        if( parsec_device_task_has_other_incarnation(gpu_task) ) {
+            parsec_warning("GPU[%d:%s]: %s needs more memory than the device has "
+                           "(the copies not owned by PaRSEC are not counted), falling back to another incarnation",
+                           gpu_device->super.device_index, gpu_device->super.name, task_name);
+            this_task->chore_mask &= ~(1 << this_task->selected_chore);
+            parsec_device_task_leaves_device(gpu_device, this_task);
+            /* The task is on its way to another incarnation, and no longer ours to touch */
+            __parsec_reschedule(es, this_task);
+            return PARSEC_HOOK_RETURN_ASYNC;
+        }
+        /* Report it here, where the task is known: what the manager returns goes to the
+         * thread that happened to become the manager, which may be running another task. */
+        parsec_fatal("GPU[%d:%s]: %s needs more memory than the device has "
+                     "(the copies not owned by PaRSEC are not counted), and has no other incarnation to run on",
+                     gpu_device->super.device_index, gpu_device->super.name, task_name);
+        return PARSEC_HOOK_RETURN_ERROR;
     }
 
     /* Do we have enough available memory on the GPU to hold the input and output data ? */
@@ -5331,7 +5512,6 @@ parsec_device_kernel_push( parsec_device_gpu_module_t      *gpu_device,
     uint32_t masks[PARSEC_DEVICE_MAX_BATCH_SIZE];
     int nb_tasks;
     bool starved = false;
-    (void)es;
 
     nb_tasks = parsec_gpu_task_ring_to_array(gpu_tasks, tasks);
     for( int t = 0; t < nb_tasks; t++ ) {
@@ -5347,7 +5527,7 @@ parsec_device_kernel_push( parsec_device_gpu_module_t      *gpu_device,
             tasks[t]->last_status = PARSEC_DEVICE_TASK_STARVED;
             continue;
         }
-        tasks[t]->last_status = parsec_device_kernel_push_task(gpu_device, tasks[t], gpu_stream, &masks[t]);
+        tasks[t]->last_status = parsec_device_kernel_push_task(gpu_device, es, tasks[t], gpu_stream, &masks[t]);
         starved = starved || (PARSEC_DEVICE_TASK_STARVED == tasks[t]->last_status);
     }
     parsec_device_issue_transfers(gpu_device, gpu_stream, tasks, masks, nb_tasks,
@@ -6176,23 +6356,27 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
     return 0;
 }
 
-/* parsec_lifo_detach_chain() returns tasks in LIFO order (most recently
- * pushed first). parsec_heap_push_chain() stamps the FIFO tie-break
- * sequence number in traversal order, so pushing a LIFO-ordered chain
- * directly would give newer tasks smaller (i.e. "older") sequence numbers,
- * inverting arrival-order fairness among equal-priority tasks within a
- * single detached batch. Reverse the chain in place so it is walked
- * oldest-first, matching true arrival order. */
+/* Reverse in place the chain detached from the pending queue, which comes newest
+ * first, so that parsec_heap_push_chain() stamps the FIFO tie-break in arrival
+ * order. Take the slot of each prefetch on the way: it came without one (see
+ * parsec_device_data_advise()), and the queue is the only place it passes once. */
 static parsec_list_item_t *
-parsec_gpu_pending_chain_reverse(parsec_list_item_t *chain)
+parsec_gpu_prepare_incoming_tasks(parsec_device_gpu_module_t *gpu_device,
+                                  parsec_list_item_t *chain)
 {
     parsec_list_item_t *prev = NULL;
+    int32_t nb_prefetch = 0;
+
     while (NULL != chain) {
         parsec_list_item_t *next = (parsec_list_item_t *)chain->list_next;
+        if( PARSEC_GPU_TASK_TYPE_PREFETCH == ((parsec_gpu_task_t *)chain)->task_type )
+            nb_prefetch++;
         chain->list_next = prev;
         prev = chain;
         chain = next;
     }
+    if( 0 != nb_prefetch )
+        (void)parsec_atomic_fetch_add_int32(&gpu_device->mutex, nb_prefetch);
     return prev;
 }
 
@@ -6304,6 +6488,59 @@ static void parsec_device_wake_starved_tasks(parsec_device_gpu_module_t *gpu_dev
         PARSEC_LIST_ITEM_SINGLETON(starved);
         parsec_heap_push_chain(&gpu_device->pending_heap, (parsec_list_item_t*)starved);
     }
+}
+
+/**
+ * Wake the tasks parked in starved_tasks once the device has nothing left to run,
+ * and drop the prefetches that had their chance.
+ *
+ * A prefetch is advice. One that fits the pool but starves is parked like any
+ * task, and is woken when a write-back reclaims memory, but if nothing can ever
+ * give it room, it keeps the manager alive for ever: it is counted, and the
+ * manager only leaves when everything it owes is gone. The device owes nothing
+ * else when its outstanding count is exactly the tasks parked here, and they are
+ * all prefetches. They then get one more tour through the push stage, and a
+ * prefetch that is back here after it is dropped. As long as anything else is
+ * owed (a task running, a write-back on its way), the prefetches wait for it like
+ * the other parked tasks.
+ *
+ * @returns the ring of the wrappers of the dropped prefetches, whose resources are
+ *          released, and which the manager still has to give back and take off
+ *          its outstanding count, or NULL.
+ */
+static parsec_gpu_task_t *
+parsec_device_starved_prefetch_tour(parsec_device_gpu_module_t *gpu_device)
+{
+    parsec_gpu_task_t *dropped = NULL;
+    int32_t nb_starved = 0;
+    int only_prefetch = 1;
+
+    PARSEC_LIST_NOLOCK_ITERATOR(&gpu_device->starved_tasks, item, {
+        nb_starved++;
+        only_prefetch = only_prefetch &&
+            (PARSEC_GPU_TASK_TYPE_PREFETCH == ((parsec_gpu_task_t *)item)->task_type);
+    });
+
+    if( !only_prefetch || (0 == nb_starved) || (gpu_device->mutex != nb_starved) ) {
+        parsec_device_wake_starved_tasks(gpu_device, INT_MAX);
+        return NULL;
+    }
+    for( int32_t i = 0; i < nb_starved; i++ ) {
+        parsec_gpu_task_t *prefetch =
+            (parsec_gpu_task_t*)parsec_list_nolock_pop_front(&gpu_device->starved_tasks);
+        PARSEC_LIST_ITEM_SINGLETON(prefetch);
+        if( prefetch->starve_tours >= 1 ) {
+            PARSEC_DEBUG_VERBOSE(3, parsec_gpu_output_stream,
+                                 "GPU[%d:%s]: prefetch %p found no room on the device and the device has nothing else to do, destroying it",
+                                 gpu_device->super.device_index, gpu_device->super.name, (void *)prefetch);
+            (void)parsec_device_release_resources_prefetch_task(gpu_device, &prefetch);
+            parsec_gpu_task_ring_append(&dropped, prefetch);
+        } else {
+            prefetch->starve_tours++;
+            parsec_heap_push_chain(&gpu_device->pending_heap, (parsec_list_item_t*)prefetch);
+        }
+    }
+    return dropped;
 }
 
 /**
@@ -6610,7 +6847,7 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
     {
         parsec_list_item_t *chain = parsec_lifo_detach_chain(&gpu_device->pending);
         if (NULL != chain) {
-            chain = parsec_gpu_pending_chain_reverse(chain);
+            chain = parsec_gpu_prepare_incoming_tasks(gpu_device, chain);
             parsec_heap_push_chain(&gpu_device->pending_heap, chain);
         }
     }
@@ -6662,7 +6899,12 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
          * on every tour through the push stage, so let them try again rather
          * than hold them for a release that is not coming.
          */
-        parsec_device_wake_starved_tasks(gpu_device, INT_MAX);
+        gpu_task = parsec_device_starved_prefetch_tour(gpu_device);
+        if( NULL != gpu_task ) {
+            /* Prefetches dropped: give their wrappers back, which may be all the
+             * device owed. */
+            goto remove_gpu_task;
+        }
         if( pop_null % 1024 == 1023 ) {
             PARSEC_DEBUG_VERBOSE(30, parsec_gpu_output_stream,  "GPU[%d:%s]:\tStill waiting for %d tasks to execute, but popped NULL the last %d times I tried to pop something...",
                                  gpu_device->super.device_index, gpu_device->super.name, gpu_device->mutex, pop_null);

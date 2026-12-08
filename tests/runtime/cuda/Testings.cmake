@@ -45,6 +45,28 @@ if(PARSEC_HAVE_CUDA)
       set_tests_properties(runtime/cuda/new_staging:mp:gpu:gpu_writer PROPERTIES FAIL_REGULAR_EXPRESSION "still OWNS")
     endif()
   endif()
+  if(TARGET prefetch_advice)
+    # Hangs if the manager does not count the prefetch it takes from the queue
+    parsec_addtest_cmd(runtime/cuda/prefetch_advice:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/prefetch_advice --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    set_tests_properties(runtime/cuda/prefetch_advice:gpu PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # A pool of 4 blocks of 4 KiB: a prefetch of a tile larger than that can never
+    # be satisfied. It must be dropped, or the manager never leaves and this hangs.
+    # (Not meaningful when the pool is allocated per tile: there is no pool to exceed.)
+    if(NOT PARSEC_GPU_ALLOC_PER_TILE)
+      parsec_addtest_cmd(runtime/cuda/prefetch_advice:gpu:oversized ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/prefetch_advice --require-gpu --oversized --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_block_size 4096 --mca device_cuda_memory_number_of_blocks 4)
+      set_tests_properties(runtime/cuda/prefetch_advice:gpu:oversized PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED parsec_cuda_kernels_run)
+      # Three flows of 8 KiB, each fits that pool, all three together do not: the
+      # device declines the task, which goes on with its incarnation on the host.
+      parsec_addtest_cmd(runtime/cuda/prefetch_advice:gpu:oversized_task ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/prefetch_advice --require-gpu --oversized-task --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_block_size 4096 --mca device_cuda_memory_number_of_blocks 4)
+      set_tests_properties(runtime/cuda/prefetch_advice:gpu:oversized_task PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED parsec_cuda_kernels_run
+                           FAIL_REGULAR_EXPRESSION "was run on it|did not go on|did not decline")
+      # The same task with no other incarnation has nowhere to go: the device reports
+      # it, and the process ends. The test runs it in a child, and checks how it ended.
+      parsec_addtest_cmd(runtime/cuda/prefetch_advice:gpu:oversized_task_fatal ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/prefetch_advice --require-gpu --oversized-task-fatal --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_block_size 4096 --mca device_cuda_memory_number_of_blocks 4)
+      set_tests_properties(runtime/cuda/prefetch_advice:gpu:oversized_task_fatal PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED parsec_cuda_kernels_run
+                           FAIL_REGULAR_EXPRESSION "was run on it|must be declined")
+    endif()
+  endif()
   if(TARGET stage)
     parsec_addtest_cmd(runtime/cuda/stage:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/stage --mca device_cuda_enabled 2 --mca device_show_statistics 1)
   endif()

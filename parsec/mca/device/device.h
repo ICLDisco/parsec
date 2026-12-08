@@ -147,7 +147,9 @@ typedef int   (*parsec_device_memory_release_f)(parsec_device_module_t*);
  *
  *    PARSEC_DEV_DATA_ADVICE_PREFETCH: a data copy of data should be
  *        sent to dev. If the device has an old copy of data, a fresh
- *        one should be downloaded.
+ *        one should be downloaded. A prefetch that cannot be satisfied
+ *        because the data does not fit in the memory of the device is
+ *        dropped; one that fits but has to wait for room keeps waiting.
  *
  *    PARSEC_DEV_DATA_ADVICE_PREFERRED_DEVICE: mark that this device is
  *        the preferred device to operate Read-Write tasks on this data.
