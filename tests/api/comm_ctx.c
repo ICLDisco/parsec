@@ -10,11 +10,13 @@
  * MPI_COMM_WORLD are split in two groups, by the parity of their rank, and the context of each
  * is created on its group, then on MPI_COMM_SELF (alone).
  *
- * Usage (run with 2 processes or more): comm_ctx [group|self|string|bad] [-- <parsec parameters>]
+ * Usage (run with 2 processes or more): comm_ctx [group|self|string|fortran|bad] [-- <parsec parameters>]
  *
  *   group   the context is on the group of the process (default)
  *   self    the context is on MPI_COMM_SELF
  *   string  the key is given as text (a hexadecimal value), through parsec_config_set()
+ *   fortran the key is set by the function of the Fortran bindings, from the integer that is
+ *           the communicator in Fortran (when the bindings are built)
  *   bad     the key is not an integer: reported, and the default communicator is used
  */
 
@@ -34,6 +36,11 @@
             MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);                        \
         }                                                                   \
     } while(0)
+
+#if defined(COMM_CTX_FORTRAN)
+/* What the Fortran subroutine parsec_config_set_comm() calls */
+extern void parsec_config_set_comm_f08(parsec_config_t **config, const int *fortran_comm, int *ierr);
+#endif
 
 int main(int argc, char **argv)
 {
@@ -59,7 +66,7 @@ int main(int argc, char **argv)
         mode = argv[i];
     }
     CHECK((0 == strcmp(mode, "group")) || (0 == strcmp(mode, "self")) ||
-          (0 == strcmp(mode, "string")) || (0 == strcmp(mode, "bad")));
+          (0 == strcmp(mode, "string")) || (0 == strcmp(mode, "fortran")) || (0 == strcmp(mode, "bad")));
 
     CHECK(MPI_SUCCESS == MPI_Comm_split(MPI_COMM_WORLD, world_rank % 2, world_rank, &group));
     MPI_Comm_rank(group, &group_rank);
@@ -84,6 +91,15 @@ int main(int argc, char **argv)
         char text[40];
         snprintf(text, sizeof(text), "0x%llx", (unsigned long long)(uintptr_t)wanted);
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_comm_ctx", text));
+    } else if( 0 == strcmp(mode, "fortran") ) {
+#if defined(COMM_CTX_FORTRAN)
+        int fortran_comm = (int)MPI_Comm_c2f(wanted), status = -1;
+        parsec_config_set_comm_f08(&config, &fortran_comm, &status);
+        CHECK(PARSEC_SUCCESS == status);
+#else
+        fprintf(stderr, "The Fortran bindings are not built\n");
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
     } else if( 0 == strcmp(mode, "bad") ) {
         CHECK(PARSEC_SUCCESS == parsec_config_set(config, "runtime_comm_ctx", "not a communicator"));
     } else {

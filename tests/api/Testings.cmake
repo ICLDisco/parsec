@@ -54,6 +54,11 @@ if(MPI_Fortran_FOUND AND CMAKE_Fortran_COMPILER_WORKS AND CMAKE_Fortran_COMPILER
   parsec_addtest_cmd(api/touchf:fortran  ${SHM_TEST_CMD_LIST} api/touch_exf -v=5)
 endif()
 
+# The configurations from Fortran, even where the MPI Fortran bindings are not available
+if(CMAKE_Fortran_COMPILER_WORKS AND CMAKE_Fortran_COMPILER_SUPPORTS_F90)
+  parsec_addtest_cmd(api/kv_config:fortran ${SHM_TEST_CMD_LIST} api/kv_config_f)
+endif()
+
 parsec_addtest_cmd(api/compose ${SHM_TEST_CMD_LIST} api/compose)
 parsec_addtest_cmd(api/arena_datatype ${SHM_TEST_CMD_LIST} api/arena_datatype)
 
@@ -65,6 +70,9 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(api/comm_ctx:group ${MPI_TEST_CMD_LIST} 4 api/comm_ctx group)
   parsec_addtest_cmd(api/comm_ctx:self ${MPI_TEST_CMD_LIST} 4 api/comm_ctx self)
   parsec_addtest_cmd(api/comm_ctx:string ${MPI_TEST_CMD_LIST} 4 api/comm_ctx string)
+  if(CMAKE_Fortran_COMPILER_WORKS AND CMAKE_Fortran_COMPILER_SUPPORTS_F90)
+    parsec_addtest_cmd(api/comm_ctx:fortran ${MPI_TEST_CMD_LIST} 4 api/comm_ctx fortran)
+  endif()
   parsec_addtest_cmd(api/comm_ctx:bad ${MPI_TEST_CMD_LIST} 4 api/comm_ctx bad)
   set_tests_properties(api/comm_ctx:bad PROPERTIES
     PASS_REGULAR_EXPRESSION "value `not a communicator` of the key `runtime_comm_ctx` of the configuration of the context is not valid for this MCA parameter"

@@ -39,6 +39,13 @@ Unreleased
    synonyms (`mca_sched`, not `sched`). The devices and the termination
    detectors are chosen process-wide, and the configuration does not apply to
    them.
+ - The Fortran bindings gain the configurations: the type `parsec_config_t`, the
+   subroutines `parsec_config_create`, `_dup`, `_free`, `_set`, `_set_intptr`,
+   `_set_comm` (an MPI communicator of Fortran), `_delete`, `_get`,
+   `_get_nkeys`, `_get_nthkey`, `parsec_context_get_config` and
+   `parsec_taskpool_set_config`/`_get_config`, and `parsec_init(config, ctx,
+   ierr)`, selected by the type of its first argument next to
+   `parsec_init(nbcores, ctx, ierr)`.
  - `runtime_comm_ctx` selects the communication context of a context, an
    `MPI_Comm` for the MPI engine, before `parsec_init_config()` instead of
    `parsec_remote_dep_set_ctx()` after it: a context can be created on a
@@ -109,6 +116,14 @@ Unreleased
    (every decrement is published at once). Applications must be recompiled.
  - Runtime: `scheduling.h` includes `parsec/parsec_internal.h` and
    `parsec/execution_stream.h`.
+
+### Fixed
+
+ - Fortran: `parsec_init` reported failure (`ierr` = -1) when it succeeded,
+   and looped forever when the environment variable `PARSEC_ARGS` was set.
+ - `parsec_mca_param_deregister()` refused every parameter, and six functions
+   of the MCA registry read one parameter past the end of its array when given
+   an index equal to the number of parameters.
 
 v4.0.2411
 ---------
