@@ -6077,7 +6077,14 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
      * possibly for as long as the device has work: it must not hold task-count
      * decrements meanwhile (see scheduling.h). What it holds can only belong to
      * the taskpool of the task in hand, which that live task keeps from ending,
-     * so publishing here runs no completion callback. */
+     * so publishing here runs no completion callback.
+     *
+     * The task in hand is always a task of a DSL: the DSL hooks are the only
+     * callers. The commands the device queues for itself (prefetch, D2D
+     * transfer complete, release of a copy) never enter here, go straight to
+     * the pending queue, and are not counted by the termination detector, as
+     * they hold data copies and not a taskpool. The manager completes none of
+     * them through __parsec_complete_execution(), so none makes a decrement. */
     assert( NULL == es->nb_tasks_deferred_tp ||
             (NULL != gpu_task && NULL != gpu_task->ec &&
              gpu_task->ec->taskpool == es->nb_tasks_deferred_tp) );
