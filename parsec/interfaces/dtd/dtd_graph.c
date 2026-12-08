@@ -70,12 +70,18 @@ typedef struct parsec_dtd_graph_raw_edge_s {
     uint8_t  carries_data;      /* the successor takes its data from the predecessor */
 } parsec_dtd_graph_raw_edge_t;
 
+/* Flows of a task are numbered in a 32 bit mask. */
+#define GRAPH_MAX_FLOWS             32
+#define GRAPH_NO_FANOUT             (-1)
+
 /* A dependency as stored in the successor table of the finished graph. */
 typedef struct parsec_dtd_graph_edge_s {
     int32_t  successor;
     uint8_t  predecessor_flow;
     uint8_t  successor_flow;
     uint8_t  carries_data;
+    int32_t  fanout;            /* the output of the predecessor that several tasks take, see
+                                 * parsec_dtd_graph_t::fanout_size, or GRAPH_NO_FANOUT */
 } parsec_dtd_graph_edge_t;
 
 /* What a launch must restore on a task to bring it back to its recorded state. */
@@ -91,6 +97,7 @@ typedef struct parsec_dtd_graph_task_info_s {
     int32_t   global_id;         /* where the task was recorded, the same on every rank: the
                                   * identifier of a launch is the base of the launch plus this */
     uint8_t   chore_mask;
+    uint8_t   has_fanout;        /* an output of the task goes to several tasks */
 } parsec_dtd_graph_task_info_t;
 
 /* Data a local task has to send to a rank when it completes, one entry per flow and rank. */
@@ -174,6 +181,17 @@ struct parsec_dtd_graph_s {
     int32_t                          nb_roots;
     int32_t                         *roots;          /* tasks without predecessor */
 
+    /* An output that several tasks take is handed over as a group: the producer pins the copy once
+     * for all of them, and the last of them to complete gives it back, so that the counters of the
+     * copy are not fought for by every successor, twice. One entry per such output. */
+    int32_t                          nb_fanouts;
+    int32_t                         *fanout_size;    /* tasks that take the output */
+    int32_t                         *fanout_readers; /* those of them that only read it */
+    volatile int32_t                *fanout_remaining; /* of the current launch, those that have not completed */
+    parsec_data_copy_t             **fanout_copy;    /* the copy handed over by the current launch */
+    int32_t                         *flow_fanout_start; /* nb_tasks + 1 offsets in flow_fanout */
+    int32_t                         *flow_fanout;    /* per flow of a task, the output it takes, if grouped */
+
     /* Built when first needed, once the graph is finished (it is immutable):
      * the labeled tasks, and for every tile of graph->tiles the flows that name it. */
     int64_t                          pending_label;  /* for the next task recorded */
@@ -236,6 +254,19 @@ graph_pin_copy(parsec_data_copy_t *copy, const parsec_dtd_flow_info_t *flow)
     parsec_dtd_retain_data_copy(copy);
     if( PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
         (void)parsec_dtd_data_copy_reader_retain(copy);
+    }
+}
+
+/* The same as nb_references calls of graph_pin_copy(), nb_readers of which on a reader. A copy that
+ * many tasks take from the same producer is touched twice, not twice per successor: with the
+ * successors on several cores the counters of the copy are what they would otherwise all fight for. */
+static inline void
+graph_pin_copy_many(parsec_data_copy_t *copy, int32_t nb_references, int32_t nb_readers)
+{
+    assert(copy->super.super.obj_reference_count >= 1);
+    (void)parsec_obj_update((parsec_object_t *)copy, nb_references);
+    if( nb_readers > 0 ) {
+        (void)parsec_atomic_fetch_add_int32(&copy->readers, nb_readers);
     }
 }
 
@@ -454,6 +485,7 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
     graph->task_info[task_index].chore_mask = task->super.chore_mask;
     graph->task_info[task_index].data_fed_flows = 0;
     graph->task_info[task_index].stand_in_flows = 0;
+    graph->task_info[task_index].has_fanout = 0;
     graph->task_info[task_index].global_id = task_index;
     graph->nb_tasks++;
 
@@ -838,6 +870,84 @@ graph_prune(parsec_dtd_graph_t *graph)
     free(new_index);
 }
 
+/* Find the outputs that several tasks take, and number them. Called once the successor table is
+ * built; the graph does not change after that. */
+static void
+graph_group_fanouts(parsec_dtd_graph_t *graph)
+{
+    const int32_t nb_tasks = graph->nb_tasks;
+
+    graph->flow_fanout_start = (int32_t *)malloc(((size_t)nb_tasks + 1) * sizeof(int32_t));
+    if( NULL == graph->flow_fanout_start ) {
+        parsec_fatal("DTD graph: out of memory grouping the outputs\n");
+    }
+    graph->flow_fanout_start[0] = 0;
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        graph->flow_fanout_start[task_index + 1] = graph->flow_fanout_start[task_index] +
+                                                   graph->tasks[task_index]->super.task_class->nb_flows;
+    }
+    const size_t nb_flows = (size_t)graph->flow_fanout_start[nb_tasks];
+    graph->flow_fanout = (int32_t *)malloc((nb_flows + 1) * sizeof(int32_t));
+    if( NULL == graph->flow_fanout ) {
+        parsec_fatal("DTD graph: out of memory grouping the outputs\n");
+    }
+    for( size_t flow_slot = 0; flow_slot < nb_flows; flow_slot++ ) {
+        graph->flow_fanout[flow_slot] = GRAPH_NO_FANOUT;
+    }
+
+    /* At most one group per data edge: size the tables for that, then keep what is used. */
+    int32_t *sizes = (int32_t *)malloc(((size_t)graph->nb_edges + 1) * sizeof(int32_t));
+    int32_t *readers = (int32_t *)malloc(((size_t)graph->nb_edges + 1) * sizeof(int32_t));
+    if( NULL == sizes || NULL == readers ) {
+        parsec_fatal("DTD graph: out of memory grouping the outputs\n");
+    }
+    int32_t nb_fanouts = 0;
+    for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
+        const int32_t first_edge = graph->successor_start[task_index];
+        const int32_t end_edge = graph->successor_start[task_index + 1];
+        int32_t nb_takers[GRAPH_MAX_FLOWS];
+        int32_t group_of_flow[GRAPH_MAX_FLOWS];
+        if( end_edge - first_edge < 2 ) {
+            continue;
+        }
+        memset(nb_takers, 0, sizeof(nb_takers));
+        for( int32_t edge_index = first_edge; edge_index < end_edge; edge_index++ ) {
+            if( graph->successors[edge_index].carries_data ) {
+                nb_takers[graph->successors[edge_index].predecessor_flow]++;
+            }
+        }
+        for( int flow_index = 0; flow_index < GRAPH_MAX_FLOWS; flow_index++ ) {
+            group_of_flow[flow_index] = GRAPH_NO_FANOUT;
+            if( nb_takers[flow_index] >= 2 ) {
+                group_of_flow[flow_index] = nb_fanouts;
+                sizes[nb_fanouts] = nb_takers[flow_index];
+                readers[nb_fanouts] = 0;
+                nb_fanouts++;
+                graph->task_info[task_index].has_fanout = 1;
+            }
+        }
+        for( int32_t edge_index = first_edge; edge_index < end_edge; edge_index++ ) {
+            parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
+            if( !edge->carries_data || GRAPH_NO_FANOUT == group_of_flow[edge->predecessor_flow] ) {
+                continue;
+            }
+            edge->fanout = group_of_flow[edge->predecessor_flow];
+            const parsec_dtd_flow_info_t *taker = FLOW_OF(graph->tasks[edge->successor], edge->successor_flow);
+            readers[edge->fanout] += (PARSEC_INPUT == (taker->op_type & PARSEC_GET_OP_TYPE));
+            graph->flow_fanout[graph->flow_fanout_start[edge->successor] + edge->successor_flow] = edge->fanout;
+        }
+    }
+
+    graph->nb_fanouts = nb_fanouts;
+    graph->fanout_size = sizes;
+    graph->fanout_readers = readers;
+    graph->fanout_remaining = (volatile int32_t *)calloc((size_t)nb_fanouts + 1, sizeof(int32_t));
+    graph->fanout_copy = (parsec_data_copy_t **)calloc((size_t)nb_fanouts + 1, sizeof(parsec_data_copy_t *));
+    if( NULL == graph->fanout_remaining || NULL == graph->fanout_copy ) {
+        parsec_fatal("DTD graph: out of memory grouping the outputs\n");
+    }
+}
+
 int
 parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **graph_out)
 {
@@ -888,9 +998,11 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
         slot->predecessor_flow = edge->predecessor_flow;
         slot->successor_flow   = edge->successor_flow;
         slot->carries_data     = edge->carries_data;
+        slot->fanout           = GRAPH_NO_FANOUT;
     }
     free(fill_cursor);
     graph->nb_edges = graph->nb_raw_edges;
+    graph_group_fanouts(graph);
 
     graph->nb_roots = 0;
     for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
@@ -1148,10 +1260,32 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
 {
     const parsec_dtd_graph_t *graph = task->graph;
     const int32_t task_index = task->graph_index;
+    const int32_t first_edge = graph->successor_start[task_index];
+    const int32_t end_edge = graph->successor_start[task_index + 1];
     parsec_list_item_t *ready_ring = NULL;
 
-    for( int32_t edge_index = graph->successor_start[task_index];
-         edge_index < graph->successor_start[task_index + 1]; edge_index++ ) {
+    /* An output that several tasks take is pinned once for all of them, before any of them can
+     * see it (see graph_pin_copy_many()). */
+    if( graph->task_info[task_index].has_fanout ) {
+        uint32_t pinned_flows = 0;
+        for( int32_t edge_index = first_edge; edge_index < end_edge; edge_index++ ) {
+            const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
+            if( GRAPH_NO_FANOUT == edge->fanout || (pinned_flows & (1U << edge->predecessor_flow)) ||
+                (UINT32_MAX != flow_mask && !(flow_mask & (1U << edge->predecessor_flow))) ) {
+                continue;
+            }
+            pinned_flows |= (1U << edge->predecessor_flow);
+            parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
+            if( NULL != handed_over ) {
+                graph->fanout_copy[edge->fanout] = handed_over;
+                graph->fanout_remaining[edge->fanout] = graph->fanout_size[edge->fanout];
+                graph_pin_copy_many(handed_over, graph->fanout_size[edge->fanout],
+                                    graph->fanout_readers[edge->fanout]);
+            }
+        }
+    }
+
+    for( int32_t edge_index = first_edge; edge_index < end_edge; edge_index++ ) {
         const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
         parsec_dtd_task_t *successor = graph->tasks[edge->successor];
 
@@ -1165,7 +1299,7 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
         if( edge->carries_data ) {
             parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
             successor->super.data[edge->successor_flow].data_in = handed_over;
-            if( NULL != handed_over ) {
+            if( NULL != handed_over && GRAPH_NO_FANOUT == edge->fanout ) {
                 /* given back when the successor completes */
                 graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
             }
@@ -1299,10 +1433,24 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
 void
 parsec_dtd_graph_release_data(parsec_dtd_task_t *task)
 {
+    const parsec_dtd_graph_t *graph = task->graph;
+    const int32_t *fanout_of_flow = &graph->flow_fanout[graph->flow_fanout_start[task->graph_index]];
     const int nb_flows = task->super.task_class->nb_flows;
     for( int flow_index = 0; flow_index < nb_flows; flow_index++ ) {
         parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
-        if( graph_flow_is_tracked(FLOW_OF(task, flow_index)) && NULL != copy ) {
+        if( !graph_flow_is_tracked(FLOW_OF(task, flow_index)) || NULL == copy ) {
+            continue;
+        }
+        const int32_t fanout = fanout_of_flow[flow_index];
+        if( GRAPH_NO_FANOUT == fanout ) {
+            parsec_dtd_release_data_copy(copy);
+        } else if( 1 == parsec_atomic_fetch_dec_int32(&graph->fanout_remaining[fanout]) ) {
+            /* the last of the tasks that took the output gives back what the producer pinned for all */
+            assert(copy == graph->fanout_copy[fanout]);
+            const int32_t nb_references = graph->fanout_size[fanout];
+            if( nb_references > 1 ) {
+                (void)parsec_obj_update((parsec_object_t *)copy, -(nb_references - 1));
+            }
             parsec_dtd_release_data_copy(copy);
         }
     }
@@ -1901,6 +2049,12 @@ graph_free(parsec_dtd_graph_t *graph)
     free(graph->successor_start);
     free(graph->successors);
     free(graph->roots);
+    free(graph->fanout_size);
+    free(graph->fanout_readers);
+    free((void *)graph->fanout_remaining);
+    free(graph->fanout_copy);
+    free(graph->flow_fanout_start);
+    free(graph->flow_fanout);
     free(graph->send_start);
     free(graph->sends);
     free(graph->recorded_labels);
