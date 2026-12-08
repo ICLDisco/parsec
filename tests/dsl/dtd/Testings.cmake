@@ -214,5 +214,15 @@ if( MPI_C_FOUND )
                        dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10
                        -- -w mix -d mix)
     set_tests_properties(dsl/dtd/war_loop:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # Recorded graphs of tasks placed on GPUs and on CPUs, over several ranks. Every rank sees
+    # the devices, and a tile that another rank reads goes through the host.
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:2 ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:relaxed ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --no-forced-pushout --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:4:large ${MPI_TEST_CMD_LIST} 4 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 16384 --mca device_cuda_enabled 2 --mca device cuda)
+    # Less device memory than the tiles take, while messages come and go.
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:evict ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 20 --mca device_cuda_memory_block_size 524288)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:2 dsl/dtd/graph_replay:mp:gpu:3:relaxed dsl/dtd/graph_replay:mp:gpu:4:large
+                         dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES TIMEOUT 300)
   endif(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
 endif( MPI_C_FOUND )

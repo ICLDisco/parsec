@@ -560,8 +560,11 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
  * @endcode
  *
  * Current restrictions (see the design document for the rationale):
- *  - the tasks of the graph run on the CPU or on GPUs on one process, on CPUs only on several
- *    (a distributed graph with accelerators is not covered yet);
+ *  - the tasks of the graph run on the CPU or on GPUs, on one process or on several. The device
+ *    of a task is chosen when it executes, at every launch. As for a sequence that is inserted,
+ *    PARSEC_PUSHOUT is required on a task whose data is next used by the host or by a task on
+ *    another rank (the activation is sent from the host copy). A graph over several ranks that
+ *    has PARSEC_ATOMIC_WRITE runs on GPUs is not covered;
  *  - on several processes every rank records the same sequence, as it has to insert it, and
  *    keeps what concerns it: its tasks, and what it receives or sends for them. The ranks must
  *    launch the graph the same number of times, in the same order relative to the other graphs

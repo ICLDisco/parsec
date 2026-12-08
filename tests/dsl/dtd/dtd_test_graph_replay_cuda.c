@@ -19,7 +19,9 @@
  * Options, to isolate a failure: --tiles, --tasks, --launches, --seed, --mix-percent
  * (share of the tasks that read two tiles), --tile-ints (a tile larger than a device
  * block, with --mca device_cuda_memory_number_of_blocks, makes the devices evict) and
- * --always-pushout (implied when there is more than one device).
+ * --always-pushout (implied when there is more than one device or rank),
+ * --no-forced-pushout (keep to what the tasks need) and --baseline-only (the regular
+ * insertion alone, to see whether a failure is the graph's).
  */
 
 #include "parsec/runtime.h"
@@ -51,6 +53,11 @@ extern void graph_replay_cuda_aw_verify(uint32_t *shared, int expected_members, 
  * there to make the devices run out of memory and evict. */
 static int tile_ints = 1;
 
+/* On several ranks the tile of index i is owned by the rank i % world, and the task that writes it
+ * runs there. Every rank inserts, or records, the whole sequence. */
+static int my_rank = 0;
+static int world_size = 1;
+
 typedef struct {
     parsec_context_t         *context;
     parsec_taskpool_t        *taskpool;
@@ -71,7 +78,7 @@ fixture_init(fixture_t *fixture, parsec_context_t *context, int nb_tiles)
     parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t, tile_ints, 1, tile_ints);
     parsec_dtd_attach_arena_datatype(context, adt, &fixture->arena);
 
-    fixture->matrix = create_and_distribute_data(0, 1, tile_ints, nb_tiles);
+    fixture->matrix = create_and_distribute_data(my_rank, world_size, tile_ints, nb_tiles);
     fixture->collection = (parsec_data_collection_t *)fixture->matrix;
     parsec_data_collection_set_key(fixture->collection, "A");
     parsec_dtd_data_collection_init(fixture->collection);
@@ -94,6 +101,13 @@ tile_of(fixture_t *fixture, int tile_index)
 {
     parsec_data_collection_t *collection = fixture->collection;
     return parsec_dtd_tile_of(collection, collection->data_key(collection, tile_index, 0));
+}
+
+static int
+tile_is_local(fixture_t *fixture, int tile_index)
+{
+    parsec_data_collection_t *collection = fixture->collection;
+    return my_rank == (int)collection->rank_of_key(collection, collection->data_key(collection, tile_index, 0));
 }
 
 static uint32_t *
@@ -242,6 +256,8 @@ static int diff_nb_tasks = DIFF_MAX_TASKS;
 static int diff_nb_launches = DIFF_MAX_LAUNCHES;
 static int mix_percent = 70;    /* the other tasks only write one tile, without readers */
 static unsigned int seed_base = 20260617u;
+static int baseline_only = 0;        /* run the regular insertion alone, to see whether a failure is the graph's */
+static int never_force_pushout = 0;  /* keep to what the tasks need, even with several devices or ranks */
 static int always_pushout = 0;  /* ask for the data on the host after every write on a GPU */
 
 typedef struct {
@@ -270,8 +286,8 @@ operation_touches(const operation_t *operation, int tile_index)
                                   operation->read_tile_2 == tile_index));
 }
 
-/* After a write, who needs the data on the host? Any task on the CPU that uses the
- * tile before the next write (that one included), and the flush at the end. */
+/* After a write, who needs the data on the host? Any task on the CPU or on another rank that uses
+ * the tile before the next write (that one included), and the flush at the end. */
 static int
 host_needs_tile_after(int index)
 {
@@ -281,7 +297,8 @@ host_needs_tile_after(int index)
         if( !operation_touches(operation, tile_index) ) {
             continue;
         }
-        if( !operation->on_gpu ) {
+        /* A task on another rank gets the data from a message, which is sent from the host. */
+        if( !operation->on_gpu || operation->write_tile % world_size != tile_index % world_size ) {
             return 1;
         }
         if( operation->write_tile == tile_index ) {
@@ -345,6 +362,9 @@ reset_tiles(fixture_t *fixture)
 {
     parsec_data_collection_t *collection = fixture->collection;
     for( int tile_index = 0; tile_index < diff_nb_tiles; tile_index++ ) {
+        if( !tile_is_local(fixture, tile_index) ) {
+            continue;
+        }
         parsec_data_t *data = collection->data_of_key(collection, collection->data_key(collection, tile_index, 0));
         parsec_data_copy_t *host_copy = data->device_copies[0];
         *(uint32_t *)host_copy->device_private = initial_value(tile_index);
@@ -360,6 +380,9 @@ count_mismatches(fixture_t *fixture, const uint32_t *reference, const char *what
 {
     int mismatches = 0;
     for( int tile_index = 0; tile_index < diff_nb_tiles; tile_index++ ) {
+        if( !tile_is_local(fixture, tile_index) ) {
+            continue;
+        }
         uint32_t value = *tile_storage(fixture, tile_index);
         if( value != reference[tile_index] ) {
             if( mismatches < 5 ) {
@@ -370,6 +393,17 @@ count_mismatches(fixture_t *fixture, const uint32_t *reference, const char *what
         }
     }
     return mismatches;
+}
+
+/* The operations that run on this rank: the ones that write one of its tiles. */
+static int
+count_own_operations(fixture_t *fixture)
+{
+    int count = 0;
+    for( int index = 0; index < diff_nb_tasks; index++ ) {
+        count += tile_is_local(fixture, operations[index].write_tile);
+    }
+    return count;
 }
 
 static void
@@ -418,9 +452,15 @@ scenario_gpu_differential(parsec_context_t *context, int gpu_percent)
     parsec_dtd_data_flush_all(fixture.taskpool, fixture.collection);
     wait_for_taskpool(&fixture);
     failures += count_mismatches(&fixture, reference, "insertion");
-    failures += expect(diff_nb_tasks == cpu_bodies_executed + gpu_bodies_executed, name,
-                       "insertion ran every body once");
+    const int expected_bodies = count_own_operations(&fixture);
+    failures += expect(expected_bodies == cpu_bodies_executed + gpu_bodies_executed, name,
+                       "insertion ran the bodies of the rank once");
     const int32_t expected_gpu_bodies = gpu_bodies_executed;
+    if( baseline_only ) {
+        release_task_classes(&fixture, &classes);
+        fixture_fini(&fixture);
+        return failures;
+    }
 
     /* Capture once, with the flush of the data inside the capture. */
     rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
@@ -432,8 +472,8 @@ scenario_gpu_differential(parsec_context_t *context, int gpu_percent)
     rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
     PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
     failures += expect(0 == cpu_bodies_executed + gpu_bodies_executed, name, "capture executes nothing");
-    parsec_output(0, "[%s] graph: %d tasks (%d operations, %d on a GPU), %d dependencies\n", name,
-                  parsec_dtd_graph_nb_tasks(graph), diff_nb_tasks, expected_gpu_bodies,
+    parsec_output(0, "[%s] rank %d graph: %d tasks (%d operations, %d on a GPU), %d dependencies\n", name,
+                  my_rank, parsec_dtd_graph_nb_tasks(graph), expected_bodies, expected_gpu_bodies,
                   parsec_dtd_graph_nb_edges(graph));
 
     for( int launch = 0; launch < diff_nb_launches; launch++ ) {
@@ -446,8 +486,8 @@ scenario_gpu_differential(parsec_context_t *context, int gpu_percent)
         char what[64];
         snprintf(what, sizeof(what), "launch %d", launch);
         failures += count_mismatches(&fixture, reference, what);
-        failures += expect(diff_nb_tasks == cpu_bodies_executed + gpu_bodies_executed, name,
-                           "a launch ran every body exactly once");
+        failures += expect(expected_bodies == cpu_bodies_executed + gpu_bodies_executed, name,
+                           "a launch ran the bodies of the rank exactly once");
         failures += expect(expected_gpu_bodies == gpu_bodies_executed, name,
                            "a launch ran the bodies on the devices they were placed on");
     }
@@ -682,6 +722,12 @@ int main(int argc, char **argv)
         } else if( 0 == strcmp(argv[i], "--always-pushout") ) {
             always_pushout = 1;
             consumed = 1;
+        } else if( 0 == strcmp(argv[i], "--baseline-only") ) {
+            baseline_only = 1;
+            consumed = 1;
+        } else if( 0 == strcmp(argv[i], "--no-forced-pushout") ) {
+            never_force_pushout = 1;
+            consumed = 1;
         } else if( 0 == strcmp(argv[i], "--seed") && i + 1 < argc ) {
             seed_base = (unsigned int)atoi(argv[i + 1]);
             consumed = 2;
@@ -705,6 +751,11 @@ int main(int argc, char **argv)
             i++;
             continue;
         }
+        if( diff_nb_tiles < 1 || diff_nb_tiles > DIFF_MAX_TILES || diff_nb_tasks < 1 || diff_nb_tasks > DIFF_MAX_TASKS ||
+            diff_nb_launches < 1 || tile_ints < 1 ) {
+            fprintf(stderr, "Out of range option: --tiles is at most %d, --tasks at most %d\n", DIFF_MAX_TILES, DIFF_MAX_TASKS);
+            exit(2);
+        }
         for( int j = i; j + consumed <= argc; j++ ) argv[j] = argv[j + consumed];
         argc -= consumed;
     }
@@ -721,13 +772,11 @@ int main(int argc, char **argv)
         }
     }
 
-    if( world > 1 || 0 == nb_gpus ) {
-        if( world > 1 ) {
-            parsec_output(0, "DTD graph replay is single process only, skipping\n");
-        } else {
-            parsec_output(0, "No CUDA device: %s\n", require_gpu ? "FAILED, a GPU is required" : "skipping");
-            failures = require_gpu;
-        }
+    my_rank = rank;
+    world_size = world;
+    if( 0 == nb_gpus ) {
+        parsec_output(0, "No CUDA device: %s\n", require_gpu ? "FAILED, a GPU is required" : "skipping");
+        failures = require_gpu;
         rc = parsec_tests_context_fini(&parsec);
         PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
         return failures;
@@ -735,7 +784,7 @@ int main(int argc, char **argv)
     parsec_output(0, "%d CUDA device(s)\n", nb_gpus);
     /* Which GPU runs a task is decided at execution: with several of them, any write may be
      * followed by a user on another device, and the data has to be handed over through the host. */
-    if( nb_gpus > 1 ) {
+    if( (nb_gpus > 1 || world > 1) && !never_force_pushout ) {
         always_pushout = 1;
     }
 
@@ -745,8 +794,10 @@ int main(int argc, char **argv)
     failures += scenario_gpu_differential(parsec, 100);
     failures += scenario_gpu_differential(parsec, 70);
     failures += scenario_gpu_differential(parsec, 30);
-    failures += scenario_atomic_write_gpu(parsec, 0);
-    failures += scenario_atomic_write_gpu(parsec, 1);
+    if( 1 == world ) {
+        failures += scenario_atomic_write_gpu(parsec, 0);
+        failures += scenario_atomic_write_gpu(parsec, 1);
+    }
 
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
