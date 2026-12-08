@@ -1490,7 +1490,13 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
     malloc_data:
         copy_readers_update = 0;
         assert(0 != (gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) );
-        gpu_elem->device_private = zone_malloc(gpu_device->memory, gpu_task->flow_info[i].flow_span);
+        /* An empty flow (e.g. a rank-0 low-rank tile) still needs a device
+         * buffer: zone_malloc(0) returns NULL, which reads as "device full",
+         * evicts the whole LRU and starves the task forever; a NULL
+         * device_private would also mark the copy as a placeholder. */
+        gpu_elem->device_private = zone_malloc(gpu_device->memory,
+                                               (0 == gpu_task->flow_info[i].flow_span) ? 1
+                                               : gpu_task->flow_info[i].flow_span);
         gpu_elem->arena_chunk = (parsec_arena_chunk_t *)gpu_device->memory;
         if( NULL == gpu_elem->device_private ) {
 #endif

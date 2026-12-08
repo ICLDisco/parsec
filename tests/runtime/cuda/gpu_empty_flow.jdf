@@ -1,0 +1,196 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/**
+ * CUDA tasks whose data is empty.
+ *
+ * Every other datum of the collection has a span of 0 bytes, as a rank-0
+ * low-rank tile has in HiCMA-X. Each task has only a CUDA body and reads and
+ * writes one datum, so the device must give the empty data a device copy.
+ *
+ * zone_malloc(0) returns NULL. The device took that NULL as "out of memory":
+ * it evicted every copy it held and returned the task to wait for memory,
+ * which never came, so the device manager spun and the test hung until the
+ * ctest timeout.
+ *
+ * The test passes when every task has run. A body that did not run, or ran
+ * twice, makes it print "TEST FAILED" and return 1. Without a CUDA device the
+ * test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_distribution.h"
+#include "parsec/mca/device/device.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(PARSEC_HAVE_MPI)
+#include <mpi.h>
+#endif
+
+%}
+
+descA  [type = "parsec_data_collection_t*"]
+NT     [type = "int"]
+runs   [type = "int*"]
+
+EMPTY(k)
+  k = 0 .. NT-1
+
+: descA(k)
+
+RW A <- descA(k)
+     -> descA(k)
+
+BODY [type=CUDA]
+{
+    (void)A;
+    runs[k]++;
+}
+END
+
+extern "C" %{
+
+#define NB_DATA   8
+#define FULL_SIZE (16 * sizeof(double))
+
+typedef struct {
+    parsec_data_collection_t super;
+    parsec_data_t *data[NB_DATA];
+    double         buffer[NB_DATA][16];
+} empty_dc_t;
+
+static int dc_index(parsec_data_collection_t *dc, va_list ap)
+{
+    (void)dc;
+    return va_arg(ap, int);
+}
+
+static uint32_t rank_of(parsec_data_collection_t *dc, ...)
+{
+    (void)dc;
+    return 0;
+}
+
+static int32_t vpid_of(parsec_data_collection_t *dc, ...)
+{
+    (void)dc;
+    return 0;
+}
+
+static parsec_data_key_t data_key(parsec_data_collection_t *dc, ...)
+{
+    va_list ap;
+    int k;
+    va_start(ap, dc);
+    k = dc_index(dc, ap);
+    va_end(ap);
+    return (parsec_data_key_t)k;
+}
+
+static parsec_data_t *data_of(parsec_data_collection_t *dc, ...)
+{
+    empty_dc_t *edc = (empty_dc_t *)dc;
+    va_list ap;
+    int k;
+    va_start(ap, dc);
+    k = dc_index(dc, ap);
+    va_end(ap);
+    /* Even data are empty: a span of 0 bytes */
+    return parsec_data_create(&edc->data[k], dc, (parsec_data_key_t)k, edc->buffer[k],
+                              (0 == k % 2) ? 0 : FULL_SIZE, PARSEC_DATA_FLAG_PARSEC_MANAGED);
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_gpu_empty_flow_taskpool_t *tp;
+    empty_dc_t dc;
+    int runs[NB_DATA];
+    int rank = 0, world = 1, nb_gpus = 0, rc, errors = 0;
+
+#if defined(PARSEC_HAVE_MPI)
+    {
+        int provided;
+        MPI_Init_thread(NULL, NULL, MPI_THREAD_SERIALIZED, &provided);
+    }
+    MPI_Comm_size(MPI_COMM_WORLD, &world);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+#endif
+
+    parsec = parsec_init(-1, &argc, &argv);
+    if( NULL == parsec ) {
+        fprintf(stderr, "parsec_init failed\n");
+        return 1;
+    }
+
+    for( unsigned int i = 0; i < parsec_nb_devices; i++ ) {
+        if( PARSEC_DEV_CUDA == parsec_mca_device_get(i)->type )
+            nb_gpus++;
+    }
+    if( 0 == nb_gpus ) {
+        if( 0 == rank )
+            fprintf(stderr, "Warning: test disabled because there is no CUDA device in this run\n");
+        parsec_fini(&parsec);
+#if defined(PARSEC_HAVE_MPI)
+        MPI_Finalize();
+#endif
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* All data live on rank 0; the other ranks have no task */
+    memset(&dc, 0, sizeof(dc));
+    parsec_data_collection_init(&dc.super, world, rank);
+    dc.super.rank_of  = rank_of;
+    dc.super.vpid_of  = vpid_of;
+    dc.super.data_key = data_key;
+    dc.super.data_of  = data_of;
+    memset(runs, 0, sizeof(runs));
+
+    tp = parsec_gpu_empty_flow_new(&dc.super, NB_DATA, runs);
+    if( NULL == tp ) {
+        fprintf(stderr, "parsec_gpu_empty_flow_new failed\n");
+        return 1;
+    }
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_gpu_empty_flow_DEFAULT_ADT_IDX],
+                                   FULL_SIZE, PARSEC_ARENA_ALIGNMENT_SSE, parsec_datatype_double_t);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    for( int k = 0; 0 == rank && k < NB_DATA; k++ ) {
+        if( 1 != runs[k] ) {
+            fprintf(stderr, "TEST FAILED: EMPTY(%d) ran %d times\n", k, runs[k]);
+            errors++;
+        }
+    }
+    if( 0 == rank && 0 == errors )
+        fprintf(stderr, "All %d CUDA tasks ran, %d of them on empty data\n", NB_DATA, (NB_DATA + 1) / 2);
+
+    PARSEC_OBJ_DESTRUCT(&tp->arenas_datatypes[PARSEC_gpu_empty_flow_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)tp);
+    for( int k = 0; k < NB_DATA; k++ ) {
+        if( NULL != dc.data[k] )
+            parsec_data_destroy(dc.data[k]);
+    }
+    parsec_data_collection_destroy(&dc.super);
+    parsec_fini(&parsec);
+#if defined(PARSEC_HAVE_MPI)
+    MPI_Finalize();
+#endif
+    return (0 == errors) ? 0 : 1;
+}
+
+%}
