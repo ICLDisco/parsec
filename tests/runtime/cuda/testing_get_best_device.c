@@ -91,18 +91,24 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* The number of devices is a key of the configuration of this context */
+    parsec_config_t *config = NULL;
+    rc = parsec_config_create(&config);
+    PARSEC_CHECK_ERROR(rc, "parsec_config_create");
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-    extern char **environ;
-    char *value;
-    asprintf(&value, "%d", nb_gpus);
-    parsec_setenv_mca_param( "device_cuda_enabled", value, &environ );
-    free(value);
+    {
+        char value[32];
+        snprintf(value, sizeof(value), "%d", nb_gpus);
+        rc = parsec_config_set(config, "device_cuda_enabled", value);
+        PARSEC_CHECK_ERROR(rc, "parsec_config_set");
+    }
 #endif
 
-    rc = parsec_tests_context_init(cores,
-                                   m ? PARSEC_TEST_THREAD_MULTIPLE : PARSEC_TEST_THREAD_SERIALIZED,
-                                   &pargc, &pargv, &parsec, &rank, &nodes);
-    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    rc = parsec_tests_context_init_config(cores,
+                                          m ? PARSEC_TEST_THREAD_MULTIPLE : PARSEC_TEST_THREAD_SERIALIZED,
+                                          &pargc, &pargv, config, &parsec, &rank, &nodes);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init_config");
+    (void)parsec_config_free(&config);
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     if( nb_gpus < 1 && 0 == rank ) {
