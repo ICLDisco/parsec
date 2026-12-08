@@ -206,6 +206,14 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
      * all devices.
      */
     status = cudaHostRegister(ptr, length, cudaHostRegisterPortable );
+    if( cudaErrorHostMemoryAlreadyRegistered == status ) {
+        /* The application page-locked this memory itself, so that it does not
+         * pay for it at every taskpool: use it as it is. The status stays
+         * unregistered, so that unregistering it is a no-op, and the
+         * application unlocks it. Clear the error from the thread's state. */
+        (void)cudaGetLastError();
+        return PARSEC_SUCCESS;
+    }
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_register) cudaHostRegister", status,
                             { goto restore_and_return; } );
 
