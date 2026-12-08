@@ -59,7 +59,7 @@ struct parsec_execution_stream_s {
 
     /* Task completions this stream has not yet subtracted from the task count
      * of nb_tasks_deferred_tp (nb_tasks_deferred <= 0). A stream keeps them
-     * only while it runs a scheduling loop (nb_tasks_defer_ok); see
+     * only while it runs a task (nb_tasks_defer_ok); see
      * parsec_taskpool_nb_tasks_done() in scheduling.h. */
     struct parsec_taskpool_s* nb_tasks_deferred_tp;
     int32_t nb_tasks_deferred;

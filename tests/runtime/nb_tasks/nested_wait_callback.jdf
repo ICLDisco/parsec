@@ -13,11 +13,19 @@ extern "C" %{
  * With one execution stream: taskpool A has one task, which adds taskpool B
  * (one task) to the context. A's completion callback waits for B. The stream
  * completes A's task, then selects B's task: if it published A's decrement
- * while holding B's task, the callback's wait would spin forever, so the test
- * fails if it has not finished within a time limit.
+ * while holding B's task out of reach of a scheduling loop, the callback's wait
+ * would spin forever, so the test fails if it has not finished within a time
+ * limit.
+ *
+ * The stream parks the task it selected in its private slot (es->next_task)
+ * while it publishes. The wait then runs on this stream, and must give the
+ * slot back to the scheduler before it works or blocks, or no other stream
+ * could ever run the task. B's on_enter_wait callback, which the wait calls
+ * first, checks it.
  */
 #include "parsec/runtime.h"
 #include "parsec/data_distribution.h"
+#include "parsec/parsec_internal.h"
 #include "tests/tests_data.h"
 #include "tests/tests_runtime.h"
 #include <signal.h>
@@ -48,7 +56,7 @@ extern "C" %{
 
 static parsec_context_t *context;
 static parsec_taskpool_t *tpB;
-static volatile int b_ended_in_callback = 0, callback_ran = 0;
+static volatile int b_ended_in_callback = 0, callback_ran = 0, slot_empty_on_wait = -1;
 
 static void on_alarm(int sig)
 {
@@ -64,6 +72,13 @@ static void add_b(void)
 {
     int rc = parsec_context_add_taskpool(context, tpB);
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(B)");
+}
+
+/* B's wait begins: has this stream let go of the task it parked? */
+static void on_enter_wait_b(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    slot_empty_on_wait = (NULL == parsec_my_execution_stream()->next_task);
 }
 
 /* A's completion callback: a nested wait for B */
@@ -97,6 +112,7 @@ int main(int argc, char *argv[])
     tpB = (parsec_taskpool_t *)
         parsec_nested_wait_callback_new((parsec_data_collection_t *)dcA, NULL, &ran_b);
     parsec_taskpool_set_complete_callback(tpA, a_complete, NULL);
+    tpB->on_enter_wait = on_enter_wait_b;
 
     rc = parsec_context_add_taskpool(context, tpA);
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
@@ -113,6 +129,12 @@ int main(int argc, char *argv[])
     if( !callback_ran || !b_ended_in_callback ) {
         fprintf(stderr, "A's completion callback %s, B %s inside it\n",
                 callback_ran ? "ran" : "did not run", b_ended_in_callback ? "ended" : "did not end");
+        errors++;
+    }
+
+    if( 1 != slot_empty_on_wait ) {
+        fprintf(stderr, "the nested wait began with a task in the private slot of its stream, "
+                        "where no other stream sees it\n");
         errors++;
     }
 

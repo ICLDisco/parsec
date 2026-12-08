@@ -8,17 +8,17 @@ extern "C" %{
  * runs a task of another taskpool (see parsec/scheduling.h). Publishing may
  * end a taskpool whose completion callback completes a task of a third
  * taskpool: a recursive taskpool completes the task that started it
- * (parsec/recursive.h). The stream then holds that task's decrement, and must
- * publish it too before it runs the task it selected.
+ * (parsec/recursive.h). That completion must be published too, before the
+ * stream runs the task it selected, or not be held at all.
  *
  * With one execution stream, taskpools A and B each have one task. A's task
  * starts the inner taskpool I (parsec_recursivecall) and returns ASYNC. B's
  * task asks to be run again until I's only task has run, then waits for A to
  * end. The stream completes I's task and holds its decrement, then selects
  * B's task: it publishes I's decrement, which ends I, and I's callback
- * completes A's task, whose decrement the stream now holds. If it ran B's
- * task still holding it, A would never end and B's task would wait forever,
- * so the test fails if it has not finished within a time limit.
+ * completes A's task. If A's decrement were held by the stream while it ran
+ * B's task, A would never end and B's task would wait forever, so the test
+ * fails if it has not finished within a time limit.
  *
  * B's task must be the task selected right after I's: a startup task of B
  * selected instead would run, and its stream would then publish A's decrement

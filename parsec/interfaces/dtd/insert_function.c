@@ -758,7 +758,6 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_task_t *task;
     int rc, distance;
-    int32_t outer_loop;
     struct timespec rqtp;
 
     /* A thread that is not an execution stream cannot help run tasks: it goes
@@ -789,7 +788,6 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
      * PARSEC_NB_TASKS_DEFER_MAX tasks past the threshold before going back to
      * inserting.
      */
-    outer_loop = parsec_taskpool_nb_tasks_loop_begin(es);
     while(parsec_taskpool_nb_tasks_seen(es, tp) > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
@@ -797,14 +795,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
         }
         misses_in_a_row++;  /* assume we fail to extract a task */
 
-        if( NULL == (task = es->next_task) ) {
-            task = parsec_current_scheduler->module.select(es, &distance);
-        } else {
-            es->next_task = NULL;
-            distance = 1;
-        }
-        task = parsec_taskpool_nb_tasks_selected(es, task, &distance);
-
+        task = __parsec_get_next_task(es, &distance);
         if( task != NULL) {
             misses_in_a_row = 0;  /* reset the misses counter */
 
@@ -812,7 +803,9 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
-    parsec_taskpool_nb_tasks_loop_end(es, outer_loop);
+    /* Back to inserting: publish the decrements this stream holds, nothing else
+     * will (and a thread may be waiting for the taskpool they belong to). */
+    parsec_taskpool_nb_tasks_flush(es);
     (void)parsec_atomic_fetch_dec_int32(&dtd_tp->window_frames);
 }
 
