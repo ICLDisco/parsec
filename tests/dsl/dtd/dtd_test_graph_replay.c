@@ -94,6 +94,26 @@ tile_storage(fixture_t *fixture, int tile_index)
     return (uint32_t *)data->device_copies[0]->device_private;
 }
 
+static parsec_data_copy_t *
+tile_host_copy(fixture_t *fixture, int tile_index)
+{
+    parsec_data_collection_t *collection = fixture->collection;
+    parsec_data_t *data = collection->data_of_key(collection, collection->data_key(collection, tile_index, 0));
+    return data->device_copies[0];
+}
+
+static int32_t
+tile_copy_references(fixture_t *fixture, int tile_index)
+{
+    return tile_host_copy(fixture, tile_index)->super.super.obj_reference_count;
+}
+
+static int32_t
+tile_copy_readers(fixture_t *fixture, int tile_index)
+{
+    return tile_host_copy(fixture, tile_index)->readers;
+}
+
 static void
 wait_for_taskpool(fixture_t *fixture)
 {
@@ -399,6 +419,13 @@ scenario_war_fanout(parsec_context_t *context)
     rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
     PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
 
+    /* The readers of a tile take the copy from the writer before them, which pins it once for all of
+     * them; what is pinned has to come back, launch after launch. */
+    int32_t references_before[WAR_NB_TILES];
+    for( int tile_index = 0; tile_index < WAR_NB_TILES; tile_index++ ) {
+        references_before[tile_index] = tile_copy_references(&fixture, tile_index);
+    }
+
     for( int launch = 0; launch < WAR_NB_LAUNCHES; launch++ ) {
         for( int tile_index = 0; tile_index < WAR_NB_TILES; tile_index++ ) {
             *tile_storage(&fixture, tile_index) = 0;
@@ -415,6 +442,10 @@ scenario_war_fanout(parsec_context_t *context)
         for( int tile_index = 0; tile_index < WAR_NB_TILES; tile_index++ ) {
             failures += expect(2 == *tile_storage(&fixture, tile_index), name,
                                "both writes landed on every tile");
+            failures += expect(0 == tile_copy_readers(&fixture, tile_index), name,
+                               "no reader is left on a copy once the launch is over");
+            failures += expect(references_before[tile_index] == tile_copy_references(&fixture, tile_index), name,
+                               "the references to a copy are what they were before the launch");
         }
     }
 
