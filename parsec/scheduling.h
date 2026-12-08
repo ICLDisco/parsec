@@ -202,9 +202,14 @@ extern struct parsec_sched_module_s *parsec_current_scheduler;
  * keeps its decrements (es->nb_tasks_deferred <= 0) and publishes them when it
  * is about to run a task of another taskpool, when it finds no task to run,
  * when a thread leaves parsec_taskpool_test(), parsec_taskpool_wait() or the
- * DTD insertion window, and every PARSEC_NB_TASKS_DEFER_MAX completions. A task
- * that the same stream adds to the same taskpool cancels a kept decrement
- * instead of publishing +1.
+ * DTD insertion window, and every nb_tasks_defer_max completions. A task that
+ * the same stream adds to the same taskpool cancels a kept decrement instead of
+ * publishing +1.
+ *
+ * nb_tasks_defer_max is a setting of the context (MCA parameter
+ * runtime_nb_tasks_defer_max, PARSEC_NB_TASKS_DEFER_MAX_DEFAULT unless set,
+ * es->virtual_process->parsec_context->config). 0 turns the batching off:
+ * every completion publishes its decrement at once, as without it.
  *
  * All of this happens in one place, __parsec_task_progress(), and in the
  * selection that feeds it, __parsec_get_next_task(); the loops that call them
@@ -233,8 +238,6 @@ extern struct parsec_sched_module_s *parsec_current_scheduler;
  * scheduling loop, possibly for as long as the device has work, so it does not
  * hold decrements while it does (parsec_taskpool_nb_tasks_stop_deferring()).
  */
-#define PARSEC_NB_TASKS_DEFER_MAX 64
-
 /**
  * Get the next task to execute: the one this stream parked in es->next_task, or
  * else one from the scheduler. A stream that finds none publishes the
@@ -265,7 +268,10 @@ static inline void parsec_taskpool_nb_tasks_flush(parsec_execution_stream_t *es)
 
 static inline void parsec_taskpool_nb_tasks_done(parsec_execution_stream_t *es, parsec_taskpool_t *tp)
 {
-    if( NULL == es || !es->nb_tasks_defer_ok || !tp->tdm.module->nb_tasks_ends_taskpool ) {
+    int32_t defer_max;
+
+    if( NULL == es || !es->nb_tasks_defer_ok || !tp->tdm.module->nb_tasks_ends_taskpool ||
+        0 == (defer_max = es->virtual_process->parsec_context->config.nb_tasks_defer_max) ) {
         tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
         return;
     }
@@ -273,7 +279,7 @@ static inline void parsec_taskpool_nb_tasks_done(parsec_execution_stream_t *es, 
         parsec_taskpool_nb_tasks_flush(es);
         es->nb_tasks_deferred_tp = tp;
     }
-    if( --es->nb_tasks_deferred <= -PARSEC_NB_TASKS_DEFER_MAX )
+    if( --es->nb_tasks_deferred <= -defer_max )
         parsec_taskpool_nb_tasks_flush(es);
 }
 

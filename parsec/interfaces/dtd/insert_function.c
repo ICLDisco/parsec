@@ -785,7 +785,7 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
      * invoked by those tasks. The frames blocked here, this one included, are
      * not counted against the threshold (see above). Count the task-count
      * decrements this stream keeps, or it would run up to
-     * PARSEC_NB_TASKS_DEFER_MAX tasks past the threshold before going back to
+     * runtime_nb_tasks_defer_max tasks past the threshold before going back to
      * inserting.
      */
     while(parsec_taskpool_nb_tasks_seen(es, tp) > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {

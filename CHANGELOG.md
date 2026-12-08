@@ -24,10 +24,12 @@ Unreleased
    atomic operation per task: when it is about to run a task of another
    taskpool, when it finds no task, when a thread leaves
    `parsec_taskpool_test()`, `parsec_taskpool_wait()` or the DTD insertion
-   window, and after 64 decrements (`PARSEC_NB_TASKS_DEFER_MAX`). A DTD task
-   inserted by a stream that holds decrements for its taskpool cancels one
-   instead of adding one. Only termination detectors that advertise it
-   (`nb_tasks_ends_taskpool`: `local` and `fourcounter`) are affected.
+   window, and after 64 decrements. The MCA parameter
+   `runtime_nb_tasks_defer_max` changes that number, and 0 turns the batching
+   off. A DTD task inserted by a stream that holds decrements for its taskpool
+   cancels one instead of adding one. Only termination detectors that
+   advertise it (`nb_tasks_ends_taskpool`: `local` and `fourcounter`) are
+   affected.
 
 ### Changed
 
@@ -43,13 +45,16 @@ Unreleased
    buffers are not pinned (`PARSEC_ARENA_AUTO` uses the default allocator): an
    application that needs pinned receive buffers must use its own arena.
  - Runtime: the task count of a taskpool (`tp->nb_tasks`) may be higher than
-   the number of live tasks, by up to 64 per execution stream, while streams
-   hold decrements; it is never lower. A taskpool is detected as terminated
+   the number of live tasks, by up to `runtime_nb_tasks_defer_max` (64 by
+   default) per execution stream, while streams hold decrements; it is never
+   lower. A taskpool is detected as terminated
    as soon as every stream has published its decrements, which happens at the
    latest when the streams run out of tasks.
  - Runtime (ABI): `parsec_execution_stream_t` has three new fields
    (`nb_tasks_deferred_tp`, `nb_tasks_deferred`, `nb_tasks_defer_ok`), and
-   `parsec_termdet_base_module_1_0_0_t` a trailing `nb_tasks_ends_taskpool`.
+   `parsec_termdet_base_module_1_0_0_t` a trailing `nb_tasks_ends_taskpool`;
+   `parsec_context_t` has a `config` (`parsec_context_config_t`) holding the
+   settings read from the MCA parameters when the context is created.
    The termdet framework version is 2.1.0: components declare
    `PARSEC_TERMDET_BASE_VERSION_2_1_0`, and `PARSEC_TERMDET_BASE_VERSION_2_0_0`
    is gone. A module that leaves the new field out keeps today's behavior

@@ -11,6 +11,10 @@ parsec_addtest_cmd(runtime/nb_tasks/complete_outside_loop ${SHM_TEST_CMD_LIST} r
 set_tests_properties(runtime/nb_tasks/complete_outside_loop PROPERTIES TIMEOUT 120)
 parsec_addtest_cmd(runtime/nb_tasks/recursive_completion ${SHM_TEST_CMD_LIST} runtime/nb_tasks/recursive_completion)
 set_tests_properties(runtime/nb_tasks/recursive_completion PROPERTIES TIMEOUT 120)
+parsec_addtest_cmd(runtime/nb_tasks/defer_max_param ${SHM_TEST_CMD_LIST} runtime/nb_tasks/defer_max_param)
+parsec_addtest_cmd(runtime/nb_tasks/defer_max_param:off ${SHM_TEST_CMD_LIST} runtime/nb_tasks/defer_max_param --mca runtime_nb_tasks_defer_max 0)
+parsec_addtest_cmd(runtime/nb_tasks/defer_max_param:4 ${SHM_TEST_CMD_LIST} runtime/nb_tasks/defer_max_param --mca runtime_nb_tasks_defer_max 4)
+set_tests_properties(runtime/nb_tasks/defer_max_param runtime/nb_tasks/defer_max_param:off runtime/nb_tasks/defer_max_param:4 PROPERTIES TIMEOUT 120)
 if( PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER )
   parsec_addtest_cmd(runtime/nb_tasks/gpu_manager_hold:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
                      runtime/nb_tasks/gpu_manager_hold --require-gpu --mca device_cuda_enabled 1 --mca device cuda)

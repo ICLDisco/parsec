@@ -26,6 +26,10 @@ parsec_addtest_executable(C recursive_completion)
 target_ptg_sources(recursive_completion PRIVATE "recursive_completion.jdf")
 target_link_libraries(recursive_completion PRIVATE tests_common tests_runtime_common)
 
+parsec_addtest_executable(C defer_max_param)
+target_ptg_sources(defer_max_param PRIVATE "defer_max_param.jdf")
+target_link_libraries(defer_max_param PRIVATE tests_common tests_runtime_common)
+
 if( PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER )
   parsec_addtest_executable(C gpu_manager_hold SOURCES gpu_manager_hold.c gpu_manager_hold_kernels.cu)
   target_link_libraries(gpu_manager_hold PRIVATE tests_common tests_runtime_common)
