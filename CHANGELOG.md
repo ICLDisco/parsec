@@ -49,7 +49,10 @@ Unreleased
    default) per execution stream, while streams hold decrements; it is never
    lower. A taskpool is detected as terminated
    as soon as every stream has published its decrements, which happens at the
-   latest when the streams run out of tasks.
+   latest when the streams run out of tasks. A DTD thread that waits for the task
+   count to reach `dtd_threshold_size` (the insertion window) may therefore go
+   back to inserting later than that size says, never sooner; lower
+   `runtime_nb_tasks_defer_max` for a small threshold with many workers.
  - Runtime (ABI): `parsec_execution_stream_t` has three new fields
    (`nb_tasks_deferred_tp`, `nb_tasks_deferred`, `nb_tasks_defer_ok`), and
    `parsec_termdet_base_module_1_0_0_t` a trailing `nb_tasks_ends_taskpool`;

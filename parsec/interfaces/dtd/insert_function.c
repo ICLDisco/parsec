@@ -633,7 +633,15 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_dtd_taskpool_t, parsec_taskpool_t,
  *                                          size up to which the master
  *                                          thread will wait before going
  *                                          back and inserting task into the
- *                                          engine.
+ *                                          engine. The count includes the
+ *                                          task-count decrements that the
+ *                                          other execution streams hold
+ *                                          (runtime_nb_tasks_defer_max, up
+ *                                          to that value minus one per
+ *                                          stream): the master thread may
+ *                                          go back to inserting a little
+ *                                          later than this size says, never
+ *                                          sooner.
  * @ingroup DTD_INTERFACE
  */
 static void
@@ -666,7 +674,11 @@ parsec_dtd_lazy_init(void)
 
     /* Registering mca param for threshold size */
     (void)parsec_mca_param_reg_int_name("dtd", "threshold_size",
-                                        "Registers the supplied size overriding the default size of threshold size",
+                                        "Registers the supplied size overriding the default size of threshold size. "
+                                        "The count the inserting thread waits on includes the task-count decrements the "
+                                        "other execution streams hold (up to runtime_nb_tasks_defer_max - 1 each): it may "
+                                        "resume inserting later than this size says, never sooner. "
+                                        "Lower runtime_nb_tasks_defer_max (0 disables) with a small threshold and many workers.",
                                         false, false, parsec_dtd_threshold_size, &parsec_dtd_threshold_size);
 
     /* Registering mca param for threshold size */
@@ -734,6 +746,15 @@ extern int __parsec_task_progress(parsec_execution_stream_t *es,
  * threshold (see parsec_dtd_threshold_size). It goes back to inserting task
  * once the number of pending tasks in the engine reaches the
  * threshold size.
+ *
+ * The count it waits on is the published one, minus the decrements the stream
+ * of this thread holds (parsec_taskpool_nb_tasks_seen()). The other streams
+ * hold up to runtime_nb_tasks_defer_max - 1 decrements each, which they publish
+ * when they run out of tasks, switch taskpool or reach that limit. So the
+ * thread may go back to inserting later than the threshold says, by at most
+ * that many tasks per busy stream, and never sooner: the window still bounds
+ * the number of pending tasks. A small threshold with many workers may want a
+ * smaller runtime_nb_tasks_defer_max (0 turns the batching off).
  *
  * A task that inserts tasks also comes here, inside its body, and the tasks it
  * runs here may insert tasks and come here again, lower in the same stack or
