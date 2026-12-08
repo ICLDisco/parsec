@@ -30,6 +30,7 @@
 
 #include "parsec/parsec_config.h"
 #include "parsec/constants.h"
+#include <stdint.h>
 
 BEGIN_C_DECLS
 
@@ -57,6 +58,18 @@ PARSEC_DECLSPEC int parsec_config_delete(parsec_config_t *config, const char *ke
  * freed. Returns PARSEC_ERR_NOT_FOUND if the key is not set.
  */
 PARSEC_DECLSPEC int parsec_config_get(const parsec_config_t *config, const char *key, const char **value);
+
+/**
+ * Set a key to a value as wide as a pointer, like the handle of a communicator: it is
+ * kept as its decimal text, which is what the MCA parameters of that type read.
+ */
+PARSEC_DECLSPEC int parsec_config_set_intptr(parsec_config_t *config, const char *key, intptr_t value);
+
+/**
+ * Get the value of a key as an intptr_t. Returns PARSEC_ERR_NOT_FOUND if the key is not
+ * set, and PARSEC_ERR_BAD_PARAM if its value is not an integer that fits.
+ */
+PARSEC_DECLSPEC int parsec_config_get_intptr(const parsec_config_t *config, const char *key, intptr_t *value);
 
 /** Get the number of keys set. */
 PARSEC_DECLSPEC int parsec_config_get_nkeys(const parsec_config_t *config, int *nkeys);

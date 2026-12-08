@@ -39,6 +39,15 @@ Unreleased
    synonyms (`mca_sched`, not `sched`). The devices and the termination
    detectors are chosen process-wide, and the configuration does not apply to
    them.
+ - `runtime_comm_ctx` selects the communication context of a context, an
+   `MPI_Comm` for the MPI engine, before `parsec_init_config()` instead of
+   `parsec_remote_dep_set_ctx()` after it: a context can be created on a
+   communicator that is not `MPI_COMM_WORLD`, by the processes of that
+   communicator only. `parsec_config_set_intptr()` and
+   `parsec_config_get_intptr()` hold such a value, and the MCA parameters
+   gain the integer type as wide as a pointer, `PARSEC_MCA_PARAM_TYPE_INTPTRT`
+   (`parsec_mca_param_reg_intptr_name()`, `parsec_mca_param_lookup_intptr()`,
+   `parsec_mca_param_set_intptr()`), written in decimal or hexadecimal.
  - A key of a configuration that is not the name of a registered MCA parameter,
    or a value that does not fit its parameter, is ignored with a warning, once
    the components registered theirs when the context is created, and at each

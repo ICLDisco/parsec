@@ -571,6 +571,11 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
         parsec_mca_param_reg_int_name("runtime", "num_cores",
                                       "Maximum number of processing resources PaRSEC may use (-1 uses all available resources).",
                                       false, false, max_number_of_cores, &max_number_of_cores);
+    parsec_mca_param_reg_intptr_name("runtime", "comm_ctx",
+                                     "The communication context the runtime uses, instead of the default one: for the MPI"
+                                     " communication engine, an MPI_Comm as an integer, which the engine duplicates"
+                                     " (-1: the default communicator, a duplicate of MPI_COMM_WORLD).",
+                                     false, false, -1, NULL);
     /* What the keys of the configuration give to the MCA parameters, for this context and its
      * taskpools. The components did not register their parameters yet: no warning, it is
      * built again once they did. The configuration of this context overrides the MCA value. */
@@ -2238,6 +2243,20 @@ parsec_taskpool_set_priority( parsec_taskpool_t* tp, int32_t new_priority )
     return old_priority;
 }
 
+int parsec_context_get_comm_ctx_request( const parsec_context_t* context, intptr_t* comm_ctx )
+{
+    intptr_t requested = -1;
+    int index = parsec_mca_param_find("runtime", NULL, "comm_ctx");
+
+    if( (index < 0) ||
+        (PARSEC_SUCCESS != parsec_mca_overlay_lookup_intptr(context->overlay, index, &requested)) ||
+        (-1 == requested) ) {
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    *comm_ctx = requested;
+    return PARSEC_SUCCESS;
+}
+
 const parsec_mca_overlay_t* parsec_taskpool_get_overlay( const parsec_taskpool_t* tp )
 {
     if( NULL != tp->overlay ) {
@@ -2423,6 +2442,13 @@ void parsec_taskpool_sync_ids_context( intptr_t comm )
  * id at all ranks. */
 void parsec_taskpool_sync_ids( void )
 {
+#if defined(DISTRIBUTED)
+    /* The processes of the context, which are not always all of them */
+    if( (NULL != parsec_ce.parsec_context) && (-1 != parsec_ce.parsec_context->comm_ctx) ) {
+        parsec_taskpool_sync_ids_context( parsec_ce.parsec_context->comm_ctx );
+        return;
+    }
+#endif  /* defined(DISTRIBUTED) */
 #if defined(DISTRIBUTED) && defined(PARSEC_HAVE_MPI)
   parsec_taskpool_sync_ids_context( (intptr_t)MPI_COMM_WORLD );
 #else

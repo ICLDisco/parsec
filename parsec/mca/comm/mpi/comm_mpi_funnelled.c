@@ -904,18 +904,35 @@ mpi_funnelled_init(parsec_context_t *context)
      * where this backend initialized MPI on behalf of parsec_init().
      */
     if( -1 == context->comm_ctx ) {
-        MPI_Comm comm;
+        MPI_Comm comm, source = MPI_COMM_WORLD;
+        intptr_t requested;
+
+        /* The user can ask for a communicator in the configuration of the context
+         * (the key runtime_comm_ctx), to run on a subset of the processes. */
+        if( PARSEC_SUCCESS == parsec_context_get_comm_ctx_request(context, &requested) ) {
+            source = (MPI_Comm)requested;
+            if( mpi_funnelled_initialized_mpi || (MPI_COMM_NULL == source) ) {
+                context->nb_nodes = 1;
+                parsec_communication_engine_up = -1;
+                parsec_fatal("The communicator given with runtime_comm_ctx is not usable: %s.\n",
+                             mpi_funnelled_initialized_mpi ? "the application has to initialize MPI itself to create it"
+                                                           : "it is MPI_COMM_NULL");
+                return NULL;
+            }
+        }
 
         /*
          * Keep PaRSEC isolated from application-level MPI communicator changes.
-         * Even when the MPI backend initialized MPI itself, MPI_COMM_WORLD is
-         * duplicated before being stored in the PaRSEC context.
+         * Even when the MPI backend initialized MPI itself, the communicator
+         * (MPI_COMM_WORLD, unless the user gave another one) is duplicated
+         * before being stored in the PaRSEC context.
          */
-        rc = MPI_Comm_dup(MPI_COMM_WORLD, &comm);
+        rc = MPI_Comm_dup(source, &comm);
         if( MPI_SUCCESS != rc ) {
             context->nb_nodes = 1;
             parsec_communication_engine_up = -1;
-            parsec_fatal("PaRSEC failed to duplicate MPI_COMM_WORLD for the MPI communication backend.\n");
+            parsec_fatal("PaRSEC failed to duplicate %s for the MPI communication backend.\n",
+                         (MPI_COMM_WORLD == source) ? "MPI_COMM_WORLD" : "the communicator given with runtime_comm_ctx");
             return NULL;
         }
         context->comm_ctx = (intptr_t)comm;

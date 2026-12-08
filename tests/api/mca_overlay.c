@@ -5,7 +5,7 @@
 /* Coverage for the overlay a configuration makes over the MCA parameters: what a
  * lookup returns from the overlay, from its parent and from the parameter itself, how
  * the values are parsed, what is left out, and that the indices of the parameters are
- * packed. It registers three parameters of its own, one of each type.
+ * packed. It registers four parameters of its own, one of each type.
  *
  * Usage: mca_overlay [nowarn|warnkey|warnvalue]
  *
@@ -56,6 +56,13 @@ static int register_string(void)
                                             false, false, "default", &default_string);
 }
 
+static intptr_t default_intptr = 11;
+static int register_intptr(void)
+{
+    return parsec_mca_param_reg_intptr_name("test", "overlay_intptr", "A handle-sized integer of the overlay test",
+                                            false, false, 11, &default_intptr);
+}
+
 static parsec_config_t *config_with(const char *key, const char *value)
 {
     parsec_config_t *config = NULL;
@@ -78,6 +85,13 @@ static size_t sizet_of(const parsec_mca_overlay_t *overlay, int index)
     return value;
 }
 
+static intptr_t intptr_of(const parsec_mca_overlay_t *overlay, int index)
+{
+    intptr_t value = 0;
+    CHECK(PARSEC_SUCCESS == parsec_mca_overlay_lookup_intptr(overlay, index, &value));
+    return value;
+}
+
 /* Compares the string, and frees it */
 static int string_is(const parsec_mca_overlay_t *overlay, int index, const char *expected)
 {
@@ -94,13 +108,14 @@ int main(int argc, char **argv)
     parsec_context_t *parsec;
     parsec_mca_overlay_t *overlay = NULL, *parent = NULL;
     parsec_config_t *config;
-    int index_int, index_sizet, index_string, count;
+    int index_int, index_sizet, index_string, index_intptr, count;
 
     CHECK(NULL != (parsec = parsec_init(1, NULL, NULL)));
     index_int = register_int();
     index_sizet = register_sizet();
     index_string = register_string();
-    CHECK((index_int >= 0) && (index_sizet >= 0) && (index_string >= 0));
+    index_intptr = register_intptr();
+    CHECK((index_int >= 0) && (index_sizet >= 0) && (index_string >= 0) && (index_intptr >= 0));
 
     if( argc > 1 ) {
         const char *key, *value;
@@ -125,9 +140,10 @@ int main(int argc, char **argv)
     /* The indices are packed: the parameters of a registry are in an array of its size, and
      * registering again does not move them */
     count = parsec_mca_param_count();
-    CHECK((index_int < count) && (index_sizet < count) && (index_string < count));
+    CHECK((index_int < count) && (index_sizet < count) && (index_string < count) && (index_intptr < count));
     CHECK(index_int + 1 == index_sizet);
     CHECK(index_sizet + 1 == index_string);
+    CHECK(index_string + 1 == index_intptr);
     CHECK(index_int == register_int());
     CHECK(count == parsec_mca_param_count());
 
@@ -135,6 +151,7 @@ int main(int argc, char **argv)
     CHECK(5 == int_of(NULL, index_int));
     CHECK(7 == sizet_of(NULL, index_sizet));
     CHECK(string_is(NULL, index_string, "default"));
+    CHECK(11 == intptr_of(NULL, index_intptr));
     CHECK(!parsec_mca_overlay_is_set(NULL, index_int));
     CHECK(PARSEC_SUCCESS == parsec_mca_overlay_create(NULL, "the test", 0, &overlay));
     CHECK(NULL == overlay);
@@ -146,12 +163,14 @@ int main(int argc, char **argv)
     CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_int", "0x10"));
     CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_sizet", "4096"));
     CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_string", "from the object"));
+    CHECK(PARSEC_SUCCESS == parsec_config_set_intptr(config, "test_overlay_intptr", (intptr_t)-3));
     CHECK(PARSEC_SUCCESS == parsec_config_set(config, "no_such_parameter", "1"));
     CHECK(PARSEC_SUCCESS == parsec_mca_overlay_create(config, "the test", 0, &overlay));
     CHECK(NULL != overlay);
     CHECK(16 == int_of(overlay, index_int));
     CHECK(4096 == sizet_of(overlay, index_sizet));
     CHECK(string_is(overlay, index_string, "from the object"));
+    CHECK(-3 == intptr_of(overlay, index_intptr));
     CHECK(parsec_mca_overlay_is_set(overlay, index_int));
     /* The parameters are not touched */
     CHECK(5 == int_of(NULL, index_int));
@@ -165,6 +184,8 @@ int main(int argc, char **argv)
         size_t number = 0;
         CHECK(PARSEC_SUCCESS != parsec_mca_overlay_lookup_string(overlay, index_int, &text));
         CHECK(PARSEC_SUCCESS != parsec_mca_overlay_lookup_sizet(overlay, index_string, &number));
+        CHECK(PARSEC_SUCCESS != parsec_mca_overlay_lookup_intptr(overlay, index_int, &(intptr_t){0}));
+        CHECK(PARSEC_SUCCESS != parsec_mca_overlay_lookup_int(overlay, index_intptr, &(int){0}));
     }
     parsec_mca_overlay_destroy(&overlay);
     CHECK(NULL == overlay);
@@ -186,7 +207,35 @@ int main(int argc, char **argv)
     CHECK(5 == int_of(overlay, index_int));
     CHECK(7 == sizet_of(overlay, index_sizet));
     parsec_mca_overlay_destroy(&overlay);
+    /* An integer as wide as a pointer: decimal or hexadecimal, negative or not; what does not fit is left out */
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_intptr", "0x7fffffff"));
+    CHECK(PARSEC_SUCCESS == parsec_mca_overlay_create(config, "the test", 0, &overlay));
+    CHECK(0x7fffffff == intptr_of(overlay, index_intptr));
+    parsec_mca_overlay_destroy(&overlay);
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_intptr", "12 and more"));
+    CHECK(PARSEC_SUCCESS == parsec_mca_overlay_create(config, "the test", 0, &overlay));
+    CHECK(11 == intptr_of(overlay, index_intptr));
+    CHECK(!parsec_mca_overlay_is_set(overlay, index_intptr));
+    parsec_mca_overlay_destroy(&overlay);
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "test_overlay_intptr", "99999999999999999999999"));
+    CHECK(PARSEC_SUCCESS == parsec_mca_overlay_create(config, "the test", 0, &overlay));
+    CHECK(11 == intptr_of(overlay, index_intptr));
+    parsec_mca_overlay_destroy(&overlay);
     CHECK(PARSEC_SUCCESS == parsec_config_free(&config));
+
+    /* The parameter itself: set and unset, and the value an environment variable gives */
+    CHECK(PARSEC_SUCCESS == parsec_mca_param_set_intptr(index_intptr, (intptr_t)-7));
+    CHECK(-7 == intptr_of(NULL, index_intptr));
+    CHECK(PARSEC_SUCCESS == parsec_mca_param_unset(index_intptr));
+    CHECK(11 == intptr_of(NULL, index_intptr));
+    {
+        intptr_t from_env = 0;
+        CHECK(0 == setenv("PARSEC_MCA_test_overlay_envptr", "0x20", 1));
+        CHECK(parsec_mca_param_reg_intptr_name("test", "overlay_envptr", "Given by the environment",
+                                               false, false, 1, &from_env) >= 0);
+        CHECK(0x20 == from_env);
+        unsetenv("PARSEC_MCA_test_overlay_envptr");
+    }
 
     /* The lookup goes from the overlay to its parent, then to the parameter */
     config = config_with("test_overlay_int", "1");

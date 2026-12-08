@@ -6,7 +6,10 @@
 #include "parsec/constants.h"
 #include "parsec/utils/kv_config.h"
 
+#include <errno.h>
+#include <inttypes.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -243,6 +246,38 @@ int parsec_config_get(const parsec_config_t *config, const char *key, const char
         return PARSEC_ERR_NOT_FOUND;
     }
     *value = config->store->entries[index].value;
+    return PARSEC_SUCCESS;
+}
+
+int parsec_config_set_intptr(parsec_config_t *config, const char *key, intptr_t value)
+{
+    char text[32];
+
+    snprintf(text, sizeof(text), "%" PRIdPTR, value);
+    return parsec_config_set(config, key, text);
+}
+
+int parsec_config_get_intptr(const parsec_config_t *config, const char *key, intptr_t *value)
+{
+    const char *text = NULL;
+    char *end;
+    long long parsed;
+    int rc;
+
+    if( NULL == value ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    rc = parsec_config_get(config, key, &text);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    errno = 0;
+    parsed = strtoll(text, &end, 0);
+    if( (end == text) || ('\0' != *end) || (ERANGE == errno) ||
+        (parsed < (long long)INTPTR_MIN) || (parsed > (long long)INTPTR_MAX) ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    *value = (intptr_t)parsed;
     return PARSEC_SUCCESS;
 }
 

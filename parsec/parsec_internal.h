@@ -200,6 +200,15 @@ PARSEC_DECLSPEC const struct parsec_mca_overlay_s *
 parsec_taskpool_get_overlay(const parsec_taskpool_t *tp);
 
 /**
+ * The communication context the user asked for the context, through the key runtime_comm_ctx
+ * of its configuration (or the MCA parameter): what the communication engine uses in place of
+ * its default one, which it duplicates, like parsec_remote_dep_set_ctx() does. Returns
+ * PARSEC_ERR_NOT_FOUND, and leaves comm_ctx alone, if there is none.
+ */
+PARSEC_DECLSPEC int
+parsec_context_get_comm_ctx_request(const struct parsec_context_s *context, intptr_t *comm_ctx);
+
+/**
  * Called when a taskpool is added to a context, before its on_enqueue callback: links the
  * overlay of the taskpool to the one of the context, and takes from them what the runtime
  * decides for every taskpool (the topology of its broadcasts).

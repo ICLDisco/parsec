@@ -27,6 +27,7 @@
 #undef NDEBUG
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <pthread.h>
 
@@ -57,6 +58,46 @@ static int count_of(const parsec_config_t *config)
     return nkeys;
 }
 
+/* A value as wide as a pointer, like the handle of a communicator, is kept as its text */
+static void test_intptr(void)
+{
+    parsec_config_t *config = NULL;
+    intptr_t value = 1;
+
+    CHECK(PARSEC_SUCCESS == parsec_config_create(&config));
+    CHECK(PARSEC_ERR_NOT_FOUND == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(1 == value);
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_get_intptr(config, "handle", NULL));
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_set_intptr(config, NULL, 1));
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_set_intptr(NULL, "handle", 1));
+
+    CHECK(PARSEC_SUCCESS == parsec_config_set_intptr(config, "handle", (intptr_t)-42));
+    CHECK(0 == strcmp("-42", value_of(config, "handle")));
+    CHECK(PARSEC_SUCCESS == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(-42 == value);
+    CHECK(PARSEC_SUCCESS == parsec_config_set_intptr(config, "handle", INTPTR_MAX));
+    CHECK(PARSEC_SUCCESS == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(INTPTR_MAX == value);
+    CHECK(PARSEC_SUCCESS == parsec_config_set_intptr(config, "handle", INTPTR_MIN));
+    CHECK(PARSEC_SUCCESS == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(INTPTR_MIN == value);
+    CHECK(1 == count_of(config));  /* the same key */
+
+    /* Text that was set as text is read too, in hexadecimal as well; what is not a number is refused */
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "handle", "0x44000000"));
+    CHECK(PARSEC_SUCCESS == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(0x44000000 == value);
+    value = 5;
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "handle", "oops"));
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "handle", "12 and more"));
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(PARSEC_SUCCESS == parsec_config_set(config, "handle", "99999999999999999999999"));
+    CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_get_intptr(config, "handle", &value));
+    CHECK(5 == value);
+    CHECK(PARSEC_SUCCESS == parsec_config_free(&config));
+}
+
 static void test_store(void)
 {
     parsec_config_t *config = NULL, *shared = NULL, *later = NULL;
@@ -64,6 +105,7 @@ static void test_store(void)
     const char *shared_before, *config_after;
 
     CHECK(PARSEC_ERR_BAD_PARAM == parsec_config_create(NULL));
+    test_intptr();
     CHECK(PARSEC_SUCCESS == parsec_config_create(&config));
     CHECK(0 == count_of(config));
     CHECK(NULL == value_of(config, "a"));

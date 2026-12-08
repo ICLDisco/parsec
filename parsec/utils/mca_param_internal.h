@@ -37,6 +37,7 @@
 #include "parsec/constants.h"
 #include "parsec/class/parsec_object.h"
 #include "parsec/utils/mca_param.h"
+#include <stdint.h>
 #include "parsec/class/list.h"
 
 BEGIN_C_DECLS
@@ -51,6 +52,8 @@ typedef union {
     int intval;
     /** SIZE_T value */
     size_t sizetval;
+    /** INTPTR_T value */
+    intptr_t intptrval;
     /** String value */
     char *stringval;
 } parsec_mca_param_storage_t;

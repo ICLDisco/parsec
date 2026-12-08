@@ -61,6 +61,14 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(api/init_fini:mp ${MPI_TEST_CMD_LIST} 4 api/init_fini)
   parsec_addtest_cmd(api/compose:mp ${MPI_TEST_CMD_LIST} 4 api/compose)
   parsec_addtest_cmd(api/operator:mp ${MPI_TEST_CMD_LIST} 4 api/operator)
+  # The context runs on the communicator of its configuration, which is not MPI_COMM_WORLD
+  parsec_addtest_cmd(api/comm_ctx:group ${MPI_TEST_CMD_LIST} 4 api/comm_ctx group)
+  parsec_addtest_cmd(api/comm_ctx:self ${MPI_TEST_CMD_LIST} 4 api/comm_ctx self)
+  parsec_addtest_cmd(api/comm_ctx:string ${MPI_TEST_CMD_LIST} 4 api/comm_ctx string)
+  parsec_addtest_cmd(api/comm_ctx:bad ${MPI_TEST_CMD_LIST} 4 api/comm_ctx bad)
+  set_tests_properties(api/comm_ctx:bad PROPERTIES
+    PASS_REGULAR_EXPRESSION "value `not a communicator` of the key `runtime_comm_ctx` of the configuration of the context is not valid for this MCA parameter"
+    FAIL_REGULAR_EXPRESSION "check failed")
 endif( MPI_C_FOUND )
 
 parsec_addtest_cmd(api/taskpool_free_unenqueued ${SHM_TEST_CMD_LIST} api/taskpool_free_unenqueued)

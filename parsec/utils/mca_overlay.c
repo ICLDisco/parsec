@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +21,7 @@ typedef struct parsec_mca_overlay_slot_s {
     union {
         int    int_value;
         size_t sizet_value;
+        intptr_t intptr_value;
         char  *string_value;
     } value;
 } parsec_mca_overlay_slot_t;
@@ -65,6 +67,17 @@ static int overlay_parse(parsec_mca_overlay_slot_t *slot, parsec_mca_param_type_
             return 0;
         }
         slot->value.sizet_value = (size_t)parsed;
+        break;
+    }
+    case PARSEC_MCA_PARAM_TYPE_INTPTRT: {
+        long long parsed;
+        errno = 0;
+        parsed = strtoll(text, &end, 0);
+        if( (end == text) || ('\0' != *end) || (ERANGE == errno) ||
+            (parsed < (long long)INTPTR_MIN) || (parsed > (long long)INTPTR_MAX) ) {
+            return 0;
+        }
+        slot->value.intptr_value = (intptr_t)parsed;
         break;
     }
     case PARSEC_MCA_PARAM_TYPE_STRING:
@@ -150,7 +163,9 @@ int parsec_mca_overlay_create(const parsec_config_t *config, const char *owner,
         if( !overlay_parse(&built->slots[index], type, text) && warn ) {
             parsec_warning("The value `%s` of the key `%s` of the configuration of %s is not valid for this MCA parameter, "
                            "which is %s.\n", text, key, owner,
-                           (PARSEC_MCA_PARAM_TYPE_INT == type) ? "an integer" : "an unsigned integer");
+                           (PARSEC_MCA_PARAM_TYPE_INT == type) ? "an integer" :
+                           (PARSEC_MCA_PARAM_TYPE_INTPTRT == type) ? "an integer as wide as a pointer" :
+                           "an unsigned integer");
         }
     }
     *overlay = built;
@@ -205,6 +220,20 @@ int parsec_mca_overlay_lookup_sizet(const parsec_mca_overlay_t *overlay, int ind
         return PARSEC_ERR_BAD_PARAM;
     }
     *value = slot->value.sizet_value;
+    return PARSEC_SUCCESS;
+}
+
+int parsec_mca_overlay_lookup_intptr(const parsec_mca_overlay_t *overlay, int index, intptr_t *value)
+{
+    const parsec_mca_overlay_slot_t *slot = overlay_find(overlay, index);
+
+    if( NULL == slot ) {
+        return parsec_mca_param_lookup_intptr(index, value);
+    }
+    if( PARSEC_MCA_PARAM_TYPE_INTPTRT != slot->type ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    *value = slot->value.intptr_value;
     return PARSEC_SUCCESS;
 }
 

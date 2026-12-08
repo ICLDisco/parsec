@@ -232,6 +232,14 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[]);
  * The devices ("mca_device") and the termination detectors are chosen once for
  * the process, and are not affected.
  *
+ * The key "runtime_comm_ctx" gives the communication context of the context: with
+ * the MPI communication engine, an MPI_Comm, set with parsec_config_set_intptr().
+ * The context then spans the processes of that communicator, rather than the ones
+ * of MPI_COMM_WORLD, and only those have to call parsec_init_config(). The engine
+ * duplicates the communicator, as parsec_remote_dep_set_ctx() does: the application
+ * keeps its own, and can free it once the context is created. MPI has to be
+ * initialized by the application, since a communicator cannot exist before.
+ *
  * Once the runtime is up, each key is compared with the MCA parameters then
  * registered. A key that is the name of none is ignored, with a warning, and
  * so is a value that does not fit the type of its parameter (an integer, for
@@ -692,9 +700,10 @@ void parsec_taskpool_sync_ids_context( intptr_t comm );
  *
  * @details
  *  Globally synchronize taskpool IDs so that next register generates the same
- *  id at all ranks. This is a collective over the communication object
- *  associated with PaRSEC, and can be used to resolve discrepancies introduced by
- *  taskpools not registered over all ranks.
+ *  id at all ranks of the context. This is a collective over the communication
+ *  object of the context (the one given with `runtime_comm_ctx`, if any), and can
+ *  be used to resolve discrepancies introduced by taskpools not registered over
+ *  all ranks.
 */
 void parsec_taskpool_sync_ids(void);
 

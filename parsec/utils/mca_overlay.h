@@ -7,6 +7,7 @@
 
 #include "parsec/parsec_config.h"
 #include "parsec/utils/kv_config.h"
+#include <stdint.h>
 
 BEGIN_C_DECLS
 
@@ -86,6 +87,7 @@ PARSEC_DECLSPEC int parsec_mca_overlay_is_set(const parsec_mca_overlay_t *overla
  */
 PARSEC_DECLSPEC int parsec_mca_overlay_lookup_int(const parsec_mca_overlay_t *overlay, int index, int *value);
 PARSEC_DECLSPEC int parsec_mca_overlay_lookup_sizet(const parsec_mca_overlay_t *overlay, int index, size_t *value);
+PARSEC_DECLSPEC int parsec_mca_overlay_lookup_intptr(const parsec_mca_overlay_t *overlay, int index, intptr_t *value);
 PARSEC_DECLSPEC int parsec_mca_overlay_lookup_string(const parsec_mca_overlay_t *overlay, int index, char **value);
 
 END_C_DECLS

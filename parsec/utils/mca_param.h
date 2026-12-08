@@ -55,6 +55,7 @@
 #if defined(PARSEC_HAVE_STDBOOL_H)
 #include <stdbool.h>
 #endif  /* defined(PARSEC_HAVE_STDBOOL_H) */
+#include <stdint.h>
 #include "parsec/class/list.h"
 
 #include "parsec/constants.h"
@@ -71,6 +72,8 @@ typedef enum {
     PARSEC_MCA_PARAM_TYPE_SIZET,
     /** The parameter is of type string. */
     PARSEC_MCA_PARAM_TYPE_STRING,
+    /** The parameter is of type intptr_t: an integer as wide as a pointer, like an opaque handle. */
+    PARSEC_MCA_PARAM_TYPE_INTPTRT,
 
     /** Maximum parameter type. */
     PARSEC_MCA_PARAM_TYPE_MAX
@@ -269,6 +272,29 @@ PARSEC_DECLSPEC int parsec_mca_param_recache_files(void);
                                 size_t *current_value);
 
 /**
+ * Register an intptr_t MCA parameter that is not associated with a
+ * component.
+ *
+ * An intptr_t is the type of the values that are as wide as a pointer, and
+ * that the runtime treats as opaque, like the handle of a communicator. The
+ * value is written as an integer, in decimal or, with a leading 0x, in
+ * hexadecimal, wherever a parameter can be set (the environment, a file,
+ * --mca).
+ *
+ * The arguments and the return value are the ones of
+ * parsec_mca_param_reg_int_name(), with an intptr_t default and current value.
+ * Use parsec_mca_param_lookup_intptr() to retrieve the value afterwards.
+ */
+ PARSEC_DECLSPEC int
+ parsec_mca_param_reg_intptr_name(const char *type,
+                                 const char *param_name,
+                                 const char *help_msg,
+                                 bool internal,
+                                 bool read_only,
+                                 intptr_t default_value,
+                                 intptr_t *current_value);
+
+/**
  * Register a string MCA parameter that is not associated with a
  * component.
  *
@@ -393,6 +419,11 @@ PARSEC_DECLSPEC int parsec_mca_param_lookup_int(int index, int *value);
 PARSEC_DECLSPEC int parsec_mca_param_lookup_sizet(int index, size_t *value);
 
 /**
+ * Look up an intptr_t MCA parameter, like parsec_mca_param_lookup_sizet().
+ */
+PARSEC_DECLSPEC int parsec_mca_param_lookup_intptr(int index, intptr_t *value);
+
+/**
  * Look up a string MCA parameter.
  *
  * @param index Index previous returned from
@@ -477,6 +508,12 @@ PARSEC_DECLSPEC int parsec_mca_param_set_int(int index, int value);
  * last "set" value is replaced with the newest value.
  */
 PARSEC_DECLSPEC int parsec_mca_param_set_sizet(int index, size_t value);
+
+/**
+ * Set an intptr_t value on the MCA parameter indicated by index, like
+ * parsec_mca_param_set_sizet().
+ */
+PARSEC_DECLSPEC int parsec_mca_param_set_intptr(int index, intptr_t value);
 
 /**
  * Sets an "override" value for an string MCA parameter.
