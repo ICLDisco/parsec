@@ -193,14 +193,20 @@ static int parsec_cuda_all_devices_attached(parsec_device_module_t *device)
  * Several collections can describe the same memory, a submatrix and the
  * matrix it was cut from for instance, and taskpools that use them can run at
  * the same time. So a collection whose memory lies inside a range PaRSEC
- * locked for another one uses that range too, and a range is unlocked only
- * when the last collection that uses it is unregistered. Memory the
- * application locked is not in the list: it is used as it is, and never
- * unlocked here.
+ * locked for another one uses that range too. The registrations of a
+ * collection are counted: the startup of a taskpool registers each of its
+ * collections with each of its devices, and undoes each of these
+ * registrations once, when another collection is refused or when the
+ * taskpool is destroyed (jdf2c). A collection stops using its range when the
+ * last of its registrations is undone, so that a taskpool cannot unlock
+ * memory that another taskpool still uses, and a range is unlocked when no
+ * collection uses it any more. Memory the application locked is not in the
+ * list: it is used as it is, and never unlocked here.
  */
 typedef struct parsec_cuda_locked_range_user_s {
     parsec_data_collection_t *desc;
-    void                     *ptr;   /* where the memory of desc starts */
+    void                     *ptr;    /* where the memory of desc starts */
+    int                       count;  /* the registrations of desc not undone yet */
 } parsec_cuda_locked_range_user_t;
 
 typedef struct parsec_cuda_locked_range_s {
@@ -245,7 +251,7 @@ parsec_cuda_locked_range_add_user(parsec_cuda_locked_range_t* range, parsec_data
         range->users = users;
         range->max_users = max;
     }
-    range->users[range->nb_users++] = (parsec_cuda_locked_range_user_t){ .desc = desc, .ptr = ptr };
+    range->users[range->nb_users++] = (parsec_cuda_locked_range_user_t){ .desc = desc, .ptr = ptr, .count = 1 };
     return PARSEC_SUCCESS;
 }
 
@@ -292,11 +298,13 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
     int rc = PARSEC_SUCCESS, r, user, locked;
 
     pthread_mutex_lock(&parsec_cuda_locked_ranges_lock);
-    /* Registered already, for another device or by another taskpool. The
-     * status cannot tell: a collection copied from another one, as a
-     * submatrix is, has a copy of its status. Look for the pointer too, as a
-     * collection may be described again at the same address. */
-    if( -1 != parsec_cuda_locked_range_of(desc, ptr, &user) ) {
+    /* Registered already, for another device or by another taskpool: count
+     * this registration too. The status cannot tell: a collection copied from
+     * another one, as a submatrix is, has a copy of its status. Look for the
+     * pointer too, as a collection may be described again at the same
+     * address. */
+    if( -1 != (r = parsec_cuda_locked_range_of(desc, ptr, &user)) ) {
+        parsec_cuda_locked_ranges[r].users[user].count++;
         goto unlock_and_return;
     }
     /* Memory PaRSEC locked for another collection */
@@ -394,12 +402,14 @@ static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_
 
     pthread_mutex_lock(&parsec_cuda_locked_ranges_lock);
     /* Nothing to do for a collection that uses no memory PaRSEC locked: it
-     * was not registered, its memory belongs to the application, or another
-     * device unregistered it already. */
+     * was not registered, or its memory belongs to the application. */
     if( -1 == (r = parsec_cuda_locked_range_of(desc, ptr, &user)) ) {
         goto unlock_and_return;
     }
     range = &parsec_cuda_locked_ranges[r];
+    if( 0 < --range->users[user].count ) {  /* registered for another device or by another taskpool */
+        goto unlock_and_return;
+    }
     range->users[user] = range->users[--range->nb_users];
     desc->memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
     if( 0 < range->nb_users ) {  /* other collections still use it */

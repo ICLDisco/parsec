@@ -4540,8 +4540,9 @@ static void jdf_generate_startup_hook( const jdf_t *jdf )
     if( 0 < nb_dcs ) {
         /* All the data collections, or none: when the device refuses one, the
          * ones it registered before are unregistered and the device is left
-         * out, so that nothing stays registered that the destructor would not
-         * unregister. */
+         * out. So each registration is undone once, here or by the
+         * destructor: the devices count the registrations of a collection,
+         * and the taskpool undoes only its own. */
         string_arena_add_string(sa_register,
             "    if(NULL != device->memory_register) {  /* Register all the data */\n"
             "      parsec_data_collection_t* parsec_dcs[%d] = {%s };\n"
