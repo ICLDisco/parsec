@@ -1321,9 +1321,10 @@ void parsec_mca_device_taskpool_restrict(parsec_taskpool_t *tp,
         if ((NULL == device) || (device->type & device_type))
             continue;
 
-        /* Force unregistration for this type of device. This is not correct, as some of
-         * the memory related to the taskpool might still be registered with the
-         * devices we drop support. */
+        /* Drop support for this type of device. The memory a PTG taskpool's
+         * startup registered with these devices stays registered until the
+         * taskpool is destroyed: its destructor unregisters it from every
+         * device the startup registered it with. */
         tp->devices_index_mask &= ~(1 << device->device_index);
     }
     return;
