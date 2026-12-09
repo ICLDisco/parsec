@@ -1,0 +1,69 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      Stony Brook University. All rights reserved.
+ */
+
+/*
+ * A taskpool on two data collections, for page_locked.jdf: its startup
+ * registers the memory of descA with the device, then the memory of descB.
+ */
+
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+
+#include <string.h>
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include <cuda_runtime.h>
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#include <hip/hip_runtime.h>
+#endif
+
+%}
+
+descA [type = "parsec_matrix_block_cyclic_t*"]
+descB [type = "parsec_matrix_block_cyclic_t*"]
+
+/**************************************************
+ * Copy tile k of descB into tile k of descA.     *
+ **************************************************/
+COPY_TILE(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+READ B <- descB(0, k)
+RW   A <- descA(0, k)
+       -> descA(0, k)
+
+BODY [type=CUDA]
+{
+    cudaError_t status;
+
+    status = cudaMemcpyAsync(A, B, (size_t)descA->super.bsiz * sizeof(double),
+                             cudaMemcpyDeviceToDevice, parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+BODY [type=HIP]
+{
+    hipError_t status;
+
+    status = hipMemcpyAsync(A, B, (size_t)descA->super.bsiz * sizeof(double),
+                            hipMemcpyDeviceToDevice, parsec_body.stream);
+    if(hipSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+BODY
+{
+    memcpy(A, B, (size_t)descA->super.bsiz * sizeof(double));
+}
+END

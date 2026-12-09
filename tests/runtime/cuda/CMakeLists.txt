@@ -105,7 +105,7 @@ if(PARSEC_HAVE_CUDA OR PARSEC_HAVE_HIP)
   # Memory the application page-locked itself, all of it or only part
   parsec_addtest_executable(C page_locked)
   target_include_directories(page_locked PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
-  target_ptg_sources(page_locked PRIVATE "page_locked.jdf")
+  target_ptg_sources(page_locked PRIVATE "page_locked.jdf;page_locked_pair.jdf")
   target_link_libraries(page_locked PRIVATE tests_runtime_common)
 endif()
 
