@@ -187,6 +187,66 @@ static int parsec_cuda_all_devices_attached(parsec_device_module_t *device)
 }
 
 /*
+ * The memory PaRSEC page-locked itself, for all the devices at once (with
+ * cudaHostRegisterPortable), and the data collections that use each range.
+ * Several collections can describe the same memory, a submatrix and the
+ * matrix it was cut from for instance, and taskpools that use them can run at
+ * the same time. So a collection whose memory lies inside a range PaRSEC
+ * locked for another one uses that range too, and a range is unlocked only
+ * when the last collection that uses it is unregistered. Memory the
+ * application locked is not in the list: it is used as it is, and never
+ * unlocked here.
+ */
+typedef struct parsec_cuda_locked_range_user_s {
+    parsec_data_collection_t *desc;
+    void                     *ptr;   /* where the memory of desc starts */
+} parsec_cuda_locked_range_user_t;
+
+typedef struct parsec_cuda_locked_range_s {
+    uintptr_t                        start;
+    size_t                           length;
+    int                              nb_users;
+    int                              max_users;
+    parsec_cuda_locked_range_user_t *users;
+} parsec_cuda_locked_range_t;
+
+static parsec_cuda_locked_range_t *parsec_cuda_locked_ranges = NULL;
+static int parsec_cuda_nb_locked_ranges = 0, parsec_cuda_max_locked_ranges = 0;
+static parsec_atomic_lock_t parsec_cuda_locked_ranges_lock = PARSEC_ATOMIC_UNLOCKED;
+
+/* The index of the range desc uses for its memory at ptr and its place among
+ * the users, or -1. Called with the lock held. */
+static int
+parsec_cuda_locked_range_of(parsec_data_collection_t* desc, void* ptr, int* user)
+{
+    for( int r = 0; r < parsec_cuda_nb_locked_ranges; r++ ) {
+        for( int u = 0; u < parsec_cuda_locked_ranges[r].nb_users; u++ ) {
+            if( (desc == parsec_cuda_locked_ranges[r].users[u].desc) &&
+                (ptr == parsec_cuda_locked_ranges[r].users[u].ptr) ) {
+                *user = u;
+                return r;
+            }
+        }
+    }
+    return -1;
+}
+
+/* Called with the lock held. */
+static int
+parsec_cuda_locked_range_add_user(parsec_cuda_locked_range_t* range, parsec_data_collection_t* desc, void* ptr)
+{
+    if( range->nb_users == range->max_users ) {
+        int max = (0 == range->max_users) ? 4 : 2 * range->max_users;
+        parsec_cuda_locked_range_user_t *users = realloc(range->users, max * sizeof(parsec_cuda_locked_range_user_t));
+        if( NULL == users ) return PARSEC_ERR_OUT_OF_RESOURCE;
+        range->users = users;
+        range->max_users = max;
+    }
+    range->users[range->nb_users++] = (parsec_cuda_locked_range_user_t){ .desc = desc, .ptr = ptr };
+    return PARSEC_SUCCESS;
+}
+
+/*
  * How much of [ptr, ptr + length) is page-locked already: all of it (1), not
  * the byte at ptr (0), or the byte at ptr but not all that follows (-1). The
  * memory may have been locked in several pieces, so walk them: each lookup
@@ -223,26 +283,51 @@ static int
 parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collection_t* desc,
                             void* ptr, size_t length)
 {
+    uintptr_t start = (uintptr_t)ptr, end = start + length;
+    parsec_cuda_locked_range_t* range;
     cudaError_t status;
-    int rc = PARSEC_ERROR, locked;
+    int rc = PARSEC_SUCCESS, r, user, locked;
 
-    /* Memory needs to be registered only once with CUDA. */
-    if (desc->memory_registration_status == PARSEC_MEMORY_STATUS_REGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
+    parsec_atomic_lock(&parsec_cuda_locked_ranges_lock);
+    /* Registered already, for another device or by another taskpool. The
+     * status cannot tell: a collection copied from another one, as a
+     * submatrix is, has a copy of its status. Look for the pointer too, as a
+     * collection may be described again at the same address. */
+    if( -1 != parsec_cuda_locked_range_of(desc, ptr, &user) ) {
+        goto unlock_and_return;
+    }
+    /* Memory PaRSEC locked for another collection */
+    for( r = 0; r < parsec_cuda_nb_locked_ranges; r++ ) {
+        range = &parsec_cuda_locked_ranges[r];
+        if( (range->start <= start) && (end <= range->start + range->length) ) {
+            if( PARSEC_SUCCESS == (rc = parsec_cuda_locked_range_add_user(range, desc, ptr)) ) {
+                desc->memory_registration_status = PARSEC_MEMORY_STATUS_REGISTERED;
+            }
+            goto unlock_and_return;
+        }
+        if( (range->start < end) && (start < range->start + range->length) ) {
+            /* PaRSEC's ranges do not overlap, so none of the others covers it */
+            uintptr_t other_start = range->start, other_end = range->start + range->length;
+            parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
+            parsec_warning("Device %s: the memory of data collection %p, [%p, %p), overlaps memory page-locked "
+                           "for another data collection, [%p, %p), without lying inside it. This device will not "
+                           "run tasks on it.",
+                           device->name, (void*)desc, ptr, (void*)end, (void*)other_start, (void*)other_end);
+            return PARSEC_ERROR;
+        }
     }
 
     /*
      * The application may have page-locked the memory itself, so that it does
-     * not pay for it at every taskpool. If all of it is, use it as it is: the
-     * status stays unregistered, so that unregistering it is a no-op, and the
-     * application unlocks it. Look before registering: some HIP versions
-     * register the same memory twice without an error, and the taskpool would
-     * then unlock it for the application.
+     * not pay for it at every taskpool. If all of it is, use it as it is: it
+     * is not in the list, so unregistering it is a no-op, and the application
+     * unlocks it. Look before registering: some HIP versions register the
+     * same memory twice without an error, and the taskpool would then unlock
+     * it for the application.
      */
     locked = parsec_cuda_memory_page_locked(ptr, length);
     if( 1 == locked ) {
-        return PARSEC_SUCCESS;
+        goto unlock_and_return;
     }
     if( -1 == locked ) {
         goto partly_locked;
@@ -262,16 +347,33 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
         goto partly_locked;
     }
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_register) cudaHostRegister", status,
-                            { goto restore_and_return; } );
-
-    rc = PARSEC_SUCCESS;
+                            { rc = PARSEC_ERROR; goto unlock_and_return; } );
+    if( parsec_cuda_nb_locked_ranges == parsec_cuda_max_locked_ranges ) {
+        int max = (0 == parsec_cuda_max_locked_ranges) ? 4 : 2 * parsec_cuda_max_locked_ranges;
+        parsec_cuda_locked_range_t *ranges = realloc(parsec_cuda_locked_ranges, max * sizeof(parsec_cuda_locked_range_t));
+        if( NULL == ranges ) {
+            (void)cudaHostUnregister(ptr);
+            rc = PARSEC_ERR_OUT_OF_RESOURCE;
+            goto unlock_and_return;
+        }
+        parsec_cuda_locked_ranges = ranges;
+        parsec_cuda_max_locked_ranges = max;
+    }
+    range = &parsec_cuda_locked_ranges[parsec_cuda_nb_locked_ranges];
+    *range = (parsec_cuda_locked_range_t){ .start = start, .length = length, .nb_users = 0, .max_users = 0, .users = NULL };
+    if( PARSEC_SUCCESS != (rc = parsec_cuda_locked_range_add_user(range, desc, ptr)) ) {
+        (void)cudaHostUnregister(ptr);
+        goto unlock_and_return;
+    }
+    parsec_cuda_nb_locked_ranges++;
     desc->memory_registration_status = PARSEC_MEMORY_STATUS_REGISTERED;
 
-  restore_and_return:
-    (void)device;
+  unlock_and_return:
+    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
     return rc;
 
   partly_locked:
+    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
     /* Leave the device out, as when registering fails, rather than copy
      * from memory that is partly pageable. */
     parsec_warning("Device %s: only part of [%p, %p), the memory of data collection %p, is page-locked. "
@@ -283,26 +385,41 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
 
 static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_data_collection_t* desc, void* ptr)
 {
+    parsec_cuda_locked_range_t* range;
     cudaError_t status;
-    int rc = PARSEC_ERROR;
+    int rc = PARSEC_SUCCESS, r, user;
 
-    /* Memory needs to be registered only once with CUDA. One registration = one deregistration */
-    if (desc->memory_registration_status == PARSEC_MEMORY_STATUS_UNREGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
+    parsec_atomic_lock(&parsec_cuda_locked_ranges_lock);
+    /* Nothing to do for a collection that uses no memory PaRSEC locked: it
+     * was not registered, its memory belongs to the application, or another
+     * device unregistered it already. */
+    if( -1 == (r = parsec_cuda_locked_range_of(desc, ptr, &user)) ) {
+        goto unlock_and_return;
+    }
+    range = &parsec_cuda_locked_ranges[r];
+    range->users[user] = range->users[--range->nb_users];
+    desc->memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
+    if( 0 < range->nb_users ) {  /* other collections still use it */
+        goto unlock_and_return;
     }
 
     /*
      * We rely on the thread-safety of the CUDA interface to unregister the memory
      * as another thread might be submitting tasks at the same time (cuda_scheduling.h)
      */
-    status = cudaHostUnregister(ptr);
+    status = cudaHostUnregister((void*)range->start);
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_unregister) cudaHostUnregister", status,
-                            {continue;} );
+                            { rc = PARSEC_ERROR; } );
+    free(range->users);
+    *range = parsec_cuda_locked_ranges[--parsec_cuda_nb_locked_ranges];
+    if( 0 == parsec_cuda_nb_locked_ranges ) {
+        free(parsec_cuda_locked_ranges);
+        parsec_cuda_locked_ranges = NULL;
+        parsec_cuda_max_locked_ranges = 0;
+    }
 
-    rc = PARSEC_SUCCESS;
-    desc->memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
-
+  unlock_and_return:
+    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
     (void)device;
     return rc;
 }
