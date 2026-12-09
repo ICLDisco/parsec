@@ -2622,7 +2622,23 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
                                      candidate, flow->name);
             }
             if( (PARSEC_FLOW_ACCESS_WRITE & type) && (gpu_task->task_type != PARSEC_GPU_TASK_TYPE_PREFETCH) ) {
+                /* Until it is written back, the value this task produces lives
+                 * in this copy alone, so the copy has to own the data, as it does
+                 * on every other way into a write. It usually still does, from
+                 * the previous writer on this device, but a write-back to the
+                 * host since then leaves it SHARED. Left that way, the pop finds
+                 * a written copy that is not OWNED, and once its last reader is
+                 * done the copy is filed with the clean ones, whose memory an
+                 * eviction may take without writing them back. A writer whose
+                 * copy is still under transfer was deferred by the reservation,
+                 * so nothing is in flight into or out of this copy here.
+                 */
+                parsec_atomic_lock( &original->lock );
+                transfer_from = parsec_data_start_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
+                assert(-1 == transfer_from);  /* nothing is newer than the input of this task */
+                parsec_data_end_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
                 candidate->version++;
+                parsec_atomic_unlock( &original->lock );
                 parsec_list_item_ring_chop((parsec_list_item_t *)candidate);
                 PARSEC_LIST_ITEM_SINGLETON(candidate);
             }
