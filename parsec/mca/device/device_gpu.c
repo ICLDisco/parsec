@@ -5558,8 +5558,12 @@ parsec_device_kernel_epilog( parsec_device_gpu_module_t *gpu_device,
             /* If the communication engine cannot send directly from GPU memory,
              * report the CPU copy as the task output. Otherwise, keep the GPU copy
              * as the output so remote successors can use the GPU-aware send path.
+             * A single process has no remote successor: there the GPU copy stays
+             * the output whatever the engine accepts, so that local successors
+             * keep reading it on the GPUs.
              */
-            if( 0 == (parsec_comm_buffer_device_types & gpu_device->super.type) ) {
+            if( (1 < this_task->taskpool->context->nb_nodes) &&
+                (0 == (parsec_comm_buffer_device_types & gpu_device->super.type)) ) {
                 /* Report the CPU copy as the output of the task. */
                 this_task->data[i].data_out = cpu_copy;
                 PARSEC_DEBUG_VERBOSE(100, parsec_gpu_output_stream,
