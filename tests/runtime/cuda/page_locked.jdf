@@ -13,7 +13,11 @@ extern "C" %{
  *  - memory the application locked only in part keeps the device out (the
  *    tasks run on the CPU), and the application's part stays page-locked;
  *  - memory the application did not lock is locked by the taskpool and
- *    unlocked when the taskpool is destroyed, as before.
+ *    unlocked when the taskpool is destroyed, as before;
+ *  - two taskpools on submatrices of one matrix, which share its memory, use
+ *    the device, and the first one destroyed does not unlock the memory the
+ *    other one still uses, also when one submatrix is copied from the other
+ *    while that one is registered.
  * Every case ends with the application unlocking its pieces, which fails if
  * anything else unlocked them.
  *
@@ -186,7 +190,10 @@ static uint64_t gpu_tasks_since(const uint64_t *start)
     return total;
 }
 
-static int run_taskpool(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *dcA, int value)
+/* A taskpool on @p dcA, added to the context: its startup registers the
+ * memory of the collection. */
+static parsec_page_locked_taskpool_t *
+add_taskpool(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *dcA, int value)
 {
     parsec_page_locked_taskpool_t *taskpool;
     int rc;
@@ -203,15 +210,32 @@ static int run_taskpool(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *
 
     rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t *)taskpool);
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
-    rc = parsec_context_start(parsec);
+    return taskpool;
+}
+
+/* Run what the context holds to completion. */
+static void run_context(parsec_context_t *parsec)
+{
+    int rc = parsec_context_start(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_start");
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+}
 
+/* Destroying a taskpool unregisters the memory of its collection. */
+static void free_taskpool(parsec_page_locked_taskpool_t *taskpool)
+{
     parsec_matrix_arena_datatype_destruct_free_type(
         &taskpool->arenas_datatypes[PARSEC_page_locked_DEFAULT_ADT_IDX]);
-    /* Destroying the taskpool unlocks the memory it locked itself. */
     parsec_taskpool_free((parsec_taskpool_t *)taskpool);
+}
+
+static int run_taskpool(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *dcA, int value)
+{
+    parsec_page_locked_taskpool_t *taskpool = add_taskpool(parsec, dcA, value);
+
+    run_context(parsec);
+    free_taskpool(taskpool);
     return 0;
 }
 
@@ -238,21 +262,21 @@ static int check_values(const char *name, parsec_matrix_block_cyclic_t *dcA, int
 }
 
 /*
- * Is every tile page-locked when the application locked it, and only then?
- * Looks at the first and the last byte of each tile.
+ * Is every tile page-locked when @p locked says so, and only then? Looks at
+ * the first and the last byte of each tile.
  */
-static int check_locks(const char *name, const char *when, char *mat, const int *app_locked)
+static int check_locks(const char *name, const char *when, char *mat, const int *locked)
 {
     int errors = 0;
 
     for(int k = 0; k < NT; k++) {
         char *first = mat + (size_t)k * TILE_SIZE, *last = first + TILE_SIZE - 1;
-        int expected = app_locked[k];
+        int expected = locked[k];
 
         if((expected != is_page_locked(first)) || (expected != is_page_locked(last))) {
             fprintf(stderr, "%s: %s, tile %d is %s, expected %s\n", name, when, k,
                     is_page_locked(first) ? "page-locked" : "not page-locked",
-                    expected ? "page-locked (by the application)" : "not page-locked");
+                    expected ? "page-locked" : "not page-locked");
             errors++;
         }
     }
@@ -364,6 +388,117 @@ static int run_case(parsec_context_t *parsec, int rank, const char *name,
 }
 
 /*
+ * Two taskpools, each on a submatrix that is one half of a matrix. The
+ * submatrices share the matrix's memory, and registering either registers
+ * all of it. Check that both taskpools run on the device, the values, and
+ * that the memory stays page-locked until the last taskpool is destroyed,
+ * then is page-locked only if the application locked it (@p app_locks).
+ * @p copied: the second submatrix is copied from the first one while that
+ * one is registered, so it starts with a copy of its registration status;
+ * the taskpools run one after the other and the second is destroyed first.
+ * Otherwise both submatrices are cut from the matrix before any taskpool,
+ * the taskpools run at the same time, and the first is destroyed first.
+ */
+static int run_shared_case(parsec_context_t *parsec, int rank, const char *name,
+                           int app_locks, int copied)
+{
+    parsec_matrix_block_cyclic_t dcA;
+    parsec_matrix_block_cyclic_t *half[2] = { NULL, NULL };
+    parsec_page_locked_taskpool_t *taskpool[2] = { NULL, NULL };
+    const int values[2] = { 3, 101 }, h = NT / 2;
+    int app_locked[NT] = { 0 }, all_locked[NT];
+    int errors = 0, first, second;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    uint64_t *start = NULL, on_gpu;
+    char *mat = NULL;
+
+    for(int k = 0; k < NT; k++) all_locked[k] = 1;
+    parsec_matrix_block_cyclic_init(&dcA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, NT * TILE_NB,
+                                    0, 0, TILE_NB, NT * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    if(0 != posix_memalign((void **)&mat, page, NT * TILE_SIZE)) {
+        fprintf(stderr, "%s: cannot allocate the matrix\n", name);
+        return 1;
+    }
+    memset(mat, 0, NT * TILE_SIZE);
+    dcA.mat = mat;
+    parsec_data_collection_set_key((parsec_data_collection_t *)&dcA, name);
+    if(app_locks) {
+        if(0 != app_lock(mat, NT * TILE_SIZE)) {
+            fprintf(stderr, "%s: the application cannot page-lock the matrix\n", name);
+            free(mat);
+            parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+            return 1;
+        }
+        for(int k = 0; k < NT; k++) app_locked[k] = 1;
+    }
+
+    parsec_devices_save_statistics(&start);
+    half[0] = (parsec_matrix_block_cyclic_t *)
+        parsec_tiled_matrix_submatrix(&dcA.super, 0, 0, TILE_NB, h * TILE_NB);
+    if(copied) {
+        taskpool[0] = add_taskpool(parsec, half[0], values[0]);
+        run_context(parsec);
+        /* Taskpool 0 is done but not destroyed: half 0 is still registered. */
+        half[1] = (parsec_matrix_block_cyclic_t *)
+            parsec_tiled_matrix_submatrix(&half[0]->super, 0, h * TILE_NB, TILE_NB, h * TILE_NB);
+        taskpool[1] = add_taskpool(parsec, half[1], values[1]);
+        run_context(parsec);
+        first = 1; second = 0;
+    } else {
+        half[1] = (parsec_matrix_block_cyclic_t *)
+            parsec_tiled_matrix_submatrix(&dcA.super, 0, h * TILE_NB, TILE_NB, h * TILE_NB);
+        taskpool[0] = add_taskpool(parsec, half[0], values[0]);
+        taskpool[1] = add_taskpool(parsec, half[1], values[1]);
+        run_context(parsec);
+        first = 0; second = 1;
+    }
+    on_gpu = gpu_tasks_since(start);
+    parsec_devices_free_statistics(&start);
+    if(NT != on_gpu) {
+        fprintf(stderr, "%s: the taskpools ran %" PRIu64 " of their %d tasks on the device, expected %d\n",
+                name, on_gpu, NT, NT);
+        errors++;
+    }
+    for(int k = 0; k < NT; k++) {
+        const unsigned char *tile = (unsigned char *)mat + (size_t)k * TILE_SIZE;
+        const unsigned char expected = (unsigned char)((values[k / h] + k % h) & 0xff);
+        for(size_t i = 0; i < TILE_SIZE; i++) {
+            if(tile[i] != expected) {
+                fprintf(stderr, "%s: tile %d, byte %zu is %u, expected %u\n",
+                        name, k, i, (unsigned int)tile[i], (unsigned int)expected);
+                errors++;
+                break;
+            }
+        }
+    }
+
+    free_taskpool(taskpool[first]);
+    errors += check_locks(name, "after the first taskpool was destroyed, while the other one lives",
+                          mat, all_locked);
+    free_taskpool(taskpool[second]);
+    errors += check_locks(name, "after both taskpools were destroyed", mat, app_locked);
+    printf("%s: the taskpools ran %" PRIu64 " of %d tasks on the device\n", name, on_gpu, NT);
+
+    if(app_locks) {
+        if(0 != app_unlock(mat)) {
+            fprintf(stderr, "%s: the application cannot unlock the matrix\n", name);
+            errors++;
+        }
+        memset(app_locked, 0, sizeof(app_locked));
+        errors += check_locks(name, "after the application unlocked it", mat, app_locked);
+    }
+    /* The submatrices share the matrix's tiles: free only the descriptors. */
+    free(half[0]);
+    free(half[1]);
+    free(mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+    printf("%s: %s\n", name, (0 == errors) ? "ok" : "FAILED");
+    return errors;
+}
+
+/*
  * Take "-b <backend>" out of the arguments, so that parsec_init() does not see
  * it, and return the device type of that backend, or PARSEC_DEV_NONE if it is
  * unknown. *name is the name of the backend.
@@ -447,6 +582,9 @@ int main(int argc, char **argv)
      * taskpool then uses the device and unlocks only its own lock. */
     errors += run_case(parsec, rank, "second half locked by the application", LOCK_SECOND_HALF, 1,
                        (PARSEC_DEV_CUDA == gpu_type) ? 0 : -1);
+    errors += run_shared_case(parsec, rank, "two submatrices, taskpools at the same time", 0, 0);
+    errors += run_shared_case(parsec, rank, "submatrix copied from a registered one", 0, 1);
+    errors += run_shared_case(parsec, rank, "two submatrices locked by the application", 1, 0);
 
     rc = parsec_tests_context_fini(&parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
