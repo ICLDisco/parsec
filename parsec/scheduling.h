@@ -14,6 +14,8 @@
 
 
 #include "parsec/runtime.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/execution_stream.h"
 
 BEGIN_C_DECLS
 
@@ -191,6 +193,129 @@ void parsec_remove_scheduler( parsec_context_t *parsec );
 struct parsec_sched_module_s;
 extern struct parsec_sched_module_s *parsec_current_scheduler;
 
+
+/**
+ * Batched task-count decrements.
+ *
+ * Every task completion subtracts one from its taskpool's task count, an
+ * atomic operation on one cache line shared by all workers. Instead, a stream
+ * keeps its decrements (es->nb_tasks_deferred <= 0) and publishes them when it
+ * is about to run a task of another taskpool, when it finds no task to run,
+ * when a thread leaves parsec_taskpool_test(), parsec_taskpool_wait() or the
+ * DTD insertion window, and every nb_tasks_defer_max completions. A task that
+ * the same stream adds to the same taskpool cancels a kept decrement instead of
+ * publishing +1.
+ *
+ * nb_tasks_defer_max is a setting of the context (MCA parameter
+ * runtime_nb_tasks_defer_max, PARSEC_NB_TASKS_DEFER_MAX_DEFAULT unless set,
+ * es->virtual_process->parsec_context->config). 0 turns the batching off:
+ * every completion publishes its decrement at once, as without it.
+ *
+ * All of this happens in one place, __parsec_task_progress(), and in the
+ * selection that feeds it, __parsec_get_next_task(); the loops that call them
+ * need no knowledge of the batching, except for the three exits above.
+ *
+ * The exits publish on every call, by design: a thread that returns to its
+ * caller must not leave tasks completed but unaccounted for, since the caller
+ * may wait for their taskpool from elsewhere. A thread that polls
+ * parsec_taskpool_test() therefore publishes at each poll, and batches only
+ * within one call.
+ *
+ * A stream keeps decrements only while __parsec_task_progress() runs
+ * (es->nb_tasks_defer_ok). Outside it the stream may still complete tasks, a
+ * task that returned PARSEC_HOOK_RETURN_ASYNC for instance, and nothing would
+ * publish a decrement it kept: those completions publish at once.
+ *
+ * Increments are never kept, so the published count never drops below the
+ * number of live tasks: termination can be detected late, never early. This
+ * holds only for a taskpool whose termination waits for its count to reach
+ * zero (tdm.module->nb_tasks_ends_taskpool); the others publish every
+ * decrement at once, so that no stream ever holds decrements for a taskpool
+ * that may already have ended and been freed.
+ *
+ * Publishing may end a taskpool and run its completion callback on this
+ * stream. The callback may wait for other work (a nested wait), so it must
+ * never run while this stream hides a task it has selected. A stream that holds
+ * decrements and selects a task of another taskpool parks that task in
+ * es->next_task before it publishes, and runs what is there afterwards. A
+ * nested wait gives es->next_task back to the scheduler before it blocks.
+ *
+ * A stream that manages a device completes tasks without going back to its
+ * scheduling loop, possibly for as long as the device has work, so it does not
+ * hold decrements while it does (parsec_taskpool_nb_tasks_stop_deferring()).
+ */
+/**
+ * Get the next task to execute: the one this stream parked in es->next_task, or
+ * else one from the scheduler. A stream that finds none publishes the
+ * task-count decrements it holds.
+ *
+ * @return a task or NULL if none is ready. Pass it to __parsec_task_progress().
+ */
+parsec_task_t *__parsec_get_next_task(parsec_execution_stream_t *es, int *distance);
+
+/* Publish every decrement the stream holds. Publishing may end the taskpool and
+ * run its completion callback here, and the callback may complete a task of
+ * another taskpool, whose decrement the stream then holds (a recursive
+ * taskpool completes the task that started it, parsec/recursive.h): publish
+ * until the stream holds none, so that a caller never goes on holding a
+ * decrement it did not see. */
+static inline void parsec_taskpool_nb_tasks_flush(parsec_execution_stream_t *es)
+{
+    parsec_taskpool_t *tp;
+
+    while( NULL != (tp = es->nb_tasks_deferred_tp) ) {
+        int32_t d = es->nb_tasks_deferred;
+        /* reset first: publishing the last decrement may terminate and free tp */
+        es->nb_tasks_deferred_tp = NULL;
+        es->nb_tasks_deferred = 0;
+        if( 0 != d ) tp->tdm.module->taskpool_addto_nb_tasks(tp, d);
+    }
+}
+
+static inline void parsec_taskpool_nb_tasks_done(parsec_execution_stream_t *es, parsec_taskpool_t *tp)
+{
+    int32_t defer_max;
+
+    if( NULL == es || !es->nb_tasks_defer_ok || !tp->tdm.module->nb_tasks_ends_taskpool ||
+        0 == (defer_max = es->virtual_process->parsec_context->config.nb_tasks_defer_max) ) {
+        tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
+        return;
+    }
+    if( es->nb_tasks_deferred_tp != tp ) {
+        parsec_taskpool_nb_tasks_flush(es);
+        es->nb_tasks_deferred_tp = tp;
+    }
+    if( --es->nb_tasks_deferred <= -defer_max )
+        parsec_taskpool_nb_tasks_flush(es);
+}
+
+static inline void parsec_taskpool_nb_tasks_added(parsec_execution_stream_t *es, parsec_taskpool_t *tp)
+{
+    if( NULL != es && es->nb_tasks_deferred_tp == tp && es->nb_tasks_deferred < 0 ) {
+        es->nb_tasks_deferred++;
+        return;
+    }
+    tp->tdm.module->taskpool_addto_nb_tasks(tp, 1);
+}
+
+/* Called by a stream that is about to complete tasks outside its scheduling
+ * loop for an unbounded time (a device manager): publish what it holds, and
+ * hold nothing more until it selects a task again. */
+static inline void parsec_taskpool_nb_tasks_stop_deferring(parsec_execution_stream_t *es)
+{
+    es->nb_tasks_defer_ok = 0;
+    parsec_taskpool_nb_tasks_flush(es);
+}
+
+/* The task count of tp as this stream knows it: the published count minus the
+ * decrements this stream still holds for tp. Other streams' kept decrements are
+ * not included, so this is still never below the number of live tasks. */
+static inline int32_t parsec_taskpool_nb_tasks_seen(const parsec_execution_stream_t *es, const parsec_taskpool_t *tp)
+{
+    int32_t n = tp->nb_tasks;
+    if( NULL != es && es->nb_tasks_deferred_tp == tp ) n += es->nb_tasks_deferred;
+    return n;
+}
 
 END_C_DECLS
 

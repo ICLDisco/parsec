@@ -263,9 +263,10 @@ struct hook_info {
 };
 
 /**
- * Insertions of one execution stream into one DTD taskpool since the stream
- * last checked the taskpool's insertion window, alone on its cache line so
- * that streams inserting into the same taskpool share none
+ * Total insertions of one execution stream into one DTD taskpool, alone on its
+ * cache line so that streams inserting into the same taskpool share none. The
+ * count never restarts: the stream checks the taskpool's insertion window each
+ * time it is a multiple of the window size
  * (parsec_dtd_record_local_task_inserted()).
  */
 typedef struct parsec_dtd_stream_window_s {

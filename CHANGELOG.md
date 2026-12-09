@@ -19,6 +19,17 @@ Unreleased
    does not have to own the data: runs placed on different ranks are ordered,
    and all the tasks of a run execute on the same device. See
    `insert_function.h` for the full list of constraints.
+ - Runtime: an execution stream keeps the task-count decrements of the tasks
+   it completes and publishes them in one atomic operation, instead of one
+   atomic operation per task: when it is about to run a task of another
+   taskpool, when it finds no task, when a thread leaves
+   `parsec_taskpool_test()`, `parsec_taskpool_wait()` or the DTD insertion
+   window, and after 64 decrements. The MCA parameter
+   `runtime_nb_tasks_defer_max` changes that number, and 0 turns the batching
+   off. A DTD task inserted by a stream that holds decrements for its taskpool
+   cancels one instead of adding one. Only termination detectors that
+   advertise it (`nb_tasks_ends_taskpool`: `local` and `fourcounter`) are
+   affected.
 
 ### Changed
 
@@ -33,6 +44,26 @@ Unreleased
    JDF that names one of its own datatypes `AUTO` must rename it. The AUTO
    buffers are not pinned (`PARSEC_ARENA_AUTO` uses the default allocator): an
    application that needs pinned receive buffers must use its own arena.
+ - Runtime: the task count of a taskpool (`tp->nb_tasks`) may be higher than
+   the number of live tasks, by up to `runtime_nb_tasks_defer_max` (64 by
+   default) per execution stream, while streams hold decrements; it is never
+   lower. A taskpool is detected as terminated
+   as soon as every stream has published its decrements, which happens at the
+   latest when the streams run out of tasks. A DTD thread that waits for the task
+   count to reach `dtd_threshold_size` (the insertion window) may therefore go
+   back to inserting later than that size says, never sooner; lower
+   `runtime_nb_tasks_defer_max` for a small threshold with many workers.
+ - Runtime (ABI): `parsec_execution_stream_t` has three new fields
+   (`nb_tasks_deferred_tp`, `nb_tasks_deferred`, `nb_tasks_defer_ok`), and
+   `parsec_termdet_base_module_1_0_0_t` a trailing `nb_tasks_ends_taskpool`;
+   `parsec_context_t` has a `config` (`parsec_context_config_t`) holding the
+   settings read from the MCA parameters when the context is created.
+   The termdet framework version is 2.1.0: components declare
+   `PARSEC_TERMDET_BASE_VERSION_2_1_0`, and `PARSEC_TERMDET_BASE_VERSION_2_0_0`
+   is gone. A module that leaves the new field out keeps today's behavior
+   (every decrement is published at once). Applications must be recompiled.
+ - Runtime: `scheduling.h` includes `parsec/parsec_internal.h` and
+   `parsec/execution_stream.h`.
 
 v4.0.2411
 ---------

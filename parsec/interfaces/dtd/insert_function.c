@@ -633,7 +633,15 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_dtd_taskpool_t, parsec_taskpool_t,
  *                                          size up to which the master
  *                                          thread will wait before going
  *                                          back and inserting task into the
- *                                          engine.
+ *                                          engine. The count includes the
+ *                                          task-count decrements that the
+ *                                          other execution streams hold
+ *                                          (runtime_nb_tasks_defer_max, up
+ *                                          to that value minus one per
+ *                                          stream): the master thread may
+ *                                          go back to inserting a little
+ *                                          later than this size says, never
+ *                                          sooner.
  * @ingroup DTD_INTERFACE
  */
 static void
@@ -666,7 +674,11 @@ parsec_dtd_lazy_init(void)
 
     /* Registering mca param for threshold size */
     (void)parsec_mca_param_reg_int_name("dtd", "threshold_size",
-                                        "Registers the supplied size overriding the default size of threshold size",
+                                        "Registers the supplied size overriding the default size of threshold size. "
+                                        "The count the inserting thread waits on includes the task-count decrements the "
+                                        "other execution streams hold (up to runtime_nb_tasks_defer_max - 1 each): it may "
+                                        "resume inserting later than this size says, never sooner. "
+                                        "Lower runtime_nb_tasks_defer_max (0 disables) with a small threshold and many workers.",
                                         false, false, parsec_dtd_threshold_size, &parsec_dtd_threshold_size);
 
     /* Registering mca param for threshold size */
@@ -735,6 +747,15 @@ extern int __parsec_task_progress(parsec_execution_stream_t *es,
  * once the number of pending tasks in the engine reaches the
  * threshold size.
  *
+ * The count it waits on is the published one, minus the decrements the stream
+ * of this thread holds (parsec_taskpool_nb_tasks_seen()). The other streams
+ * hold up to runtime_nb_tasks_defer_max - 1 decrements each, which they publish
+ * when they run out of tasks, switch taskpool or reach that limit. So the
+ * thread may go back to inserting later than the threshold says, by at most
+ * that many tasks per busy stream, and never sooner: the window still bounds
+ * the number of pending tasks. A small threshold with many workers may want a
+ * smaller runtime_nb_tasks_defer_max (0 turns the batching off).
+ *
  * A task that inserts tasks also comes here, inside its body, and the tasks it
  * runs here may insert tasks and come here again, lower in the same stack or
  * on other streams. Each task blocked here still counts in tp->nb_tasks, so
@@ -783,22 +804,19 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
 
     /* we wait for all tasks inserted in the taskpool but not for the communication
      * invoked by those tasks. The frames blocked here, this one included, are
-     * not counted against the threshold (see above).
+     * not counted against the threshold (see above). Count the task-count
+     * decrements this stream keeps, or it would run up to
+     * runtime_nb_tasks_defer_max tasks past the threshold before going back to
+     * inserting.
      */
-    while(tp->nb_tasks > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {
+    while(parsec_taskpool_nb_tasks_seen(es, tp) > task_threshold_count + parsec_atomic_load_int32(&dtd_tp->window_frames)) {
         if( misses_in_a_row > 1 ) {
             rqtp.tv_nsec = parsec_exponential_backoff(es, misses_in_a_row);
             nanosleep(&rqtp, NULL);
         }
         misses_in_a_row++;  /* assume we fail to extract a task */
 
-        if( NULL == (task = es->next_task) ) {
-            task = parsec_current_scheduler->module.select(es, &distance);
-        } else {
-            es->next_task = NULL;
-            distance = 1;
-        }
-
+        task = __parsec_get_next_task(es, &distance);
         if( task != NULL) {
             misses_in_a_row = 0;  /* reset the misses counter */
 
@@ -806,6 +824,9 @@ parsec_execute_and_come_back(parsec_taskpool_t *tp,
             (void)rc;
         }
     }
+    /* Back to inserting: publish the decrements this stream holds, nothing else
+     * will (and a thread may be waiting for the taskpool they belong to). */
+    parsec_taskpool_nb_tasks_flush(es);
     (void)parsec_atomic_fetch_dec_int32(&dtd_tp->window_frames);
 }
 
@@ -2133,7 +2154,6 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
                                    parsec_task_t *this_task)
 {
     parsec_taskpool_t *tp = this_task->taskpool;
-    (void)es;
 
     /*
      * Return the task to its task-class mempool before decrementing the
@@ -2142,7 +2162,7 @@ parsec_release_dtd_task_to_mempool(parsec_execution_stream_t *es,
      * still using them.
      */
     parsec_hook_return_t rc = parsec_dtd_release_local_task( (parsec_dtd_task_t *)this_task );
-    tp->tdm.module->taskpool_addto_nb_tasks(tp, -1);
+    parsec_taskpool_nb_tasks_done(es, tp);
     return rc;
 }
 
@@ -3472,7 +3492,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
     }
 
     if( parsec_dtd_task_is_local(this_task) ) {/* Task is local */
-        dtd_tp->super.tdm.module->taskpool_addto_nb_tasks(&dtd_tp->super, 1);
+        parsec_taskpool_nb_tasks_added(parsec_my_execution_stream(), &dtd_tp->super);
         should_block = parsec_dtd_record_local_task_inserted(dtd_tp);
         PARSEC_DEBUG_VERBOSE(parsec_dtd_dump_traversal_info, parsec_dtd_debug_output,
                              "Task generated -> %s %d rank %d\n", this_task->super.task_class->name,

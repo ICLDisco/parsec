@@ -1,0 +1,150 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream that holds back task-count decrements for a taskpool publishes them
+ * when it selects a task of another taskpool (see parsec/scheduling.h).
+ * Publishing may end the first taskpool and run its completion callback, and
+ * a callback may wait for other work. It must not run while the stream hides
+ * the task it just selected, or a wait for that task never ends.
+ *
+ * With one execution stream: taskpool A has one task, which adds taskpool B
+ * (one task) to the context. A's completion callback waits for B. The stream
+ * completes A's task, then selects B's task: if it published A's decrement
+ * while holding B's task out of reach of a scheduling loop, the callback's wait
+ * would spin forever, so the test fails if it has not finished within a time
+ * limit.
+ *
+ * The stream parks the task it selected in its private slot (es->next_task)
+ * while it publishes. The wait then runs on this stream, and must give the
+ * slot back to the scheduler before it works or blocks, or no other stream
+ * could ever run the task. B's on_enter_wait callback, which the wait calls
+ * first, checks it.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "parsec/parsec_internal.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+typedef void (*nwc_hook_t)(void);
+%}
+
+A      [type = "parsec_data_collection_t*"]
+on_run [type = "void*"]
+ran    [type = "int32_t*"]
+
+ONE(k)
+k = 0 .. 0
+
+: A(0, 0)
+
+BODY
+{
+    parsec_atomic_fetch_inc_int32(ran);
+    if( NULL != on_run ) ((nwc_hook_t)on_run)();
+}
+END
+
+extern "C" %{
+
+static parsec_context_t *context;
+static parsec_taskpool_t *tpB;
+static volatile int b_ended_in_callback = 0, callback_ran = 0, slot_empty_on_wait = -1;
+
+static void on_alarm(int sig)
+{
+    static const char msg[] = "nested_wait_callback: no progress within the time limit, "
+                              "the completion callback is waiting for a task nobody can run\n";
+    (void)sig;
+    if( write(2, msg, sizeof(msg) - 1) < 0 ) {}
+    _exit(EXIT_FAILURE);
+}
+
+/* body of A's task: hand B to the context */
+static void add_b(void)
+{
+    int rc = parsec_context_add_taskpool(context, tpB);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(B)");
+}
+
+/* B's wait begins: has this stream let go of the task it parked? */
+static void on_enter_wait_b(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    slot_empty_on_wait = (NULL == parsec_my_execution_stream()->next_task);
+}
+
+/* A's completion callback: a nested wait for B */
+static int a_complete(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    callback_ran = 1;
+    int rc = parsec_taskpool_wait(tpB);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait(B)");
+    b_ended_in_callback = 1;
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    int rank, world, rc, errors = 0;
+    int32_t ran_a = 0, ran_b = 0;
+
+    signal(SIGALRM, on_alarm);
+    alarm(30);
+
+    /* one execution stream, so that the same stream completes A's task and selects B's */
+    rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    parsec_taskpool_t *tpA = (parsec_taskpool_t *)
+        parsec_nested_wait_callback_new((parsec_data_collection_t *)dcA, (void *)add_b, &ran_a);
+    tpB = (parsec_taskpool_t *)
+        parsec_nested_wait_callback_new((parsec_data_collection_t *)dcA, NULL, &ran_b);
+    parsec_taskpool_set_complete_callback(tpA, a_complete, NULL);
+    tpB->on_enter_wait = on_enter_wait_b;
+
+    rc = parsec_context_add_taskpool(context, tpA);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    alarm(0);
+
+    if( 1 != ran_a || 1 != ran_b ) {
+        fprintf(stderr, "tasks ran: A %d, B %d, expected 1 and 1\n", ran_a, ran_b);
+        errors++;
+    }
+    if( !callback_ran || !b_ended_in_callback ) {
+        fprintf(stderr, "A's completion callback %s, B %s inside it\n",
+                callback_ran ? "ran" : "did not run", b_ended_in_callback ? "ended" : "did not end");
+        errors++;
+    }
+
+    if( 1 != slot_empty_on_wait ) {
+        fprintf(stderr, "the nested wait began with a task in the private slot of its stream, "
+                        "where no other stream sees it\n");
+        errors++;
+    }
+
+    parsec_taskpool_free(tpA);
+    parsec_taskpool_free(tpB);
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&context);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors ) printf("nested_wait_callback: A's completion callback waited for B and B ended\n");
+    return errors ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}

@@ -1,0 +1,111 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream may hold back the task-count decrements of the tasks it completes
+ * (see parsec_taskpool_nb_tasks_done() in parsec/scheduling.h), but only for a
+ * taskpool that cannot end before its count reaches zero. A user-triggered
+ * taskpool ends when a task says so, whatever its count: a stream holding
+ * decrements for it would keep a pointer to a taskpool that may already be
+ * freed, and publish them into it (or into the next taskpool allocated at the
+ * same address) later.
+ *
+ * This test runs a chain of tasks whose last task ends the taskpool, several
+ * times, and checks after each run that no execution stream holds decrements
+ * for the taskpool that just ended.
+ */
+#include "parsec/runtime.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/execution_stream.h"
+#include "parsec/data_distribution.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <stdio.h>
+#include <stdlib.h>
+%}
+
+%option termdet = "user-triggered"
+
+A      [type = "parsec_data_collection_t*"]
+NT     [type = "int"]
+ran    [type = "int32_t*"]
+
+T(k)
+k = 0 .. NT-1
+
+: A(0, 0)
+
+CTL X <- (k > 0)    ? X T(k-1)
+      -> (k < NT-1) ? X T(k+1)
+
+BODY
+{
+    parsec_atomic_fetch_inc_int32(ran);
+    if( k == NT-1 ) {
+        /* the last task of the chain ends the taskpool */
+        this_task->taskpool->tdm.module->taskpool_set_nb_tasks(this_task->taskpool, 0);
+    }
+}
+END
+
+extern "C" %{
+
+/* Number of execution streams that hold decrements for tp. */
+static int streams_holding(parsec_context_t *context, parsec_taskpool_t *tp)
+{
+    int n = 0;
+    for( int v = 0; v < context->nb_vp; v++ ) {
+        parsec_vp_t *vp = context->virtual_processes[v];
+        for( int t = 0; t < vp->nb_cores; t++ ) {
+            if( vp->execution_streams[t]->nb_tasks_deferred_tp == tp ) n++;
+        }
+    }
+    return n;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    int rank, world, rc, errors = 0;
+    const int NT = 200, rounds = 5;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    for( int r = 0; r < rounds; r++ ) {
+        int32_t ran = 0;
+        parsec_hold_user_trigger_taskpool_t *tp =
+            parsec_hold_user_trigger_new((parsec_data_collection_t *)dcA, NT, &ran);
+        rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t *)tp);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+        rc = parsec_context_start(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+        rc = parsec_context_wait(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+        int holding = streams_holding(parsec, (parsec_taskpool_t *)tp);
+        if( 0 != holding ) {
+            fprintf(stderr, "round %d: %d execution stream(s) still hold task-count decrements "
+                            "for a user-triggered taskpool that has ended\n", r, holding);
+            errors++;
+        }
+        if( NT != ran ) {
+            fprintf(stderr, "round %d: %d tasks ran, expected %d\n", r, ran, NT);
+            errors++;
+        }
+        parsec_taskpool_free((parsec_taskpool_t *)tp);
+    }
+
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors ) printf("hold_user_trigger: no stream held decrements for an ended taskpool (%d rounds)\n", rounds);
+    return errors ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}

@@ -1,0 +1,152 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream that holds back task-count decrements publishes them before it
+ * runs a task of another taskpool (see parsec/scheduling.h). Publishing may
+ * end a taskpool whose completion callback completes a task of a third
+ * taskpool: a recursive taskpool completes the task that started it
+ * (parsec/recursive.h). That completion must be published too, before the
+ * stream runs the task it selected, or not be held at all.
+ *
+ * With one execution stream, taskpools A and B each have one task. A's task
+ * starts the inner taskpool I (parsec_recursivecall) and returns ASYNC. B's
+ * task asks to be run again until I's only task has run, then waits for A to
+ * end. The stream completes I's task and holds its decrement, then selects
+ * B's task: it publishes I's decrement, which ends I, and I's callback
+ * completes A's task. If A's decrement were held by the stream while it ran
+ * B's task, A would never end and B's task would wait forever, so the test
+ * fails if it has not finished within a time limit.
+ *
+ * B's task must be the task selected right after I's: a startup task of B
+ * selected instead would run, and its stream would then publish A's decrement
+ * when it selects B's task. A's task therefore asks to be run again until B's
+ * task has been tried once, which ensures B's startup task has run.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "parsec/recursive.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include "recursive_completion.h"  /* generated header */
+
+#define RC_MODE_A 0  /* once B's task has been tried, start I; complete when I ends */
+#define RC_MODE_I 1  /* let B's task go on */
+#define RC_MODE_B 2  /* once I's task has run, wait for A to end */
+
+static volatile int b_tried = 0, i_ran = 0, a_ended = 0;
+static volatile int32_t ran[3] = { 0, 0, 0 };
+
+static void inner_ended(parsec_taskpool_t *tp, const parsec_recursive_callback_t *data);
+%}
+
+A    [type = "parsec_data_collection_t*"]
+mode [type = "int"]
+
+ONE(k)
+k = 0 .. 0
+
+: A(0, 0)
+
+BODY
+{
+    /* B's task stays ready, so that it is the task the stream selects right
+     * after I's task, with nothing else (such as a startup task) in between */
+    if( RC_MODE_A == mode && !b_tried ) return PARSEC_HOOK_RETURN_AGAIN;
+    if( RC_MODE_B == mode ) b_tried = 1;
+    if( RC_MODE_B == mode && !i_ran ) return PARSEC_HOOK_RETURN_AGAIN;
+    parsec_atomic_fetch_inc_int32(&ran[mode]);
+    if( RC_MODE_A == mode ) {
+        parsec_taskpool_t *tpI = (parsec_taskpool_t *)parsec_recursive_completion_new(A, RC_MODE_I);
+        parsec_recursivecall((parsec_task_t *)this_task, tpI, inner_ended, 0);
+        return PARSEC_HOOK_RETURN_ASYNC;
+    }
+    if( RC_MODE_I == mode ) i_ran = 1;
+    if( RC_MODE_B == mode ) {
+        while( !a_ended ) /* bounded by the alarm in main */;
+    }
+}
+END
+
+extern "C" %{
+
+static void on_alarm(int sig)
+{
+    static const char msg[] = "recursive_completion: no progress within the time limit, "
+                              "B's task is waiting for A, whose last decrement its stream holds\n";
+    (void)sig;
+    if( write(2, msg, sizeof(msg) - 1) < 0 ) {}
+    _exit(EXIT_FAILURE);
+}
+
+/* I's callback, before parsec_recursivecall_callback() completes A's task */
+static void inner_ended(parsec_taskpool_t *tp, const parsec_recursive_callback_t *data)
+{
+    (void)data;
+    PARSEC_OBJ_RELEASE(tp);
+}
+
+static int a_complete(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    a_ended = 1;
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *context;
+    int rank, world, rc, errors = 0;
+
+    signal(SIGALRM, on_alarm);
+    alarm(30);
+
+    /* one execution stream, so that the same stream completes I's task and selects B's */
+    rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    parsec_taskpool_t *tpA = (parsec_taskpool_t *)
+        parsec_recursive_completion_new((parsec_data_collection_t *)dcA, RC_MODE_A);
+    parsec_taskpool_t *tpB = (parsec_taskpool_t *)
+        parsec_recursive_completion_new((parsec_data_collection_t *)dcA, RC_MODE_B);
+    parsec_taskpool_set_complete_callback(tpA, a_complete, NULL);
+
+    rc = parsec_context_add_taskpool(context, tpA);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
+    rc = parsec_context_add_taskpool(context, tpB);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(B)");
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    alarm(0);
+
+    if( 1 != ran[RC_MODE_A] || 1 != ran[RC_MODE_I] || 1 != ran[RC_MODE_B] ) {
+        fprintf(stderr, "tasks ran: A %d, I %d, B %d, expected 1 each\n",
+                (int)ran[RC_MODE_A], (int)ran[RC_MODE_I], (int)ran[RC_MODE_B]);
+        errors++;
+    }
+    if( !a_ended ) {
+        fprintf(stderr, "A's completion callback did not run\n");
+        errors++;
+    }
+
+    parsec_taskpool_free(tpA);
+    parsec_taskpool_free(tpB);
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&context);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors ) printf("recursive_completion: A ended before its stream ran B's task\n");
+    return errors ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}

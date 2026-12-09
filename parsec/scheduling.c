@@ -286,8 +286,39 @@ static inline int all_tasks_done(parsec_context_t* context)
     return (context->active_taskpools == 0);
 }
 
+#if !defined(NDEBUG)
+/* The number of execution streams that hold task-count decrements for tp. A
+ * taskpool cannot be detected as terminated while one does: the published
+ * count includes the decrements the streams hold. A stream that held decrements
+ * and then cancelled them all (a DTD insertion) still points to the taskpool,
+ * with nothing held. The streams are read while they run: only call this for a
+ * taskpool whose termination has been detected, which no stream can start
+ * holding decrements for. */
+static int parsec_taskpool_nb_tasks_streams_holding(const parsec_context_t *context,
+                                                    const parsec_taskpool_t *tp)
+{
+    int nb_holding = 0;
+
+    for( int32_t vp_id = 0; vp_id < context->nb_vp; vp_id++ ) {
+        const parsec_vp_t *vp = context->virtual_processes[vp_id];
+        for( int32_t th_id = 0; th_id < vp->nb_cores; th_id++ ) {
+            const parsec_execution_stream_t *es = vp->execution_streams[th_id];
+            if( tp == *(const parsec_taskpool_t * volatile *)&es->nb_tasks_deferred_tp &&
+                0 != *(const volatile int32_t *)&es->nb_tasks_deferred ) {
+                nb_holding++;
+            }
+        }
+    }
+    return nb_holding;
+}
+#endif  /* !defined(NDEBUG) */
+
 void parsec_taskpool_termination_detected(parsec_taskpool_t *tp)
 {
+    /* A stream that still holds decrements for tp, and publishes them later,
+     * would do it into a taskpool that has ended, and may be freed. This is
+     * what a thread that returns to its caller without publishing causes. */
+    assert( 0 == parsec_taskpool_nb_tasks_streams_holding(tp->context, tp) );
     if( NULL != tp->on_complete ) {
         (void)tp->on_complete( tp, tp->on_complete_data );
     }
@@ -595,9 +626,9 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
     return rc;
 }
 
-int __parsec_task_progress( parsec_execution_stream_t* es,
-                            parsec_task_t* task,
-                            int distance)
+static int __parsec_task_progress_inner( parsec_execution_stream_t* es,
+                                         parsec_task_t* task,
+                                         int distance)
 {
     int rc = PARSEC_HOOK_RETURN_DONE;
 
@@ -660,14 +691,58 @@ int __parsec_task_progress( parsec_execution_stream_t* es,
 }
 
 /**
- * Get the next task to execute, either from local storage or from the scheduler.
- * Update the distance accordingly.
+ * Run one step of a task the caller has selected. Every scheduling loop goes
+ * through here, which is where a stream decides whether it may keep task-count
+ * decrements (see parsec_taskpool_nb_tasks_done() in scheduling.h):
+ *  - it may only while it runs a task, so that every other path that completes
+ *    a task, a task that returned PARSEC_HOOK_RETURN_ASYNC for instance,
+ *    publishes at once: nothing would publish a decrement kept there;
+ *  - it must publish what it holds before it runs a task of another taskpool.
+ *    Publishing may end a taskpool and run its completion callback right here,
+ *    and the callback may wait for work (a nested wait), possibly for the task
+ *    we hold. So the task is parked in es->next_task first, where the nested
+ *    wait exposes it to the other streams (__parsec_taskpool_wait() gives
+ *    es->next_task back to the scheduler before it works), and what the stream
+ *    runs next is whatever es->next_task holds afterwards: our task, another
+ *    one, or nothing if a nested loop ran it already.
+ * The permission is restored when the call returns, so calls nest safely.
+ *
+ * @return the return code of the task's hooks.
+ */
+int __parsec_task_progress( parsec_execution_stream_t* es,
+                            parsec_task_t* task,
+                            int distance)
+{
+    int32_t outer = es->nb_tasks_defer_ok;
+    int rc;
+
+    while( NULL != es->nb_tasks_deferred_tp && task->taskpool != es->nb_tasks_deferred_tp ) {
+        /* A selected task is never left in es->next_task (the selection takes
+         * it first), but a task parked there must not be overwritten. */
+        (void)__parsec_schedule_flush_private(es);
+        PARSEC_LIST_ITEM_SINGLETON(task);
+        es->next_task = task;
+        parsec_taskpool_nb_tasks_flush(es);
+        task = es->next_task;
+        es->next_task = NULL;
+        if( NULL == task ) return PARSEC_HOOK_RETURN_DONE;  /* a nested loop ran it */
+    }
+
+    es->nb_tasks_defer_ok = 1;
+    rc = __parsec_task_progress_inner(es, task, distance);
+    es->nb_tasks_defer_ok = outer;
+    return rc;
+}
+
+/**
+ * Take the task the stream kept for itself (es->next_task), or else ask the
+ * scheduler. Update the distance accordingly.
  *
  * @return either a valid task or NULL if no ready tasks exists.
  */
 static inline parsec_task_t*
-__parsec_get_next_task( parsec_execution_stream_t *es,
-                        int* distance )
+__parsec_select_task( parsec_execution_stream_t *es,
+                      int* distance )
 {
     parsec_task_t* task;
 
@@ -677,6 +752,23 @@ __parsec_get_next_task( parsec_execution_stream_t *es,
         es->next_task = NULL;
         *distance = 1;
     }
+    return task;
+}
+
+/**
+ * Get the next task to execute, either from local storage or from the scheduler.
+ * Update the distance accordingly. A stream that finds no task has nothing to
+ * hide behind: it publishes the task-count decrements it holds, which may be
+ * all that stands between a taskpool and its termination.
+ *
+ * @return either a valid task or NULL if no ready tasks exists.
+ */
+parsec_task_t*
+__parsec_get_next_task( parsec_execution_stream_t *es,
+                        int* distance )
+{
+    parsec_task_t* task = __parsec_select_task(es, distance);
+    if( NULL == task ) parsec_taskpool_nb_tasks_flush(es);
     return task;
 }
 
@@ -719,6 +811,10 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    /* The caller goes back to its own code, not to a scheduling loop: publish
+     * what this stream holds, a thread waiting for that taskpool to end would
+     * otherwise wait for a decrement nothing is going to publish. */
+    parsec_taskpool_nb_tasks_flush(es);
 
     PARSEC_PINS(es, SELECT_END, NULL);
 
@@ -747,6 +843,12 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
         parsec_fatal("Main thread entered parsec_taskpool_wait, while a scheduler is not selected yet!");
         return -1;
     }
+
+    /* A task may wait here for a nested taskpool, on a stream that parked a task
+     * of its own in es->next_task, where no other stream sees it. Give it to the
+     * scheduler before this stream works, or blocks, on something that task
+     * may be needed for. */
+    (void)__parsec_schedule_flush_private(es);
 
 #if defined(DISTRIBUTED)
     progress_comms = progress_comms && (1 == parsec_communication_engine_up) &&
@@ -790,6 +892,10 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
             nbiterations++;
         }
     }
+    /* tp ended, but this stream may still hold decrements of another taskpool.
+     * The caller goes back to its own code, not to a scheduling loop: publish
+     * them, or a thread waiting for that taskpool could wait forever. */
+    parsec_taskpool_nb_tasks_flush(es);
 
     if( NULL != tp->on_leave_wait ) tp->on_leave_wait(tp, tp->on_leave_wait_data);
 
@@ -918,6 +1024,9 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
             nbiterations++;
         }
     }
+    /* The round ends when every taskpool is done, which no stream does while it
+     * holds decrements for one. */
+    assert( NULL == es->nb_tasks_deferred_tp );
 
     parsec_rusage_per_es(es, true);
 

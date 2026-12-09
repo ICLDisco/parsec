@@ -63,7 +63,8 @@ const parsec_termdet_module_t parsec_termdet_local_module = {
         parsec_termdet_local_outgoing_message_pack,
         parsec_termdet_local_incoming_message_start,
         parsec_termdet_local_incoming_message_end,
-        NULL
+        NULL,
+        1 /* nb_tasks_ends_taskpool */
     }
 };
 

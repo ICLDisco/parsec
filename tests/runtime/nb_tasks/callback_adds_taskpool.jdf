@@ -1,0 +1,164 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream that holds back task-count decrements for a taskpool publishes them
+ * before it runs a task of another taskpool. The task it has selected waits
+ * for that in the stream's private slot (es->next_task), and the stream runs
+ * what the slot holds afterwards (see parsec/scheduling.h). Publishing may end
+ * the first taskpool and run its completion callback, and a callback may add a
+ * taskpool to the context. The first task of that taskpool must not go to the
+ * private slot, where no other stream sees it, while the slot is in use: it
+ * must go to the scheduler. A task that waits for it, from another stream,
+ * would wait forever otherwise.
+ *
+ * With one execution stream: taskpools A and C have one task each and are
+ * added in that order, so that A's first task is kept in the private slot and
+ * C's goes to the scheduler. A's completion callback adds taskpool B (one
+ * task). The stream completes A's task, then selects C's: it parks it,
+ * publishes A's decrement, A ends, its callback adds B. C's task then runs, and
+ * checks that the private slot of the stream is empty: B's task is where every
+ * stream can take it. B's task runs afterwards.
+ *
+ * C is a DTD taskpool, so that the task the stream takes from the scheduler
+ * is the one that checks: the first task of a PTG taskpool is an internal one.
+ *
+ * The order in which the stream selects A's and C's tasks is the scheduler's.
+ * If C's task runs before A has ended, the case is not exercised: the test
+ * says so and exits with the code ctest reports as skipped (every test of the
+ * suite has SKIP_RETURN_CODE 10, see tests/CMakeLists.txt), not as passed.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "parsec/interfaces/dtd/insert_function.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* The return code that ctest reports as skipped, see parsec_addtest_cmd in tests/CMakeLists.txt */
+#define TEST_SKIPPED 10
+
+typedef void (*cat_hook_t)(void);
+%}
+
+A      [type = "parsec_data_collection_t*"]
+on_run [type = "void*"]
+ran    [type = "int32_t*"]
+
+ONE(k)
+k = 0 .. 0
+
+: A(0, 0)
+
+BODY
+{
+    if( NULL != on_run ) ((cat_hook_t)on_run)();
+    parsec_atomic_fetch_inc_int32(ran);
+}
+END
+
+extern "C" %{
+
+static parsec_context_t *context;
+static parsec_taskpool_t *tpB;
+static int32_t ran_a = 0, ran_b = 0, ran_c = 0;
+static volatile int callback_ran = 0, a_ran_before_c = -1, callback_ran_before_c = -1, slot_empty_in_c = -1;
+
+static void on_alarm(int sig)
+{
+    static const char msg[] = "callback_adds_taskpool: no progress within the time limit\n";
+    (void)sig;
+    if( write(2, msg, sizeof(msg) - 1) < 0 ) {}
+    _exit(EXIT_FAILURE);
+}
+
+/* A's completion callback: hand B to the context */
+static int a_complete(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    callback_ran = 1;
+    int rc = parsec_context_add_taskpool(context, tpB);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(B)");
+    return 0;
+}
+
+/* C's task: what has run before it, and is anything hidden in the private slot? */
+static parsec_hook_return_t check_c(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)this_task;
+    a_ran_before_c = ran_a;
+    callback_ran_before_c = callback_ran;
+    slot_empty_in_c = (NULL == es->next_task);
+    ran_c++;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+int main(int argc, char *argv[])
+{
+    int rank, world, rc, errors = 0, exercised = 1;
+
+    signal(SIGALRM, on_alarm);
+    alarm(30);
+
+    /* one execution stream, so that the same stream completes A's task, selects C's and adds B */
+    rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    parsec_taskpool_t *tpA = (parsec_taskpool_t *)
+        parsec_callback_adds_taskpool_new((parsec_data_collection_t *)dcA, NULL, &ran_a);
+    tpB = (parsec_taskpool_t *)
+        parsec_callback_adds_taskpool_new((parsec_data_collection_t *)dcA, NULL, &ran_b);
+    parsec_taskpool_t *tpC = parsec_dtd_taskpool_new();
+    parsec_taskpool_set_complete_callback(tpA, a_complete, NULL);
+
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    /* A first: its first task takes the private slot of this stream, and C's goes to the scheduler */
+    rc = parsec_context_add_taskpool(context, tpA);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
+    rc = parsec_context_add_taskpool(context, tpC);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(C)");
+    parsec_dtd_insert_task(tpC, check_c, 0, PARSEC_DEV_CPU, "check_c", PARSEC_DTD_ARG_END);
+    /* parsec_context_wait() closes C, which then ends once its task has run */
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    alarm(0);
+
+    if( 1 != ran_a || 1 != ran_b || 1 != ran_c || !callback_ran ) {
+        fprintf(stderr, "tasks ran: A %d, B %d, C %d, expected 1, 1 and 1; A's completion callback %s\n",
+                ran_a, ran_b, ran_c, callback_ran ? "ran" : "did not run");
+        errors++;
+    }
+    if( 1 != a_ran_before_c || 1 != callback_ran_before_c ) {
+        /* not the order the test needs: nothing to check */
+        exercised = 0;
+    } else if( 1 != slot_empty_in_c ) {
+        fprintf(stderr, "B's first task, added by A's completion callback, is in the private slot of the stream\n");
+        errors++;
+    }
+
+    parsec_taskpool_free(tpA);
+    parsec_taskpool_free(tpB);
+    parsec_taskpool_free(tpC);
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&context);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors && !exercised ) {
+        printf("callback_adds_taskpool: C's task ran before A's %s, the case was not exercised (skipped)\n",
+               1 != a_ran_before_c ? "task" : "completion callback");
+        return TEST_SKIPPED;
+    }
+    if( 0 == errors )
+        printf("callback_adds_taskpool: B's task, added by A's completion callback, is visible to every stream\n");
+    return errors ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}

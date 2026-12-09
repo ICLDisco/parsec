@@ -1,0 +1,103 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * The number of task-count decrements an execution stream holds before it
+ * publishes them is the MCA parameter runtime_nb_tasks_defer_max, kept in the
+ * settings of the context (see parsec/scheduling.h). 0 turns the batching off:
+ * every completion publishes its decrement at once.
+ *
+ * With one execution stream, a chain of tasks runs one task at a time and the
+ * stream never finds itself without a task, so it publishes only because the
+ * limit is reached. Every task records the task count of its taskpool when it
+ * starts. The difference between the counts that two consecutive tasks see is
+ * what the stream published in between:
+ *  - with 0, exactly 1 each time;
+ *  - with a limit M > 1, either 0 or M, and M at least once.
+ *
+ * The test reads the limit from the context, so that one binary runs with
+ * every value given with --mca runtime_nb_tasks_defer_max.
+ */
+#include "parsec/runtime.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/execution_stream.h"
+#include "parsec/data_distribution.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <stdio.h>
+#include <stdlib.h>
+%}
+
+A      [type = "parsec_data_collection_t*"]
+NT     [type = "int"]
+counts [type = "int32_t*"]
+
+T(k)
+k = 0 .. NT-1
+
+: A(0, 0)
+
+CTL X <- (k > 0)    ? X T(k-1)
+      -> (k < NT-1) ? X T(k+1)
+
+BODY
+{
+    counts[k] = this_task->taskpool->nb_tasks;
+}
+END
+
+extern "C" %{
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    int rank, world, rc, errors = 0;
+    const int NT = 400;
+    int32_t counts[400];
+
+    /* one execution stream: the chain runs on it, one task after the other */
+    rc = parsec_tests_context_init(1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    const int32_t defer_max = parsec->config.nb_tasks_defer_max;
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    parsec_defer_max_param_taskpool_t *tp =
+        parsec_defer_max_param_new((parsec_data_collection_t *)dcA, NT, counts);
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t *)tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    int published_max = 0;
+    for( int k = 1; k < NT; k++ ) {
+        int32_t step = counts[k-1] - counts[k];
+        if( step > published_max ) published_max = step;
+        if( 0 == defer_max ? 1 != step : (0 != step && defer_max != step) ) {
+            fprintf(stderr, "task %d saw a task count that dropped by %d since the previous task "
+                            "(runtime_nb_tasks_defer_max = %d)\n", k, step, defer_max);
+            errors++;
+            break;
+        }
+    }
+    if( defer_max > 1 && defer_max != published_max && NT > 2 * defer_max ) {
+        fprintf(stderr, "no task saw the %d decrements held at once published (largest step %d)\n",
+                defer_max, published_max);
+        errors++;
+    }
+
+    parsec_taskpool_free((parsec_taskpool_t *)tp);
+    free_data(dcA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors ) printf("defer_max_param: runtime_nb_tasks_defer_max = %d, largest step of the task count %d\n",
+                             defer_max, published_max);
+    return errors ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+%}

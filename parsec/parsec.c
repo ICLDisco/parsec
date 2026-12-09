@@ -163,6 +163,7 @@ static int parsec_runtime_bind_main_thread = 1;
 static int parsec_runtime_bind_threads     = 1;
 
 int parsec_runtime_keep_highest_priority_task = 1;
+static int parsec_runtime_nb_tasks_defer_max = PARSEC_NB_TASKS_DEFER_MAX_DEFAULT;
 
 static PARSEC_TLS_DECLARE(parsec_tls_execution_stream);
 
@@ -311,6 +312,9 @@ static void* __parsec_thread_init( __parsec_temporary_thread_initialization_t* s
     es->rand_seed        = tv_now.tv_usec + startup->th_id;
     es->scheduler_object = NULL;
     es->next_task        = NULL;
+    es->nb_tasks_deferred_tp = NULL;
+    es->nb_tasks_deferred    = 0;
+    es->nb_tasks_defer_ok    = 0;
     startup->virtual_process->execution_streams[startup->th_id] = es;
     es->core_id          = startup->bindto;
 #if defined(PARSEC_HAVE_HWLOC)
@@ -628,6 +632,14 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
     parsec_mca_param_reg_int_name("runtime", "keep_highest_priority_task", "Allow a compute thread to retain the highest priority task to be executed locally. This change makes the scheduling decision non-deterministic because some tasks will never be handled to the scheduler.", false, false,
                                   parsec_runtime_keep_highest_priority_task, &parsec_runtime_keep_highest_priority_task);
 
+    /* MCA param for the task-count decrements an execution stream holds back
+     * before it publishes them (see parsec/scheduling.h). */
+    parsec_mca_param_reg_int_name("runtime", "nb_tasks_defer_max",
+                                  "Most task-count decrements an execution stream holds back before it publishes them "
+                                  "in one atomic operation (0 publishes every decrement at once, as without batching).",
+                                  false, false,
+                                  parsec_runtime_nb_tasks_defer_max, &parsec_runtime_nb_tasks_defer_max);
+
     /* end of vpmap init */
 
     parsec_hash_tables_set_nb_threads(parsec_vpmap_get_nb_total_threads());
@@ -676,6 +688,7 @@ parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[] )
     parsec_hash_table_init(&context->dtd_arena_datatypes_hash_table, offsetof(parsec_arena_datatype_t, ht_item),
                            8, parsec_hash_table_generic_key_fn, NULL);
     context->dtd_arena_datatypes_next_id = 0;
+    context->config.nb_tasks_defer_max = parsec_runtime_nb_tasks_defer_max < 0 ? 0 : parsec_runtime_nb_tasks_defer_max;
 #if defined(PARSEC_SIM)
     context->largest_simulation_date = 0;
 #endif /* PARSEC_SIM */

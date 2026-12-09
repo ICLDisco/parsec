@@ -57,6 +57,14 @@ struct parsec_execution_stream_s {
      */
     struct parsec_task_s* next_task;
 
+    /* Task completions this stream has not yet subtracted from the task count
+     * of nb_tasks_deferred_tp (nb_tasks_deferred <= 0). A stream keeps them
+     * only while it runs a task (nb_tasks_defer_ok); see
+     * parsec_taskpool_nb_tasks_done() in scheduling.h. */
+    struct parsec_taskpool_s* nb_tasks_deferred_tp;
+    int32_t nb_tasks_deferred;
+    int32_t nb_tasks_defer_ok;
+
 #if defined(PARSEC_SIM)
     int largest_simulation_date;
 #endif
@@ -115,6 +123,25 @@ struct parsec_vp_s {
 #define PARSEC_CONTEXT_FLAG_WAITING        0x0008
 
 /**
+ * The most task-count decrements an execution stream holds when the
+ * runtime_nb_tasks_defer_max MCA parameter is not set. See
+ * parsec_taskpool_nb_tasks_done() in scheduling.h.
+ */
+#define PARSEC_NB_TASKS_DEFER_MAX_DEFAULT 64
+
+/**
+ * Settings of a context, read from the MCA parameters when it is created and
+ * constant afterwards. Read them through the context of an execution stream
+ * (es->virtual_process->parsec_context->config).
+ */
+typedef struct parsec_context_config_s {
+    /** Most task-count decrements an execution stream holds before it
+     *  publishes them (MCA parameter runtime_nb_tasks_defer_max). 0 disables
+     *  holding: every completion publishes its decrement at once. */
+    int32_t nb_tasks_defer_max;
+} parsec_context_config_t;
+
+/**
  * All virtual processes belong to a single physical
  * process
  */
@@ -144,6 +171,8 @@ struct parsec_context_s {
     parsec_list_t       *taskpool_list;                  /**< list of dtd taskpools registered with this context */
     parsec_hash_table_t  dtd_arena_datatypes_hash_table; /**< Hash table that stores the arena datatypes used by DTD */
     int                  dtd_arena_datatypes_next_id;    /**< Next ID to use for the next Arena Datatype by DTD */
+
+    parsec_context_config_t config;                      /**< settings read from the MCA parameters at creation */
 
 #if defined(PARSEC_SIM)
     int largest_simulation_date;
