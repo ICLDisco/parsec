@@ -35,6 +35,7 @@
 #include "tests/tests_runtime.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/utils/debug.h"
+#include "parsec/arena.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 
 /* ------------------------------------------------------------------------- */
@@ -47,6 +48,7 @@ typedef struct {
     parsec_tiled_matrix_t    *matrix;
     parsec_data_collection_t *collection;
     int                       arena;       /* arena datatype id used as region info */
+    parsec_arena_datatype_t  *arena_datatype;
     int                       nb_tiles;
 } fixture_t;
 
@@ -60,6 +62,7 @@ fixture_init(fixture_t *fixture, parsec_context_t *context, int nb_tiles)
 
     parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t, 1, 1, 1);
     parsec_dtd_attach_arena_datatype(context, adt, &fixture->arena);
+    fixture->arena_datatype = adt;
 
     fixture->matrix = create_and_distribute_data(0, 1, 1, nb_tiles);
     fixture->collection = (parsec_data_collection_t *)fixture->matrix;
@@ -1999,6 +2002,139 @@ scenario_atomic_write_overlap(parsec_context_t *context)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: temporary tiles                                                 */
+/* ------------------------------------------------------------------------- */
+
+#define TEMP_NB_ROUNDS   8
+#define TEMP_NB_LAUNCHES 3
+#define TEMP_BASE_VALUE  7
+
+static volatile int32_t temp_live_chunks = 0;  /* taken from the arena and not given back */
+
+static void *
+temp_counting_malloc(size_t size)
+{
+    void *chunk = parsec_data_allocate(size);
+    if( NULL != chunk ) {
+        (void)parsec_atomic_fetch_inc_int32((volatile int32_t *)&temp_live_chunks);
+    }
+    return chunk;
+}
+
+static void
+temp_counting_free(void *chunk)
+{
+    (void)parsec_atomic_fetch_dec_int32((volatile int32_t *)&temp_live_chunks);
+    parsec_data_free(chunk);
+}
+
+static int
+body_produce_temp(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    int *temp, offset;
+    parsec_dtd_unpack_args(this_task, &temp, &offset);
+    *temp = TEMP_BASE_VALUE + offset;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_consume_temp(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    int *own, *temp;
+    parsec_dtd_unpack_args(this_task, &own, &temp);
+    *own += *temp;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+/* Tiles made by parsec_dtd_tile_new() have no memory until their first writer runs. A graph can
+ * record them: a writer and a reader of every temporary, then its flush. Every launch must hand
+ * the readers what the writer of that launch wrote, and the memory of the temporaries must not
+ * grow from one launch to the next nor outlive the graph. */
+static int
+scenario_temporary_tiles(parsec_context_t *context)
+{
+    static const char *name = "temporary_tiles";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, TEMP_NB_ROUNDS);
+    const int arena = fixture.arena;
+
+    /* every chunk is counted when it is taken and when it is given back, none is kept in between */
+    fixture.arena_datatype->arena->data_malloc = temp_counting_malloc;
+    fixture.arena_datatype->arena->data_free = temp_counting_free;
+    fixture.arena_datatype->arena->max_released = 0;
+    temp_live_chunks = 0;
+
+    parsec_task_class_t *producer = parsec_dtd_create_task_class(fixture.taskpool, "ProduceTemp",
+                                                                 PASSED_BY_REF, PARSEC_OUTPUT | arena | PARSEC_AFFINITY,
+                                                                 sizeof(int), PARSEC_VALUE,
+                                                                 PARSEC_DTD_ARG_END);
+    parsec_dtd_task_class_add_chore(fixture.taskpool, producer, PARSEC_DEV_CPU, body_produce_temp);
+    parsec_task_class_t *consumer = parsec_dtd_create_task_class(fixture.taskpool, "ConsumeTemp",
+                                                                 PASSED_BY_REF, PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                                                                 PASSED_BY_REF, PARSEC_INPUT | arena,
+                                                                 PARSEC_DTD_ARG_END);
+    parsec_dtd_task_class_add_chore(fixture.taskpool, consumer, PARSEC_DEV_CPU, body_consume_temp);
+
+    for( int tile_index = 0; tile_index < TEMP_NB_ROUNDS; tile_index++ ) {
+        *tile_storage(&fixture, tile_index) = 100 * (uint32_t)tile_index;
+    }
+
+    int offsets[TEMP_NB_ROUNDS];
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int round = 0; round < TEMP_NB_ROUNDS; round++ ) {
+        offsets[round] = round;
+        parsec_dtd_tile_t *temp = parsec_dtd_tile_new(fixture.taskpool, 0);
+        parsec_dtd_insert_task_with_task_class(fixture.taskpool, producer, 0, PARSEC_DEV_CPU,
+                                               PARSEC_DTD_EMPTY_FLAG, temp,
+                                               PARSEC_DTD_EMPTY_FLAG, &offsets[round],
+                                               PARSEC_DTD_ARG_END);
+        parsec_dtd_insert_task_with_task_class(fixture.taskpool, consumer, 0, PARSEC_DEV_CPU,
+                                               PARSEC_DTD_EMPTY_FLAG, tile_of(&fixture, round),
+                                               PARSEC_DTD_EMPTY_FLAG, temp,
+                                               PARSEC_DTD_ARG_END);
+        parsec_dtd_data_flush(fixture.taskpool, temp);
+    }
+    parsec_dtd_data_flush_all(fixture.taskpool, fixture.collection);
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+    failures += expect(0 == temp_live_chunks, name, "recording does not run anything, so takes no memory");
+
+    int32_t chunks_after_first_launch = -1;
+    for( int launch = 0; launch < TEMP_NB_LAUNCHES; launch++ ) {
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+        int wrong = 0;
+        for( int round = 0; round < TEMP_NB_ROUNDS; round++ ) {
+            const uint32_t expected = 100 * (uint32_t)round + (uint32_t)(launch + 1) * (uint32_t)(TEMP_BASE_VALUE + round);
+            wrong += (expected != *tile_storage(&fixture, round));
+        }
+        failures += expect(0 == wrong, name, "every launch gives the readers what its writer wrote");
+        if( 0 == launch ) {
+            chunks_after_first_launch = temp_live_chunks;
+            failures += expect(chunks_after_first_launch > 0 && chunks_after_first_launch <= TEMP_NB_ROUNDS,
+                               name, "the temporaries got memory, at most one chunk each");
+        } else {
+            failures += expect(chunks_after_first_launch == temp_live_chunks, name,
+                               "the memory of the temporaries does not grow from one launch to the next");
+        }
+    }
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    failures += expect(0 == temp_live_chunks, name, "the memory of the temporaries goes back to the arena with the graph");
+    parsec_dtd_task_class_release(fixture.taskpool, producer);
+    parsec_dtd_task_class_release(fixture.taskpool, consumer);
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
 
 int main(int argc, char **argv)
 {
@@ -2040,6 +2176,7 @@ int main(int argc, char **argv)
     failures += scenario_atomic_write_differential(parsec);
     failures += scenario_atomic_write_structure(parsec);
     failures += scenario_atomic_write_overlap(parsec);
+    failures += scenario_temporary_tiles(parsec);
 
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
