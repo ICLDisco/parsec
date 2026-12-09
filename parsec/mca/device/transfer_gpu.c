@@ -510,6 +510,12 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         parsec_atomic_unlock(&gpu_copy->original->lock);
     }
 
+    /* Whoever waits for the host to hold these values can go on. This is after
+     * the locks are gone and the host mirrors are back to their readers: what
+     * they do next reads them. */
+    for( int i = 0; i < task->locals[0].value; i++ )
+        parsec_device_writeback_done(task->data[i].data_out);
+
     /* the manager may have moved to another thread since the task was allocated */
     parsec_thread_mempool_free(task->mempool_owner, task);
     PARSEC_OBJ_RELEASE(gpu_task);

@@ -3945,6 +3945,118 @@ parsec_device_request_writeback( parsec_execution_stream_t *es, parsec_data_copy
     return (PARSEC_HOOK_RETURN_ASYNC == rc) ? PARSEC_SUCCESS : rc;
 }
 
+/* Who waits for a write-back to be done. There are few of them and they wait
+ * briefly: a list under one lock does. */
+typedef struct parsec_device_writeback_waiter_s {
+    struct parsec_device_writeback_waiter_s *next;
+    parsec_data_copy_t                      *copy;      /* held while waiting */
+    parsec_device_writeback_callback_t      *callback;
+    void                                    *cookie;
+} parsec_device_writeback_waiter_t;
+
+static parsec_device_writeback_waiter_t *parsec_device_writeback_waiters = NULL;
+static parsec_atomic_lock_t parsec_device_writeback_waiters_lock = PARSEC_ATOMIC_UNLOCKED;
+
+int
+parsec_device_copy_out_of_reach_of_comm( const parsec_data_copy_t *copy )
+{
+#if defined(DISTRIBUTED)
+    parsec_device_module_t *copy_device, *host_device;
+
+    if( (NULL == copy->original) || !parsec_mca_device_is_gpu(copy->device_index) ) return 0;
+    copy_device = parsec_mca_device_get(copy->device_index);
+    if( (NULL == copy_device) || (0 != (parsec_comm_buffer_device_types & copy_device->type)) ) return 0;
+    host_device = parsec_mca_device_get(0);
+    return parsec_device_copy_needs_writeback(host_device, copy);
+#else
+    (void)copy;
+    return 0;
+#endif  /* defined(DISTRIBUTED) */
+}
+
+int
+parsec_device_request_writeback_notify( parsec_execution_stream_t *es, parsec_data_copy_t *copy,
+                                        const parsec_task_t *reader, int reader_flow,
+                                        parsec_device_writeback_callback_t *callback, void *cookie )
+{
+    parsec_device_writeback_waiter_t *waiter, **link;
+    int rc;
+
+    if( !parsec_device_copy_out_of_reach_of_comm(copy) ) return 1;
+
+    waiter = (parsec_device_writeback_waiter_t*)malloc(sizeof(*waiter));
+    waiter->copy     = copy;
+    waiter->callback = callback;
+    waiter->cookie   = cookie;
+    PARSEC_DATA_COPY_RETAIN(copy);
+
+    /* Looked at again with the lock held: a write-back that ends between the
+     * look and the wait would tell nobody that this one is waiting. The
+     * completion changes the state of the copy before it looks for waiters. */
+    parsec_atomic_lock(&parsec_device_writeback_waiters_lock);
+    if( !parsec_device_copy_out_of_reach_of_comm(copy) ) {
+        parsec_atomic_unlock(&parsec_device_writeback_waiters_lock);
+        PARSEC_DATA_COPY_RELEASE(copy);
+        free(waiter);
+        return 1;
+    }
+    waiter->next = parsec_device_writeback_waiters;
+    parsec_device_writeback_waiters = waiter;
+    parsec_atomic_unlock(&parsec_device_writeback_waiters_lock);
+
+    rc = parsec_device_request_writeback(es, copy, reader, reader_flow);
+    if( PARSEC_SUCCESS == rc ) return 0;
+
+    /* Nothing is coming, unless the completion has taken this waiter already */
+    parsec_atomic_lock(&parsec_device_writeback_waiters_lock);
+    for( link = &parsec_device_writeback_waiters; NULL != *link; link = &(*link)->next ) {
+        if( *link == waiter ) {
+            *link = waiter->next;
+            parsec_atomic_unlock(&parsec_device_writeback_waiters_lock);
+            PARSEC_DATA_COPY_RELEASE(copy);
+            free(waiter);
+            return rc;
+        }
+    }
+    parsec_atomic_unlock(&parsec_device_writeback_waiters_lock);
+    return 0;
+}
+
+void
+parsec_device_writeback_done( parsec_data_copy_t *copy )
+{
+    parsec_device_writeback_waiter_t *ready = NULL, *waiter, **link;
+
+    /* Still the only current value: this write-back was not the one that was
+     * waited for, and the waiters stay. */
+    if( PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state ) return;
+
+    parsec_atomic_lock(&parsec_device_writeback_waiters_lock);
+    link = &parsec_device_writeback_waiters;
+    while( NULL != *link ) {
+        if( (*link)->copy == copy ) {
+            waiter = *link;
+            *link = waiter->next;
+            waiter->next = ready;
+            ready = waiter;
+        } else {
+            link = &(*link)->next;
+        }
+    }
+    parsec_atomic_unlock(&parsec_device_writeback_waiters_lock);
+
+    while( NULL != ready ) {
+        parsec_data_copy_t *host_copy = (NULL != copy->original) ? copy->original->device_copies[0] : NULL;
+        waiter = ready;
+        ready = waiter->next;
+        /* What waits reads the host copy next: keep it from being rewritten. */
+        if( (NULL != host_copy) && !parsec_device_data_copy_pin_reader(host_copy) ) host_copy = NULL;
+        waiter->callback(waiter->cookie, host_copy);
+        PARSEC_DATA_COPY_RELEASE(waiter->copy);
+        free(waiter);
+    }
+}
+
 /**
  * Dispose of a copy handed over by parsec_device_send_release_copy_cmd_to_device.
  * This runs on the manager, so touching the device lists is safe here.

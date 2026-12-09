@@ -512,6 +512,9 @@ parsec_data_copy_t* parsec_device_gpu_create_host_mirror(parsec_data_t *original
  * longer dirty and can now be evicted by a reservation. */
 int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *w2r_task, parsec_execution_stream_t *es);
 
+/** Tell whoever asked to be told when the host holds what @p copy held (see parsec_device_request_writeback_notify()). */
+void parsec_device_writeback_done(parsec_data_copy_t *copy);
+
 /**
  * Iterate over the tasks pending on gpu_stream and append accepted tasks to
  * batch_head. The pending queues of gpu_stream (fifo_batch, then fifo_pending)
