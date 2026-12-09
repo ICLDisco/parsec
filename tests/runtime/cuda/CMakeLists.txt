@@ -121,6 +121,10 @@ if(PARSEC_HAVE_CUDA)
   # A DTD task inserted once the GPU task that wrote its input is done
   parsec_addtest_executable(C dtd_gpu_late_successor SOURCES dtd_gpu_late_successor.c)
   target_link_libraries(dtd_gpu_late_successor PRIVATE CUDA::cudart)
+
+  # A GPU writer waits for the message that still reads what the previous one wrote
+  parsec_addtest_executable(C dtd_gpu_remote_reader SOURCES dtd_gpu_remote_reader.c)
+  target_link_libraries(dtd_gpu_remote_reader PRIVATE tests_common tests_runtime_common CUDA::cudart)
 endif(PARSEC_HAVE_CUDA)
 
 parsec_addtest_executable(C zonemalloc SOURCES zonemalloc.c)

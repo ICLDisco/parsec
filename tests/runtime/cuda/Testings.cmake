@@ -89,6 +89,19 @@ if(PARSEC_HAVE_CUDA)
     # after that task is done and with no pushout asked for.
     parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10)
     set_tests_properties(runtime/cuda/dtd_gpu_late_successor:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # The same with a communication engine that is not handed the memory of a
+    # GPU: the value has to be written back to the host before it is sent.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:mp:gpu:hostcomm ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10 --mca runtime_comm_use_device_types ^gpu)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:mp:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  if(MPI_C_FOUND AND TARGET dtd_gpu_remote_reader)
+    # A writer on a GPU waits for the message that still reads the tile it
+    # wrote, with a communication engine that reads the memory of the GPU, and
+    # with one that does not.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_remote_reader:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_remote_reader -- --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10)
+    set_tests_properties(runtime/cuda/dtd_gpu_remote_reader:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_remote_reader -- --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10 --mca runtime_comm_use_device_types ^gpu)
+    set_tests_properties(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
   if(MPI_C_FOUND AND TARGET ptg_pingpong)
     # Eviction with remote dependencies: the comm thread reads copies the
