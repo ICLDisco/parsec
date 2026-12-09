@@ -21,7 +21,10 @@ extern "C" %{
  *  - a taskpool on two collections, whose startup registers the first and
  *    then fails on the second, does not leave the first one page-locked;
  *  - a taskpool that drops its device after its startup still unlocks the
- *    memory when it is destroyed.
+ *    memory when it is destroyed;
+ *  - a collection in two taskpools alive at once stays page-locked until
+ *    both are destroyed, also when the startup of the second one fails on
+ *    another collection and undoes its registration of the first.
  * Every case ends with the application unlocking its pieces, which fails if
  * anything else unlocked them.
  *
@@ -660,6 +663,130 @@ static int run_restricted_case(parsec_context_t *parsec, int rank, const char *n
 }
 
 /*
+ * Two taskpools alive at once on the same collection: the first one runs,
+ * then the second one, and the first one is destroyed first. The memory must
+ * stay page-locked until the second one is destroyed too.
+ */
+static int run_same_collection_case(parsec_context_t *parsec, int rank, const char *name)
+{
+    parsec_matrix_block_cyclic_t dcA;
+    parsec_page_locked_taskpool_t *taskpool[2];
+    const int values[2] = { 9, 77 };
+    int not_locked[NT] = { 0 }, all_locked[NT];
+    uint64_t *start = NULL, on_gpu;
+    int errors = 0;
+    char *mat = init_matrix(&dcA, rank, name);
+
+    if(NULL == mat) return 1;
+    for(int k = 0; k < NT; k++) all_locked[k] = 1;
+
+    for(int t = 0; t < 2; t++) {
+        parsec_devices_save_statistics(&start);
+        taskpool[t] = add_taskpool(parsec, &dcA, values[t]);
+        run_context(parsec);
+        on_gpu = gpu_tasks_since(start);
+        parsec_devices_free_statistics(&start);
+        errors += check_values(name, &dcA, values[t]);
+        if(NT != on_gpu) {
+            fprintf(stderr, "%s: taskpool %d ran %" PRIu64 " of its %d tasks on the device, expected %d\n",
+                    name, t + 1, on_gpu, NT, NT);
+            errors++;
+        }
+        printf("%s: taskpool %d ran %" PRIu64 " of %d tasks on the device\n", name, t + 1, on_gpu, NT);
+    }
+    free_taskpool(taskpool[0]);
+    errors += check_locks(name, "after the first taskpool was destroyed, while the second one lives",
+                          mat, all_locked);
+    free_taskpool(taskpool[1]);
+    errors += check_locks(name, "after both taskpools were destroyed", mat, not_locked);
+
+    free(mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+    printf("%s: %s\n", name, (0 == errors) ? "ok" : "FAILED");
+    return errors;
+}
+
+/*
+ * A taskpool on A runs, and while it lives a second taskpool, on A then B,
+ * starts: its startup registers A, then fails on B, whose memory the
+ * application locked only in part, and undoes its registration of A. A must
+ * stay page-locked for the first taskpool until that one is destroyed.
+ */
+static int run_refused_while_shared_case(parsec_context_t *parsec, int rank, const char *name)
+{
+    parsec_matrix_block_cyclic_t dcA, dcB;
+    parsec_page_locked_taskpool_t *first;
+    parsec_page_locked_pair_taskpool_t *second;
+    int not_locked[NT] = { 0 }, b_locked[NT] = { 0 }, all_locked[NT];
+    uint64_t *start = NULL, on_gpu;
+    int errors = 0;
+    char *matA, *matB;
+
+    if(NULL == (matA = init_matrix(&dcA, rank, name))) return 1;
+    if(NULL == (matB = init_matrix(&dcB, rank, name))) {
+        free(matA);
+        parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+        return 1;
+    }
+    for(int k = 0; k < NT; k++) {
+        memset(matB + (size_t)k * TILE_SIZE, 13 + k, TILE_SIZE);
+        all_locked[k] = 1;
+        b_locked[k] = (k < NT / 2);
+    }
+    if(0 != app_lock(matB, (NT / 2) * TILE_SIZE)) {
+        fprintf(stderr, "%s: the application cannot page-lock the second matrix\n", name);
+        errors++;
+        goto free_matrices;
+    }
+
+    parsec_devices_save_statistics(&start);
+    first = add_taskpool(parsec, &dcA, 5);
+    run_context(parsec);
+    on_gpu = gpu_tasks_since(start);
+    parsec_devices_free_statistics(&start);
+    errors += check_values(name, &dcA, 5);
+    if(NT != on_gpu) {
+        fprintf(stderr, "%s: the first taskpool ran %" PRIu64 " of its %d tasks on the device, expected %d\n",
+                name, on_gpu, NT, NT);
+        errors++;
+    }
+
+    /* The first taskpool is done but not destroyed: it still holds A. */
+    parsec_devices_save_statistics(&start);
+    second = add_pair_taskpool(parsec, &dcA, &dcB);
+    errors += check_locks(name, "first matrix, after the startup of the second taskpool", matA, all_locked);
+    run_context(parsec);
+    on_gpu = gpu_tasks_since(start);
+    parsec_devices_free_statistics(&start);
+    if(0 != on_gpu) {
+        fprintf(stderr, "%s: the second taskpool ran %" PRIu64 " of its %d tasks on the device, expected 0\n",
+                name, on_gpu, NT);
+        errors++;
+    }
+    if(0 != memcmp(matA, matB, NT * TILE_SIZE)) {
+        fprintf(stderr, "%s: the first matrix is not a copy of the second one\n", name);
+        errors++;
+    }
+    free_pair_taskpool(second);
+    errors += check_locks(name, "first matrix, after the second taskpool was destroyed", matA, all_locked);
+    free_taskpool(first);
+    errors += check_locks(name, "first matrix, after both taskpools were destroyed", matA, not_locked);
+    errors += check_locks(name, "second matrix, after both taskpools were destroyed", matB, b_locked);
+    if(0 != app_unlock(matB)) {
+        fprintf(stderr, "%s: the application cannot unlock the second matrix\n", name);
+        errors++;
+    }
+
+  free_matrices:
+    free(matA);
+    free(matB);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcA);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dcB);
+    printf("%s: %s\n", name, (0 == errors) ? "ok" : "FAILED");
+    return errors;
+}
+
+/*
  * Take "-b <backend>" out of the arguments, so that parsec_init() does not see
  * it, and return the device type of that backend, or PARSEC_DEV_NONE if it is
  * unknown. *name is the name of the backend.
@@ -748,6 +875,8 @@ int main(int argc, char **argv)
     errors += run_shared_case(parsec, rank, "two submatrices locked by the application", 1, 0);
     errors += run_failed_registration_case(parsec, rank, "second collection refused");
     errors += run_restricted_case(parsec, rank, "device dropped after the startup");
+    errors += run_same_collection_case(parsec, rank, "one collection in two taskpools alive at once");
+    errors += run_refused_while_shared_case(parsec, rank, "second collection refused while another taskpool holds the first");
 
     rc = parsec_tests_context_fini(&parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
