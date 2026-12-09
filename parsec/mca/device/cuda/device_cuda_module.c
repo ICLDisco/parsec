@@ -27,6 +27,7 @@
 #include "parsec/class/lifo.h"
 #include "parsec/class/parsec_heap.h"
 #include <stddef.h>
+#include <pthread.h>
 
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -212,7 +213,9 @@ typedef struct parsec_cuda_locked_range_s {
 
 static parsec_cuda_locked_range_t *parsec_cuda_locked_ranges = NULL;
 static int parsec_cuda_nb_locked_ranges = 0, parsec_cuda_max_locked_ranges = 0;
-static parsec_atomic_lock_t parsec_cuda_locked_ranges_lock = PARSEC_ATOMIC_UNLOCKED;
+/* A mutex, not a spin lock: cudaHostRegister() and cudaHostUnregister() run
+ * under it, and take seconds for large memory. */
+static pthread_mutex_t parsec_cuda_locked_ranges_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* The index of the range desc uses for its memory at ptr and its place among
  * the users, or -1. Called with the lock held. */
@@ -288,7 +291,7 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
     cudaError_t status;
     int rc = PARSEC_SUCCESS, r, user, locked;
 
-    parsec_atomic_lock(&parsec_cuda_locked_ranges_lock);
+    pthread_mutex_lock(&parsec_cuda_locked_ranges_lock);
     /* Registered already, for another device or by another taskpool. The
      * status cannot tell: a collection copied from another one, as a
      * submatrix is, has a copy of its status. Look for the pointer too, as a
@@ -308,7 +311,7 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
         if( (range->start < end) && (start < range->start + range->length) ) {
             /* PaRSEC's ranges do not overlap, so none of the others covers it */
             uintptr_t other_start = range->start, other_end = range->start + range->length;
-            parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
+            pthread_mutex_unlock(&parsec_cuda_locked_ranges_lock);
             parsec_warning("Device %s: the memory of data collection %p, [%p, %p), overlaps memory page-locked "
                            "for another data collection, [%p, %p), without lying inside it. This device will not "
                            "run tasks on it.",
@@ -369,11 +372,11 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
     desc->memory_registration_status = PARSEC_MEMORY_STATUS_REGISTERED;
 
   unlock_and_return:
-    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
+    pthread_mutex_unlock(&parsec_cuda_locked_ranges_lock);
     return rc;
 
   partly_locked:
-    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
+    pthread_mutex_unlock(&parsec_cuda_locked_ranges_lock);
     /* Leave the device out, as when registering fails, rather than copy
      * from memory that is partly pageable. */
     parsec_warning("Device %s: only part of [%p, %p), the memory of data collection %p, is page-locked. "
@@ -389,7 +392,7 @@ static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_
     cudaError_t status;
     int rc = PARSEC_SUCCESS, r, user;
 
-    parsec_atomic_lock(&parsec_cuda_locked_ranges_lock);
+    pthread_mutex_lock(&parsec_cuda_locked_ranges_lock);
     /* Nothing to do for a collection that uses no memory PaRSEC locked: it
      * was not registered, its memory belongs to the application, or another
      * device unregistered it already. */
@@ -419,7 +422,7 @@ static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_
     }
 
   unlock_and_return:
-    parsec_atomic_unlock(&parsec_cuda_locked_ranges_lock);
+    pthread_mutex_unlock(&parsec_cuda_locked_ranges_lock);
     (void)device;
     return rc;
 }
