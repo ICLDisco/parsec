@@ -1,0 +1,273 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/* A task writes in place a device copy that a write-back to the host has
+ * turned SHARED since the previous write.
+ *
+ * The device has room for NT tiles and nothing more. FIRST(t) writes each of
+ * them, which leaves NT copies that the device owns and nobody reads.
+ * PRESSURE then needs memory for one more tile: there is none, and none of
+ * the copies is clean, so the device writes them back to the host. Each one
+ * becomes SHARED, at the version the host now has too, and PRESSURE takes the
+ * memory of one of them. SECOND(t) writes each tile again on the device. For
+ * every tile but that one, the copy is still on the device and the stage in
+ * uses it as it is, in place: the copy has to own the data again once it
+ * has been written, as on any other way into a write.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec/data_internal.h"
+#include "parsec/mca/device/device_gpu.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+
+#include <assert.h>
+#if defined(PARSEC_HAVE_MPI)
+#include <mpi.h>
+#endif
+
+#include "ptg_write_after_writeback.h"
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+extern void cuda_pong_kernel(int *dev_data, int idx, void *stream);
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+extern void hip_pong_kernel(int *dev_data, int idx, void *stream);
+#endif
+
+/* Did the stage in of this flow find its input on the device and use it as it
+ * was? It then names that copy as the source of the flow, where a transfer
+ * names the copy it reads from. */
+static int staged_in_place(const parsec_gpu_task_t *gpu_task, const parsec_data_pair_t *pair)
+{
+    for(uint32_t i = 0; i < gpu_task->nb_flows; i++) {
+        if( &gpu_task->ec->data[i] == pair )
+            return gpu_task->flow_info[i].source == pair->data_in;
+    }
+    return 0;
+}
+
+/* Once its stage in is over, the copy a writer is handed has to own the data,
+ * on the device of the task. Without that the values still come out right:
+ * only the assertion in parsec_device_kernel_pop_task() notices, and a Release
+ * build does not have it. Checked here so that every build does. */
+static void check_second(const parsec_gpu_task_t *gpu_task, const parsec_data_pair_t *pair,
+                         int device_index, int t, int *nb_err, int *nb_route)
+{
+    const parsec_data_copy_t *copy = pair->data_out;
+    const parsec_data_copy_t *host = copy->original->device_copies[0];
+
+    if( (PARSEC_DATA_COHERENCY_OWNED != copy->coherency_state) ||
+        (device_index != copy->original->owner_device) ) {
+        fprintf(stderr, "SECOND(%d): the copy it writes on device %d is in coherency state %d "
+                "and the data names device %d as its owner: the copy should own the data\n",
+                t, device_index, (int)copy->coherency_state, (int)copy->original->owner_device);
+        (void)parsec_atomic_fetch_inc_int32(nb_err);
+    }
+    /* The write-back marks the host copy it filled. */
+    if( (NULL != host) && (host->flags & PARSEC_DATA_FLAG_EVICTED) &&
+        staged_in_place(gpu_task, pair) ) {
+        (void)parsec_atomic_fetch_inc_int32(nb_route);
+    }
+}
+
+%}
+
+dist     [type = "parsec_tiled_matrix_t*"]
+NT       [type = "int"]
+NB_ERR   [type = "int*"]
+NB_ROUTE [type = "int*"]
+
+FIRST(t)
+  t = 0 .. NT-1
+
+: dist(t, 0)
+
+RW  T <- dist(t, 0)
+      -> T SECOND(t)
+CTL C -> C PRESSURE(0)
+
+BODY [type=CUDA]
+{
+    cuda_pong_kernel(T, 1, (void*)parsec_body.stream);
+}
+END
+
+BODY [type=HIP]
+{
+    hip_pong_kernel(T, 1, (void*)parsec_body.stream);
+}
+END
+
+PRESSURE(k)
+  k = 0 .. 0
+
+: dist(NT, 0)
+
+READ P <- dist(NT, 0)
+CTL  C <- C FIRST(0 .. NT-1)
+       -> C SECOND(0 .. NT-1)
+
+BODY [type=CUDA]
+{
+    /* Nothing: all that matters is that the tile needed memory. */
+}
+END
+
+BODY [type=HIP]
+{
+    /* Nothing: all that matters is that the tile needed memory. */
+}
+END
+
+SECOND(t)
+  t = 0 .. NT-1
+
+: dist(t, 0)
+
+RW  T <- T FIRST(t)
+      -> dist(t, 0)
+CTL C <- C PRESSURE(0)
+
+BODY [type=CUDA]
+{
+    check_second(gpu_task, &this_task->data._f_T, gpu_device->super.device_index, t, NB_ERR, NB_ROUTE);
+    cuda_pong_kernel(T, 2, (void*)parsec_body.stream);
+}
+END
+
+BODY [type=HIP]
+{
+    check_second(gpu_task, &this_task->data._f_T, gpu_device->super.device_index, t, NB_ERR, NB_ROUTE);
+    hip_pong_kernel(T, 2, (void*)parsec_body.stream);
+}
+END
+
+extern "C" %{
+
+/* Tiles written twice. Each one fits in a block of device memory, and the
+ * device gets exactly one block per tile. A write-back takes up to
+ * MAX_LOCAL_COUNT - 1 copies, so they all go in one. */
+#define NB_TILES 8
+#define NB_TILES_STR "8"
+#define TILE_SIZE 4
+
+int main( int argc, char** argv )
+{
+    parsec_ptg_write_after_writeback_taskpool_t* tp;
+    parsec_matrix_block_cyclic_t dist;
+    parsec_arena_datatype_t adt;
+    parsec_datatype_t dt;
+    parsec_context_t *parsec;
+    int nb_gpus = 0, nb_err = 0, nb_route = 0, rank = 0, rc;
+
+#ifdef PARSEC_HAVE_MPI
+    {
+        int provided;
+        MPI_Init_thread(NULL, NULL, MPI_THREAD_SERIALIZED, &provided);
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    }
+#endif
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    parsec_setenv_mca_param("device_cuda_memory_number_of_blocks", NB_TILES_STR, &environ);
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    parsec_setenv_mca_param("device_hip_memory_number_of_blocks", NB_TILES_STR, &environ);
+#endif
+
+    parsec = parsec_init(-1, &argc, &argv);
+    if( NULL == parsec ) {
+       exit(-1);
+    }
+
+    for(unsigned int i = 0; i < parsec_nb_devices; i++) {
+        parsec_device_module_t *dev = parsec_mca_device_get(i);
+        if( PARSEC_DEV_IS_GPU(dev->type) )
+            nb_gpus++;
+    }
+    if(1 != nb_gpus) {
+        if(0 == rank) {
+            fprintf(stderr, "Warning: test disabled: it needs exactly one GPU, and this run has %d\n", nb_gpus);
+        }
+        parsec_fini(&parsec);
+#ifdef PARSEC_HAVE_MPI
+        MPI_Finalize();
+#endif
+        /* Report a skip rather than a pass: this run exercised nothing (see
+         * SKIP_RETURN_CODE in tests/CMakeLists.txt). */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* NB_TILES tiles written twice, and one more for PRESSURE. */
+    parsec_matrix_block_cyclic_init(&dist, PARSEC_MATRIX_INTEGER, PARSEC_MATRIX_TILE,
+                                    rank,
+                                    TILE_SIZE, 1,
+                                    (NB_TILES+1)*TILE_SIZE, 1,
+                                    0, 0,
+                                    (NB_TILES+1)*TILE_SIZE, 1,
+                                    1, 1,
+                                    1, 1,
+                                    0, 0);
+    dist.mat = parsec_data_allocate((size_t)dist.super.nb_local_tiles *
+                                    (size_t)dist.super.bsiz *
+                                    (size_t)parsec_datadist_getsizeoftype(dist.super.mtype));
+    int *values = (int*)dist.mat;
+    for(int i = 0; i < (NB_TILES+1)*TILE_SIZE; i++) values[i] = i % TILE_SIZE;
+    parsec_translate_matrix_type(PARSEC_MATRIX_INTEGER, &dt);
+    PARSEC_OBJ_CONSTRUCT(&adt, parsec_arena_datatype_t);
+    parsec_matrix_adt_define_rect(&adt, dt, dist.super.mb, dist.super.nb, dist.super.mb);
+
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+
+    tp = parsec_ptg_write_after_writeback_new( (parsec_tiled_matrix_t *)&dist, NB_TILES, &nb_err, &nb_route );
+    assert( NULL != tp );
+    tp->arenas_datatypes[PARSEC_ptg_write_after_writeback_DEFAULT_ADT_IDX] = adt;
+    PARSEC_OBJ_RETAIN(adt.arena);
+
+    rc = parsec_context_add_taskpool( parsec, (parsec_taskpool_t*)tp );
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_wait(parsec);
+    parsec_taskpool_free(&tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    /* FIRST adds 1 to element 1 of each tile and SECOND 2 to element 2. */
+    for(int t = 0; t <= NB_TILES; t++) {
+        for(int i = 0; i < TILE_SIZE; i++) {
+            int expected = i + ((t < NB_TILES) && (1 <= i) && (i <= 2) ? i : 0);
+            if( values[t*TILE_SIZE + i] != expected ) {
+                fprintf(stderr, "Tile %d element %d: expected %d, got %d\n",
+                        t, i, expected, values[t*TILE_SIZE + i]);
+                nb_err++;
+            }
+        }
+    }
+    /* All but the tile PRESSURE took the memory of should have come this way.
+     * If none did, the run did not reach the case this test is about. */
+    printf("%d of %d tiles were written in place after a write-back\n", nb_route, NB_TILES);
+    if( 0 == nb_route ) {
+        fprintf(stderr, "No tile was written in place after a write-back: the test did not exercise its case\n");
+        nb_err++;
+    }
+
+    parsec_data_free(dist.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dist);
+    PARSEC_OBJ_RELEASE(adt.arena);
+    parsec_matrix_arena_datatype_destruct_free_type(&adt);
+
+    parsec_fini( &parsec);
+
+#ifdef PARSEC_HAVE_MPI
+    MPI_Finalize();
+#endif
+
+    return nb_err == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

@@ -112,6 +112,10 @@ if(PINGPONG_GPU_KERNEL_SOURCES)
   parsec_addtest_executable(C ptg_pingpong SOURCES ${PINGPONG_GPU_KERNEL_SOURCES})
   target_include_directories(ptg_pingpong PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
   target_ptg_sources(ptg_pingpong PRIVATE "ptg_pingpong.jdf")
+
+  parsec_addtest_executable(C ptg_write_after_writeback SOURCES ${PINGPONG_GPU_KERNEL_SOURCES})
+  target_include_directories(ptg_write_after_writeback PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(ptg_write_after_writeback PRIVATE "ptg_write_after_writeback.jdf")
 endif()
 
 parsec_addtest_executable(C zonemalloc SOURCES zonemalloc.c)
