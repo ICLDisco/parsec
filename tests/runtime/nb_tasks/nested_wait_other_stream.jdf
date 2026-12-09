@@ -1,0 +1,205 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A stream that holds back task-count decrements for a taskpool publishes them
+ * when it selects a task of another taskpool (see parsec/scheduling.h). It
+ * parks the selected task in its private slot (es->next_task) while it does,
+ * and publishing may end the first taskpool and run its completion callback,
+ * which may wait for the taskpool of the parked task (a nested wait).
+ *
+ * The nested wait must give the parked task back to the scheduler before this
+ * stream works or blocks on something the task may be needed for, so that the
+ * other streams can run it. nested_wait_callback checks that with one stream,
+ * where the slot is empty when the wait begins. This test has the other
+ * stream run the task, with two.
+ *
+ * Taskpool A has one task, which adds taskpool B (one task) to the context.
+ * A's completion callback waits for B. When it does so on the stream that
+ * parked B's task, B's on_enter_wait callback, which the wait calls once it has
+ * given the slot back and before it looks for a task, blocks that stream until
+ * B's task has run. This stream cannot run it: if the task is not in the
+ * scheduler, nobody does, and the test fails after a time limit.
+ *
+ * Which stream selects B's task after A's is up to the scheduler: the other
+ * one may take it first, and then the case is not exercised. The test tries
+ * again with new taskpools, and says so and exits with the code ctest reports
+ * as skipped if no attempt exercised it.
+ */
+#include "parsec/runtime.h"
+#include "parsec/data_distribution.h"
+#include "parsec/parsec_internal.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef void (*nwos_hook_t)(void);
+
+/* The return code that ctest reports as skipped, see parsec_addtest_cmd in tests/CMakeLists.txt */
+#define TEST_SKIPPED 10
+%}
+
+A      [type = "parsec_data_collection_t*"]
+on_run [type = "void*"]
+ran    [type = "int32_t*"]
+
+ONE(k)
+k = 0 .. 0
+
+: A(0, 0)
+
+BODY
+{
+    parsec_atomic_fetch_inc_int32(ran);
+    if( NULL != on_run ) ((nwos_hook_t)on_run)();
+}
+END
+
+extern "C" %{
+
+#define MAX_ATTEMPTS 200
+#define WAIT_LIMIT_SECONDS 10.0
+
+static parsec_context_t *context;
+static parsec_taskpool_t *tpB;
+static volatile int32_t ran_b;
+static volatile int parked_at_callback, other_stream_ran_it, b_ended_in_callback;
+/* Set on the stream that parked B's task, for the length of its nested wait.
+ * B's on_enter_wait callback also runs on any other stream that enters a wait
+ * for B (the main thread in parsec_context_wait(), for instance, when the
+ * worker is the one that completed A): only the stream that parked the task
+ * may block there, or the task can be run by a stream that is not the one
+ * the test is about, and the test passes whatever the wait does with the slot. */
+static __thread int this_stream_parked_b;
+
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+static void on_alarm(int sig)
+{
+    static const char msg[] = "nested_wait_other_stream: no progress within the time limit\n";
+    (void)sig;
+    if( write(2, msg, sizeof(msg) - 1) < 0 ) {}
+    _exit(EXIT_FAILURE);
+}
+
+/* body of A's task: hand B to the context */
+static void add_b(void)
+{
+    int rc = parsec_context_add_taskpool(context, tpB);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(B)");
+}
+
+/* B's wait begins, on the stream that completed A's callback, or on any other
+ * that waits for B. If this stream parked B's task, it has given it back to the
+ * scheduler by now, and the other stream must run it while this one waits here. */
+static int on_enter_wait_b(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    if( !this_stream_parked_b ) return 0;
+    double start = now();
+    while( 0 == ran_b && now() - start < WAIT_LIMIT_SECONDS ) usleep(100);
+    other_stream_ran_it = (0 != ran_b);
+    return 0;
+}
+
+/* A's completion callback: a nested wait for B */
+static int a_complete(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    /* The stream parks the task it selected while it publishes, and this
+     * callback runs inside that: is B's task there? (Otherwise the callback
+     * came from another path, with B's task wherever the scheduler has it.) */
+    this_stream_parked_b = (NULL != parsec_my_execution_stream()->next_task);
+    parked_at_callback = this_stream_parked_b;
+    int rc = parsec_taskpool_wait(tpB);
+    this_stream_parked_b = 0;
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait(B)");
+    b_ended_in_callback = 1;
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    int rank, world, rc, errors = 0, exercised = 0, attempts = 0;
+
+    signal(SIGALRM, on_alarm);
+    alarm(300);
+
+    /* the main thread and one worker: the stream that completes A's task, and
+     * another that can run what the first has parked */
+    rc = parsec_tests_context_init(2, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    if( context->nb_vp < 1 || context->virtual_processes[0]->nb_cores < 2 ) {
+        printf("nested_wait_other_stream: needs two execution streams (skipped)\n");
+        parsec_tests_context_fini(&context);
+        return TEST_SKIPPED;
+    }
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 1, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+
+    while( 0 == exercised && 0 == errors && attempts < MAX_ATTEMPTS ) {
+        int32_t ran_a = 0;
+        ran_b = 0;
+        parked_at_callback = other_stream_ran_it = b_ended_in_callback = 0;
+        attempts++;
+
+        parsec_taskpool_t *tpA = (parsec_taskpool_t *)
+            parsec_nested_wait_other_stream_new((parsec_data_collection_t *)dcA, (void *)add_b, &ran_a);
+        tpB = (parsec_taskpool_t *)
+            parsec_nested_wait_other_stream_new((parsec_data_collection_t *)dcA, NULL, (int32_t *)&ran_b);
+        parsec_taskpool_set_complete_callback(tpA, a_complete, NULL);
+        tpB->on_enter_wait = on_enter_wait_b;
+
+        rc = parsec_context_add_taskpool(context, tpA);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool(A)");
+        rc = parsec_context_start(context);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+        rc = parsec_context_wait(context);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+        if( 1 != ran_a || 1 != ran_b || !b_ended_in_callback ) {
+            fprintf(stderr, "tasks ran: A %d, B %d (expected 1 and 1), B %s inside A's completion callback\n",
+                    ran_a, ran_b, b_ended_in_callback ? "ended" : "did not end");
+            errors++;
+        }
+        if( parked_at_callback ) {
+            exercised = 1;
+            if( !other_stream_ran_it ) {
+                fprintf(stderr, "B's task, parked by the stream that waits for B, was not run by another stream "
+                                "within %.0f s of the wait: the wait did not give it back to the scheduler\n",
+                        WAIT_LIMIT_SECONDS);
+                errors++;
+            }
+        }
+
+        parsec_taskpool_free(tpA);
+        parsec_taskpool_free(tpB);
+    }
+    alarm(0);
+
+    free_data(dcA);
+    parsec_tests_context_fini(&context);
+    if( errors ) return EXIT_FAILURE;
+    if( !exercised ) {
+        printf("nested_wait_other_stream: B's task was never parked by the stream that waits for B in %d attempts, "
+               "the case was not exercised (skipped)\n", attempts);
+        return TEST_SKIPPED;
+    }
+    printf("nested_wait_other_stream: another stream ran the task the nested wait exposed (attempt %d)\n", attempts);
+    return EXIT_SUCCESS;
+}
+
+%}

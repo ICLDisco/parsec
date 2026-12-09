@@ -5,6 +5,8 @@
 parsec_addtest_cmd(runtime/nb_tasks/hold_user_trigger ${SHM_TEST_CMD_LIST} runtime/nb_tasks/hold_user_trigger)
 parsec_addtest_cmd(runtime/nb_tasks/nested_wait_callback ${SHM_TEST_CMD_LIST} runtime/nb_tasks/nested_wait_callback)
 set_tests_properties(runtime/nb_tasks/nested_wait_callback PROPERTIES TIMEOUT 120)
+parsec_addtest_cmd(runtime/nb_tasks/nested_wait_other_stream ${SHM_TEST_CMD_LIST} runtime/nb_tasks/nested_wait_other_stream)
+set_tests_properties(runtime/nb_tasks/nested_wait_other_stream PROPERTIES TIMEOUT 400)
 parsec_addtest_cmd(runtime/nb_tasks/callback_adds_taskpool ${SHM_TEST_CMD_LIST} runtime/nb_tasks/callback_adds_taskpool)
 set_tests_properties(runtime/nb_tasks/callback_adds_taskpool PROPERTIES TIMEOUT 120)
 parsec_addtest_cmd(runtime/nb_tasks/complete_outside_loop ${SHM_TEST_CMD_LIST} runtime/nb_tasks/complete_outside_loop)

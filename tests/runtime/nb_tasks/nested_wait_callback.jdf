@@ -75,10 +75,11 @@ static void add_b(void)
 }
 
 /* B's wait begins: has this stream let go of the task it parked? */
-static void on_enter_wait_b(parsec_taskpool_t *tp, void *data)
+static int on_enter_wait_b(parsec_taskpool_t *tp, void *data)
 {
     (void)tp; (void)data;
     slot_empty_on_wait = (NULL == parsec_my_execution_stream()->next_task);
+    return 0;
 }
 
 /* A's completion callback: a nested wait for B */
