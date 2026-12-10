@@ -1105,7 +1105,7 @@ static void parsec_device_memory_release_list(parsec_device_gpu_module_t* gpu_de
         assert(0 != (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED));
 
 #if defined(PARSEC_GPU_ALLOC_PER_TILE)
-        gpu_device->memory_free( gpu_copy->device_private );
+        gpu_device->memory_free( gpu_device, gpu_copy->device_private );
 #else
 
 #if defined(PARSEC_PROF_TRACE)
