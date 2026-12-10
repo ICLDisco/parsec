@@ -143,8 +143,13 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                                void *ontask_arg )
 {
     parsec_dtd_task_t *current_task = (parsec_dtd_task_t *)this_task;
-    if( NULL != current_task->graph && parsec_dtd_task_is_remote(current_task) ) {
-        /* A stand-in of a recorded task: it has no chain of successors, the graph knows them. */
+    if( NULL != current_task->graph &&
+        (parsec_dtd_task_is_remote(current_task) ||
+         0 == (action_mask & (PARSEC_ACTION_COMPLETE_LOCAL_TASK | PARSEC_ACTION_RELEASE_LOCAL_DEPS |
+                              PARSEC_ACTION_SEND_REMOTE_DEPS | PARSEC_ACTION_SEND_INIT_REMOTE_DEPS |
+                              PARSEC_ACTION_RELEASE_REMOTE_DEPS))) ) {
+        /* A stand-in of a recorded task, or a caller that only asks who the successors are (a device
+         * planning what to bring back to the host): there is no chain of successors, the graph knows them. */
         parsec_dtd_graph_iterate_stand_in(es, current_task, action_mask, ontask, ontask_arg);
         return;
     }

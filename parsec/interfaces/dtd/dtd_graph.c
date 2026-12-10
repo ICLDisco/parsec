@@ -199,8 +199,13 @@ struct parsec_dtd_graph_s {
     int32_t                         *fanout_readers; /* those of them that only read it */
     volatile int32_t                *fanout_remaining; /* of the current launch, those that have not completed */
     parsec_data_copy_t             **fanout_copy;    /* the copy handed over by the current launch */
+    volatile int32_t                *fanout_swapped; /* of the tasks that took it, those that were moved off it */
     int32_t                         *flow_fanout_start; /* nb_tasks + 1 offsets in flow_fanout */
     int32_t                         *flow_fanout;    /* per flow of a task, the output it takes, if grouped */
+    parsec_data_copy_t             **handed_copy;    /* like flow_fanout: the copy the current launch pinned
+                                                      * for the flow. What the runtime later leaves in data_in
+                                                      * may be another one: a task that runs on the host is moved
+                                                      * from a device copy to its host mirror. */
 
     /* Built when first needed, once the graph is finished (it is immutable):
      * the labeled tasks, and for every tile of graph->tiles the flows that name it. */
@@ -270,16 +275,18 @@ graph_flow_is_tracked(const parsec_dtd_flow_info_t *flow)
     return (NULL != flow->tile) && !(flow->op_type & PARSEC_DONT_TRACK);
 }
 
-/* A copy is held for the task that is going to work on it: kept alive, and, for a reader,
- * counted among the readers, which is what keeps a device from evicting it in the meantime
- * and a writer from starting on it. The two are given back at different times, see
+/* A copy is held for the task that is going to work on it: kept alive, and, for a reader, counted
+ * among the readers of the tile, as DTD does, which is what keeps a writer from starting on it
+ * (the graph orders them too). The readers are not counted on the copy: it may be one of a device,
+ * which arbitrates its own accesses, and a count there would keep it from being evicted for as
+ * long as the reader has not run. The two are given back at different times, see
  * parsec_dtd_graph_release_deps() and parsec_dtd_graph_release_data(). */
 static inline void
 graph_pin_copy(parsec_data_copy_t *copy, const parsec_dtd_flow_info_t *flow)
 {
     parsec_dtd_retain_data_copy(copy);
     if( PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
-        (void)parsec_dtd_data_copy_reader_retain(copy);
+        (void)parsec_dtd_tile_reader_retain(flow->tile);
     }
 }
 
@@ -287,12 +294,12 @@ graph_pin_copy(parsec_data_copy_t *copy, const parsec_dtd_flow_info_t *flow)
  * many tasks take from the same producer is touched twice, not twice per successor: with the
  * successors on several cores the counters of the copy are what they would otherwise all fight for. */
 static inline void
-graph_pin_copy_many(parsec_data_copy_t *copy, int32_t nb_references, int32_t nb_readers)
+graph_pin_copy_many(parsec_data_copy_t *copy, parsec_dtd_tile_t *tile, int32_t nb_references, int32_t nb_readers)
 {
     assert(copy->super.super.obj_reference_count >= 1);
     (void)parsec_obj_update((parsec_object_t *)copy, nb_references);
     if( nb_readers > 0 ) {
-        (void)parsec_atomic_fetch_add_int32(&copy->readers, nb_readers);
+        (void)parsec_atomic_fetch_add_int32(&tile->readers, nb_readers);
     }
 }
 
@@ -950,6 +957,10 @@ graph_group_fanouts(parsec_dtd_graph_t *graph)
     for( size_t flow_slot = 0; flow_slot < nb_flows; flow_slot++ ) {
         graph->flow_fanout[flow_slot] = GRAPH_NO_FANOUT;
     }
+    graph->handed_copy = (parsec_data_copy_t **)calloc(nb_flows + 1, sizeof(parsec_data_copy_t *));
+    if( NULL == graph->handed_copy ) {
+        parsec_fatal("DTD graph: out of memory grouping the outputs\n");
+    }
 
     /* At most one group per data edge: size the tables for that, then keep what is used. */
     int32_t *sizes = (int32_t *)malloc(((size_t)graph->nb_edges + 1) * sizeof(int32_t));
@@ -999,7 +1010,8 @@ graph_group_fanouts(parsec_dtd_graph_t *graph)
     graph->fanout_readers = readers;
     graph->fanout_remaining = (volatile int32_t *)calloc((size_t)nb_fanouts + 1, sizeof(int32_t));
     graph->fanout_copy = (parsec_data_copy_t **)calloc((size_t)nb_fanouts + 1, sizeof(parsec_data_copy_t *));
-    if( NULL == graph->fanout_remaining || NULL == graph->fanout_copy ) {
+    graph->fanout_swapped = (volatile int32_t *)calloc((size_t)nb_fanouts + 1, sizeof(int32_t));
+    if( NULL == graph->fanout_remaining || NULL == graph->fanout_copy || NULL == graph->fanout_swapped ) {
         parsec_fatal("DTD graph: out of memory grouping the outputs\n");
     }
 }
@@ -1158,6 +1170,7 @@ graph_reset_task(parsec_dtd_graph_t *graph, int32_t task_index)
         data->source_repo_entry = NULL;
         data->source_repo = NULL;
         data->fulfill = 0;
+        graph->handed_copy[graph->flow_fanout_start[task_index] + flow_index] = NULL;
         if( NULL == flow->tile ) {
             continue;
         }
@@ -1169,6 +1182,7 @@ graph_reset_task(parsec_dtd_graph_t *graph, int32_t task_index)
             data->data_in = flow->tile->data_copy;
             if( graph_flow_is_tracked(flow) && NULL != data->data_in ) {
                 graph_pin_copy(data->data_in, flow);
+                graph->handed_copy[graph->flow_fanout_start[task_index] + flow_index] = data->data_in;
             }
         }
     }
@@ -1366,9 +1380,10 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
             parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
             if( NULL != handed_over ) {
                 graph->fanout_copy[edge->fanout] = handed_over;
+                graph->fanout_swapped[edge->fanout] = 0;
                 graph->fanout_remaining[edge->fanout] = graph->fanout_size[edge->fanout];
-                graph_pin_copy_many(handed_over, graph->fanout_size[edge->fanout],
-                                    graph->fanout_readers[edge->fanout]);
+                graph_pin_copy_many(handed_over, FLOW_OF(task, edge->predecessor_flow)->tile,
+                                    graph->fanout_size[edge->fanout], graph->fanout_readers[edge->fanout]);
             }
         }
     }
@@ -1387,6 +1402,7 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
         if( edge->carries_data ) {
             parsec_data_copy_t *handed_over = task->super.data[edge->predecessor_flow].data_out;
             successor->super.data[edge->successor_flow].data_in = handed_over;
+            graph->handed_copy[graph->flow_fanout_start[edge->successor] + edge->successor_flow] = handed_over;
             if( NULL != handed_over && GRAPH_NO_FANOUT == edge->fanout ) {
                 /* given back when the successor completes */
                 graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
@@ -1530,10 +1546,10 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
      * same copy, which would be turned away while the count is up. */
     for( int flow_index = 0; flow_index < task->super.task_class->nb_flows; flow_index++ ) {
         const parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
-        parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
-        if( graph_flow_is_tracked(flow) && NULL != copy &&
-            PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
-            (void)parsec_dtd_data_copy_reader_release(copy);
+        /* Counted when a copy was handed over, which is not always the one in data_in any more. */
+        if( graph_flow_is_tracked(flow) && PARSEC_INPUT == (flow->op_type & PARSEC_GET_OP_TYPE) &&
+            NULL != graph->handed_copy[graph->flow_fanout_start[task_index] + flow_index] ) {
+            (void)parsec_dtd_tile_reader_release(flow->tile);
         }
     }
 
@@ -1553,15 +1569,28 @@ parsec_dtd_graph_release_data(parsec_dtd_task_t *task)
         }
         const int32_t fanout = fanout_of_flow[flow_index];
         if( GRAPH_NO_FANOUT == fanout ) {
+            /* Whatever the task holds now is what it has to give back: when the runtime moved it
+             * off the copy it was handed, it moved the reference along. */
             parsec_dtd_release_data_copy(copy);
-        } else if( 1 == parsec_atomic_fetch_dec_int32(&graph->fanout_remaining[fanout]) ) {
-            /* the last of the tasks that took the output gives back what the producer pinned for all */
-            assert(copy == graph->fanout_copy[fanout]);
-            const int32_t nb_references = graph->fanout_size[fanout];
-            if( nb_references > 1 ) {
-                (void)parsec_obj_update((parsec_object_t *)copy, -(nb_references - 1));
+        } else {
+            parsec_data_copy_t *pinned = graph->fanout_copy[fanout];
+            if( copy != pinned ) {
+                /* This task was moved off the shared copy (a body on the host is given the mirror of
+                 * a device copy): the reference it had on it is gone, and it holds one on the other. */
+                (void)parsec_atomic_fetch_inc_int32(&graph->fanout_swapped[fanout]);
+                parsec_dtd_release_data_copy(copy);
             }
-            parsec_dtd_release_data_copy(copy);
+            if( 1 == parsec_atomic_fetch_dec_int32(&graph->fanout_remaining[fanout]) ) {
+                /* the last of the tasks that took the output gives back what the producer pinned for
+                 * all of them, but for those that gave theirs back on their own */
+                const int32_t nb_references = graph->fanout_size[fanout] - graph->fanout_swapped[fanout];
+                if( nb_references > 1 ) {
+                    (void)parsec_obj_update((parsec_object_t *)pinned, -(nb_references - 1));
+                }
+                if( nb_references > 0 ) {
+                    parsec_dtd_release_data_copy(pinned);
+                }
+            }
         }
     }
 }
@@ -2446,6 +2475,8 @@ graph_free(parsec_dtd_graph_t *graph)
     free(graph->fanout_readers);
     free((void *)graph->fanout_remaining);
     free(graph->fanout_copy);
+    free((void *)graph->fanout_swapped);
+    free(graph->handed_copy);
     free(graph->flow_fanout_start);
     free(graph->flow_fanout);
     free(graph->send_start);
