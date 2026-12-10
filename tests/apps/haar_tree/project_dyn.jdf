@@ -3,6 +3,7 @@ extern "C" %{
  * Copyright (c)      2022 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 
 #include "tree_dist.h"
@@ -85,7 +86,7 @@ BODY
       node->s = 0.5 * (sl + sr);
       node->d = 0.5 * (sl - sr);
       // To tell parsec to keep the reference of these two data, so it shouldn't delete them
-      PARSEC_OBJ_RETAIN(_f_NODE);
+      PARSEC_DATA_COPY_RETAIN(_f_NODE);
       tree_dist_insert_data(treeA, _f_NODE->original, n, l);
     }   
 

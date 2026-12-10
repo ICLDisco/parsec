@@ -878,7 +878,8 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
         } else
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT) */
         {
-            PARSEC_OBJ_RELEASE(copy);
+            /* We are the ones looking for self-contained data, and hold its lock */
+            PARSEC_DATA_COPY_RELEASE_NOCHECK(copy);
             assert(NULL == copy);
         }
         if (0 == --nb_copies) { /* every copy is gone; nothing left to walk */
