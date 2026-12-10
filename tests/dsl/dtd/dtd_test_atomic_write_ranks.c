@@ -323,6 +323,11 @@ int main(int argc, char **argv)
     check_overlap = (parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_CORES) >= 2);
 
     parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
+    /* A first arena that nothing uses, so that the one of the tile is not the arena 0, which is what a
+     * flow gets when its access names no arena: the graph must give the flush the arena of the tile. */
+    int unused_arena;
+    parsec_arena_datatype_t *unused_adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t, 1, 1, 1);
+    parsec_dtd_attach_arena_datatype(parsec, unused_adt, &unused_arena);
     parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t,
                                                               TILE_SIZE_IN_INT32, 1, TILE_SIZE_IN_INT32);
     parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
@@ -386,6 +391,7 @@ int main(int argc, char **argv)
     parsec_dtd_data_collection_fini(A);
     free_data(dcA);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
+    parsec_dtd_free_arena_datatype(parsec, unused_arena);
     parsec_taskpool_free(dtd_tp);
     parsec_fini(&parsec);
     MPI_Finalize();
