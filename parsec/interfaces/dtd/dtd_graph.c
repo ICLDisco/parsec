@@ -474,7 +474,13 @@ graph_insert_prerequisites(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_graph_t *gr
         const int64_t pending_label = graph->pending_label;
         graph->pending_label = GRAPH_NO_LABEL;
         if( !is_fence ) {
-            parsec_dtd_atomic_write_order_with(dtd_tp, task, flow->tile, flow->op_type, &state->atomic_write);
+            /* The flush names no arena in its access, and the fence it needs (the epilogue of a run)
+             * has to move the data with the datatype of the tile, as a regular flush does. */
+            int op_type = flow->op_type;
+            if( PARSEC_DTD_FLUSH_TC_ID == task_class->task_class_id && flow->tile->arena_index >= 0 ) {
+                op_type = (op_type & ~PARSEC_GET_REGION_INFO) | flow->tile->arena_index;
+            }
+            parsec_dtd_atomic_write_order_with(dtd_tp, task, flow->tile, op_type, &state->atomic_write);
         }
         if( distributed && GRAPH_NO_TASK == state->last_writer && 0 == state->nb_readers &&
             (task->rank != flow->tile->rank || PARSEC_INPUT == access || PARSEC_ATOMIC_WRITE == access) ) {
@@ -541,7 +547,14 @@ parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_task_t *
         if( -1 == flow->tile->arena_index ) {
             flow->tile->arena_index = (int16_t)(flow->op_type & PARSEC_GET_REGION_INFO);
         }
-        flow->arena_index = (int16_t)(flow->op_type & PARSEC_GET_REGION_INFO);
+        if( PARSEC_DTD_FLUSH_TC_ID == task_class->task_class_id ) {
+            /* The flush has no region in its access, it takes the datatype of the tile (regular
+             * insertion does the same). Reading it from the access gives the first arena, which
+             * is right only when the tile uses that one. */
+            flow->arena_index = flow->tile->arena_index;
+        } else {
+            flow->arena_index = (int16_t)(flow->op_type & PARSEC_GET_REGION_INFO);
+        }
 
         for( int earlier = 0; earlier < flow_index; earlier++ ) {
             if( graph_flow_is_tracked(FLOW_OF(task, earlier)) &&
