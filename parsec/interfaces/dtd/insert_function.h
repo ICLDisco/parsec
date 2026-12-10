@@ -760,6 +760,112 @@ int parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable);
 int parsec_dtd_graph_assign_priorities_from_timing(parsec_dtd_graph_t *graph,
                                                    int64_t *critical_path_ns);
 
+/**
+ * What a task cost the last times it ran, and where. All of it is measured by the runtime while
+ * the launches go (see parsec_dtd_graph_set_profiling()), none of it is a prediction.
+ */
+typedef struct parsec_dtd_graph_task_profile_s {
+    /** From the moment a stream picked the task up to the moment its body was done, in
+     *  nanoseconds, in the last launch that ran it: on a device that includes the time the inputs
+     *  took to get there. -1 if the task never ran with profiling on. */
+    int64_t duration_ns;
+    /** The same, averaged over the launches that ran with profiling on. */
+    int64_t mean_duration_ns;
+    /** From the moment the last dependency of the task was satisfied to the moment a stream picked
+     *  it up: how long it waited for a free resource. */
+    int64_t wait_ns;
+    /** Bytes of the data the task reads (its INPUT and INOUT flows). */
+    int64_t bytes_in;
+    /** Of them, the bytes whose latest version was not on the device the task ran on when it
+     *  started, so that they had to be brought there. */
+    int64_t bytes_moved;
+    /** Of the inputs, the bytes that came from another rank in the last launch. */
+    int64_t bytes_received;
+    /** Bytes of the data the task writes (its OUTPUT and INOUT flows). */
+    int64_t bytes_out;
+    /** Launches counted in mean_duration_ns. */
+    int32_t nb_runs;
+    /** Device the task ran on in the last launch: 0 for the cores of the host, -1 if it never ran. */
+    int32_t device_index;
+    /** Its type, one of the PARSEC_DEV_* values, 0 if the task never ran. */
+    int32_t device_type;
+    /** Execution stream that completed the task in the last launch: the core for a task on the host,
+     *  the thread that drives the device for one on an accelerator. -1 if it never ran. */
+    int32_t thread_id;
+} parsec_dtd_graph_task_profile_t;
+
+/**
+ * Track what the tasks cost in the following launches, to hand it to whatever decides where and
+ * when to run them: the duration of the tasks, the device and the stream they ran on, how long they
+ * waited, and the data they moved. It is meant for an optimizer that works on the graph between two
+ * launches, but it only collects: nothing is changed by it, and a graph without it pays nothing.
+ * Turning it on also turns the timing of parsec_dtd_graph_set_timing() on, so that the measured
+ * durations can be used for the priorities as well. Costs a few clock reads and a few writes per
+ * task, on the thread that runs it.
+ *
+ * What was measured is kept when profiling is turned off, and added to when it is turned on again.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_profiling(parsec_dtd_graph_t *graph, int enable);
+
+/**
+ * Forget what was measured: the counts, the means and the last values, for every task.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND if profiling was
+ *         never turned on.
+ */
+int parsec_dtd_graph_reset_profile(parsec_dtd_graph_t *graph);
+
+/**
+ * What a task cost, as measured by the launches that ran with profiling on. The tasks are
+ * numbered as for parsec_dtd_graph_get_task_priority(): those of this rank, in the order they
+ * were recorded.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph or index,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND if profiling was
+ *         never turned on.
+ */
+int parsec_dtd_graph_get_task_profile(parsec_dtd_graph_t *graph, int task_index,
+                                      parsec_dtd_graph_task_profile_t *profile);
+
+/** What a recorded task is, to put its profile in context. */
+typedef struct parsec_dtd_graph_task_description_s {
+    const char *name;        /**< name of its task class */
+    int32_t     nb_flows;    /**< flows of the task */
+    int32_t     priority;    /**< the one it is launched with */
+    int64_t     label;       /**< the label it was given, INT64_MIN if it has none */
+    int32_t     device_types;/**< types of device it can run on, a mask of PARSEC_DEV_* */
+} parsec_dtd_graph_task_description_t;
+
+/**
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph or index.
+ */
+int parsec_dtd_graph_get_task_description(const parsec_dtd_graph_t *graph, int task_index,
+                                          parsec_dtd_graph_task_description_t *description);
+
+/** A dependency of a task on the one that precedes it. */
+typedef struct parsec_dtd_graph_dependency_s {
+    int32_t successor;       /**< the task that depends on it, numbered as above */
+    int32_t carries_data;    /**< non-zero if the successor takes data from the task, zero if it
+                              *   only has to wait for it */
+    int32_t flow;            /**< flow of the task the data comes from, if carries_data */
+    int32_t successor_flow;  /**< flow of the successor that takes it, if carries_data */
+} parsec_dtd_graph_dependency_t;
+
+/**
+ * The dependencies that leave a task towards the tasks of this rank. What the task sends to other
+ * ranks is not part of them.
+ *
+ * @param[out] dependencies  room for @p capacity of them, may be NULL to only count
+ * @return the number of dependencies of the task, which can be more than @p capacity, or a
+ *         negative PARSEC_ERR_* value for an invalid graph or index.
+ */
+int parsec_dtd_graph_get_dependencies(const parsec_dtd_graph_t *graph, int task_index,
+                                      int capacity, parsec_dtd_graph_dependency_t *dependencies);
+
 /** Priority a task of the graph will be launched with. */
 int parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index,
                                        int32_t *priority);

@@ -2002,6 +2002,192 @@ scenario_atomic_write_overlap(parsec_context_t *context)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario: what the tasks cost, and where they ran                         */
+/* ------------------------------------------------------------------------- */
+
+#define PROFILE_CHAIN_LENGTH 3
+#define PROFILE_NB_READERS   3
+#define PROFILE_CHAIN_MICROS 20000
+#define PROFILE_NB_LAUNCHES  3
+
+static int
+body_profile_chain(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *tile;
+    int micros;
+    parsec_dtd_unpack_args(this_task, &tile, &micros);
+    usleep((useconds_t)micros);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_profile_reader(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    uint32_t *own, *shared;
+    parsec_dtd_unpack_args(this_task, &own, &shared);
+    *own += *shared;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+body_profile_free(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    (void)es;
+    (void)this_task;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+scenario_profile(parsec_context_t *context)
+{
+    static const char *name = "profile";
+    int failures = 0, rc;
+    fixture_t fixture;
+    fixture_init(&fixture, context, 1 + PROFILE_NB_READERS);
+    const int arena = fixture.arena;
+    int chain_micros = PROFILE_CHAIN_MICROS;
+    const int nb_chain = PROFILE_CHAIN_LENGTH, nb_readers = PROFILE_NB_READERS;
+    const int free_task = nb_chain + nb_readers;
+    const int nb_tasks = free_task + 1;
+
+    /* a chain of updates of tile 0, readers of the result that each update a tile of their own,
+     * and a task that has nothing to do with data */
+    rc = parsec_dtd_graph_begin_capture(fixture.taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+    for( int index = 0; index < nb_chain; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_profile_chain, 0, PARSEC_DEV_CPU, "ProfileChain",
+                               PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               sizeof(int), &chain_micros, PARSEC_VALUE,
+                               PARSEC_DTD_ARG_END);
+    }
+    for( int index = 0; index < nb_readers; index++ ) {
+        parsec_dtd_insert_task(fixture.taskpool, body_profile_reader, 0, PARSEC_DEV_CPU, "ProfileReader",
+                               PASSED_BY_REF, tile_of(&fixture, 1 + index), PARSEC_INOUT | arena | PARSEC_AFFINITY,
+                               PASSED_BY_REF, tile_of(&fixture, 0), PARSEC_INPUT | arena,
+                               PARSEC_DTD_ARG_END);
+    }
+    parsec_dtd_insert_task(fixture.taskpool, body_profile_free, 0, PARSEC_DEV_CPU, "ProfileFree",
+                           PARSEC_DTD_ARG_END);
+    parsec_dtd_graph_t *graph = NULL;
+    rc = parsec_dtd_graph_end_capture(fixture.taskpool, &graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+    failures += expect(nb_tasks == parsec_dtd_graph_nb_tasks(graph), name, "one node per task");
+
+    const int64_t span = (int64_t)tile_host_copy(&fixture, 0)->original->span;
+    failures += expect(span > 0, name, "a tile has a size");
+
+    parsec_dtd_graph_task_profile_t profile;
+    failures += expect(PARSEC_ERR_NOT_FOUND == parsec_dtd_graph_get_task_profile(graph, 0, &profile), name,
+                       "nothing is tracked until it is asked for");
+    failures += expect(PARSEC_ERR_NOT_FOUND == parsec_dtd_graph_reset_profile(graph), name,
+                       "nothing to reset before it is asked for");
+    failures += expect(PARSEC_ERR_BAD_PARAM == parsec_dtd_graph_get_task_profile(graph, nb_tasks, &profile), name,
+                       "an index that is not a task is refused");
+
+    /* What the graph looks like from outside */
+    parsec_dtd_graph_task_description_t description;
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_description(graph, 0, &description) &&
+                       0 == strcmp("ProfileChain", description.name) && 1 == description.nb_flows &&
+                       (description.device_types & PARSEC_DEV_CPU), name, "description of a task");
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_description(graph, nb_chain, &description) &&
+                       0 == strcmp("ProfileReader", description.name) && 2 == description.nb_flows,
+                       name, "description of another task");
+    parsec_dtd_graph_dependency_t dependencies[PROFILE_NB_READERS];
+    failures += expect(1 == parsec_dtd_graph_get_dependencies(graph, 0, 0, NULL), name,
+                       "the first update has one dependency, counted without room for it");
+    failures += expect(1 == parsec_dtd_graph_get_dependencies(graph, 0, PROFILE_NB_READERS, dependencies) &&
+                       1 == dependencies[0].successor && dependencies[0].carries_data &&
+                       0 == dependencies[0].flow && 0 == dependencies[0].successor_flow,
+                       name, "the update passes its data to the next one");
+    failures += expect(nb_readers == parsec_dtd_graph_get_dependencies(graph, nb_chain - 1, PROFILE_NB_READERS,
+                                                                        dependencies), name,
+                       "the last update feeds every reader");
+    int fed = 0;
+    for( int reader = 0; reader < nb_readers; reader++ ) {
+        fed += (dependencies[reader].successor >= nb_chain && dependencies[reader].successor < free_task &&
+                dependencies[reader].carries_data && 0 == dependencies[reader].flow &&
+                1 == dependencies[reader].successor_flow);
+    }
+    failures += expect(nb_readers == fed, name, "they take it on their second flow");
+    failures += expect(0 == parsec_dtd_graph_get_dependencies(graph, free_task, 0, NULL), name,
+                       "a task without data has no dependency");
+
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_profiling(graph, 1), name, "profiling can be turned on");
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_profile(graph, 0, &profile) &&
+                       0 == profile.nb_runs && profile.duration_ns < 0 && profile.device_index < 0,
+                       name, "nothing has run yet");
+
+    for( int launch = 0; launch < PROFILE_NB_LAUNCHES; launch++ ) {
+        rc = parsec_dtd_graph_launch(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+        wait_for_taskpool(&fixture);
+    }
+
+    int wrong_location = 0, wrong_counts = 0, wrong_data = 0, wrong_time = 0;
+    int64_t free_duration = 0;
+    for( int index = 0; index < nb_tasks; index++ ) {
+        rc = parsec_dtd_graph_get_task_profile(graph, index, &profile);
+        failures += expect(PARSEC_SUCCESS == rc, name, "the profile of a task can be read");
+        wrong_counts += (PROFILE_NB_LAUNCHES != profile.nb_runs);
+        wrong_location += (0 != profile.device_index || PARSEC_DEV_CPU != profile.device_type ||
+                           profile.thread_id < 0);
+        wrong_time += (profile.duration_ns < 0 || profile.mean_duration_ns < 0 || profile.wait_ns < 0);
+        int64_t expected_in = 0, expected_out = 0;
+        if( index < nb_chain ) {
+            expected_in = expected_out = span;
+            wrong_time += (profile.duration_ns < (int64_t)PROFILE_CHAIN_MICROS * 1000 * 9 / 10 ||
+                           profile.mean_duration_ns < (int64_t)PROFILE_CHAIN_MICROS * 1000 * 9 / 10);
+        } else if( index < free_task ) {
+            expected_in = 2 * span;
+            expected_out = span;
+        } else {
+            free_duration = profile.duration_ns;
+        }
+        wrong_data += (expected_in != profile.bytes_in || expected_out != profile.bytes_out ||
+                       0 != profile.bytes_moved || 0 != profile.bytes_received);
+    }
+    failures += expect(0 == wrong_counts, name, "every task was counted at every launch");
+    failures += expect(0 == wrong_location, name, "on the cores of the host: device, type and stream");
+    failures += expect(0 == wrong_time, name, "durations that match what the bodies did, and waits that are not negative");
+    failures += expect(free_duration < (int64_t)PROFILE_CHAIN_MICROS * 1000 / 2, name,
+                       "a task that does nothing is told apart from one that sleeps");
+    failures += expect(0 == wrong_data, name, "the bytes read and written, none moved on the host");
+
+    /* Off, the launches are not counted; on again, they are added to what was kept */
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_profiling(graph, 0), name, "profiling can be turned off");
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_profile(graph, 0, &profile) &&
+                       PROFILE_NB_LAUNCHES == profile.nb_runs, name, "a launch without profiling is not counted");
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_profiling(graph, 1), name, "profiling can be turned on again");
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_profile(graph, 0, &profile) &&
+                       PROFILE_NB_LAUNCHES + 1 == profile.nb_runs, name, "it adds to what was kept");
+
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_reset_profile(graph), name, "the profile can be reset");
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_profile(graph, 0, &profile) &&
+                       0 == profile.nb_runs && profile.duration_ns < 0 && profile.device_index < 0 &&
+                       0 == profile.bytes_in, name, "a reset forgets everything");
+
+    /* The durations feed the priorities, as with the timing alone */
+    rc = parsec_dtd_graph_launch(graph);
+    PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+    wait_for_taskpool(&fixture);
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_assign_priorities_from_timing(graph, NULL), name,
+                       "profiling measures the durations the priorities can use");
+
+    rc = parsec_dtd_graph_destroy(graph);
+    failures += expect(PARSEC_SUCCESS == rc, name, "destroy succeeds");
+    fixture_fini(&fixture);
+    return failures;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Scenario: temporary tiles                                                 */
 /* ------------------------------------------------------------------------- */
 
@@ -2177,6 +2363,7 @@ int main(int argc, char **argv)
     failures += scenario_atomic_write_structure(parsec);
     failures += scenario_atomic_write_overlap(parsec);
     failures += scenario_temporary_tiles(parsec);
+    failures += scenario_profile(parsec);
 
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");

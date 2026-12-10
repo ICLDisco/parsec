@@ -476,6 +476,7 @@ scenario_gpu_differential(parsec_context_t *context, int gpu_percent)
                   my_rank, parsec_dtd_graph_nb_tasks(graph), expected_bodies, expected_gpu_bodies,
                   parsec_dtd_graph_nb_edges(graph));
 
+    failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_set_profiling(graph, 1), name, "profiling can be turned on");
     for( int launch = 0; launch < diff_nb_launches; launch++ ) {
         reset_tiles(&fixture);
         cpu_bodies_executed = gpu_bodies_executed = 0;
@@ -491,6 +492,30 @@ scenario_gpu_differential(parsec_context_t *context, int gpu_percent)
         failures += expect(expected_gpu_bodies == gpu_bodies_executed, name,
                            "a launch ran the bodies on the devices they were placed on");
     }
+
+    /* What the profile says about where the tasks ran, and what they had to bring along */
+    int nb_on_gpu = 0, wrong_count = 0, wrong_device = 0, wrong_time = 0;
+    int64_t bytes_moved_to_gpus = 0;
+    for( int index = 0; index < parsec_dtd_graph_nb_tasks(graph); index++ ) {
+        parsec_dtd_graph_task_profile_t profile;
+        failures += expect(PARSEC_SUCCESS == parsec_dtd_graph_get_task_profile(graph, index, &profile), name,
+                           "the profile of a task can be read");
+        wrong_count += (diff_nb_launches != profile.nb_runs);
+        wrong_time += (profile.duration_ns < 0 || profile.mean_duration_ns < 0 || profile.wait_ns < 0);
+        if( PARSEC_DEV_CUDA == profile.device_type ) {
+            nb_on_gpu++;
+            wrong_device += (profile.device_index < 1);  /* 0 is the host */
+            bytes_moved_to_gpus += profile.bytes_moved;
+        } else {
+            wrong_device += (PARSEC_DEV_CPU != profile.device_type || 0 != profile.device_index);
+        }
+    }
+    failures += expect(0 == wrong_count, name, "the profile counted every launch of every task");
+    failures += expect(0 == wrong_time, name, "durations and waits are measured");
+    failures += expect(expected_gpu_bodies == nb_on_gpu, name, "the profile says which tasks ran on a GPU");
+    failures += expect(0 == wrong_device, name, "the device a task ran on is a GPU or the host, as its type says");
+    failures += expect(0 == nb_on_gpu || bytes_moved_to_gpus > 0, name,
+                       "data had to be brought to the GPUs, the tiles start every launch on the host");
 
     rc = parsec_dtd_graph_destroy(graph);
     failures += expect(PARSEC_SUCCESS == rc, name, "destroy of an idle graph succeeds");
