@@ -232,5 +232,18 @@ if( MPI_C_FOUND )
     set_tests_properties(dsl/dtd/graph_replay:mp:gpu:2 dsl/dtd/graph_replay:mp:gpu:3:relaxed dsl/dtd/graph_replay:mp:gpu:4:large
                          dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     set_tests_properties(dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES TIMEOUT 300)
+    # The same with a GPU of its own for every process of the node (the others share the first ones).
+    # The GPUs wrap around when the node has fewer than the processes need.
+    set(CUDA_BIND_LOCAL_RANK ${CMAKE_CURRENT_SOURCE_DIR}/cuda_bind_local_rank.sh)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:2:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:3:bound ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:2:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:4:large:bound ${MPI_TEST_CMD_LIST} 4 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 2 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 16384 --mca device_cuda_enabled 2 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:evict:bound ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 20 --mca device_cuda_memory_block_size 524288)
+    set_tests_properties(dsl/dtd/atomic_write:mp:gpu:bound dsl/dtd/atomic_write:mp:gpu:graph:2:bound dsl/dtd/atomic_write:mp:gpu:graph:3:bound
+                         dsl/dtd/graph_replay:mp:gpu:2:bound dsl/dtd/graph_replay:mp:gpu:4:large:bound
+                         dsl/dtd/graph_replay:mp:gpu:3:evict:bound PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:3:evict:bound PROPERTIES TIMEOUT 300)
   endif(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
 endif( MPI_C_FOUND )
