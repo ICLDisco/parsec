@@ -774,6 +774,12 @@ typedef struct parsec_dtd_graph_task_profile_s {
     /** From the moment the last dependency of the task was satisfied to the moment a stream picked
      *  it up: how long it waited for a free resource. */
     int64_t wait_ns;
+    /** When a stream picked the task up, and when its body was done, in the last launch, counted
+     *  from the call to parsec_dtd_graph_launch(). They give the timeline of the launch: what ran
+     *  at the same time, and, on a device that takes one task after the other, how long each one
+     *  really took, which duration_ns does not tell as it contains the wait behind the others. */
+    int64_t start_offset_ns;
+    int64_t end_offset_ns;
     /** Bytes of the data the task reads (its INPUT and INOUT flows). */
     int64_t bytes_in;
     /** Of them, the bytes whose latest version was not on the device the task ran on when it
@@ -838,6 +844,7 @@ typedef struct parsec_dtd_graph_task_description_s {
     int32_t     priority;    /**< the one it is launched with */
     int64_t     label;       /**< the label it was given, INT64_MIN if it has none */
     int32_t     device_types;/**< types of device it can run on, a mask of PARSEC_DEV_* */
+    int32_t     pinned_device;/**< device it is pinned to, see parsec_dtd_graph_set_task_device(), or -1 */
 } parsec_dtd_graph_task_description_t;
 
 /**
@@ -853,6 +860,8 @@ typedef struct parsec_dtd_graph_dependency_s {
                               *   only has to wait for it */
     int32_t flow;            /**< flow of the task the data comes from, if carries_data */
     int32_t successor_flow;  /**< flow of the successor that takes it, if carries_data */
+    int64_t bytes;           /**< size of the data it carried in the last launch with profiling on,
+                              *   0 if it carries none or has not been measured */
 } parsec_dtd_graph_dependency_t;
 
 /**
@@ -865,6 +874,74 @@ typedef struct parsec_dtd_graph_dependency_s {
  */
 int parsec_dtd_graph_get_dependencies(const parsec_dtd_graph_t *graph, int task_index,
                                       int capacity, parsec_dtd_graph_dependency_t *dependencies);
+
+/**
+ * Pin a task to a device: at the following launches the task runs there instead of on the device the
+ * runtime would have chosen. This is how an optimizer applies a placement it computed from the profile.
+ * The device must be one the task has a body for and be enabled for the taskpool, and the task must not
+ * belong to a run of PARSEC_ATOMIC_WRITE accesses, whose members have to share one device that is chosen
+ * as the first of them executes. The data goes where the task goes, as it would have for a task that was
+ * inserted there.
+ *
+ * @param[in] device_index  index of the device (see parsec_mca_device_get()), or -1 to let the runtime
+ *                          choose again
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, index, or a device the task cannot
+ *         use, PARSEC_ERR_NOT_SUPPORTED for a member of a run of PARSEC_ATOMIC_WRITE accesses, or
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_task_device(parsec_dtd_graph_t *graph, int task_index, int device_index);
+
+/** What parsec_dtd_graph_optimize_gpu_placement() is told. A NULL pointer gives the defaults. */
+typedef struct parsec_dtd_graph_gpu_placement_options_s {
+    /** Bytes per nanosecond the data moves at between two devices, or between a device and the host;
+     *  zero or less: 20, about what a PCIe 4 x16 link sustains. */
+    double  link_bytes_per_ns;
+    /** Tasks a GPU runs at the same time before they have to wait for each other; zero or less: 1. For
+     *  tasks that fill a GPU it is 1, for small ones more. */
+    int32_t tasks_per_device;
+    /** The placement is only applied if the launch is predicted to be shorter by at least this fraction,
+     *  0.05 by default (the default applies when the options are NULL). */
+    double  min_gain;
+    /** Compute and report the placement without pinning any task. */
+    int32_t dry_run;
+} parsec_dtd_graph_gpu_placement_options_t;
+
+/** What parsec_dtd_graph_optimize_gpu_placement() found. The predictions come from the model of the
+ *  optimizer applied to the measured launch, the same for the placement the runtime made and the new
+ *  one: they tell whether the new one is better, not how long a launch will take. */
+typedef struct parsec_dtd_graph_gpu_placement_result_s {
+    int32_t nb_gpus;               /**< GPUs the context has */
+    int32_t nb_tasks_placed;       /**< tasks that ran on a GPU and were considered */
+    int32_t nb_tasks_moved;        /**< of them, the ones the new placement puts on another GPU */
+    int32_t applied;               /**< non-zero if the tasks were pinned to the new placement */
+    int64_t observed_makespan_ns;  /**< length of the launch that was measured */
+    int64_t makespan_before_ns;    /**< predicted for the placement of the runtime */
+    int64_t makespan_after_ns;     /**< predicted for the new placement */
+    double  occupancy_before;      /**< predicted share of the GPU time that is busy, before */
+    double  occupancy_after;       /**< and after */
+} parsec_dtd_graph_gpu_placement_result_t;
+
+/**
+ * The first optimizer built on the profile of a graph (see parsec_dtd_graph_set_profiling()): choose, for
+ * the tasks of this rank that ran on a GPU, which GPU runs them, so that the GPUs are busy together and the
+ * data does not travel between them more than it must; then pin the tasks there
+ * (parsec_dtd_graph_set_task_device()). It replaces the choice the runtime makes for every launch from the
+ * state of the devices at that moment. It works from the last launch that ran with profiling on, and can be
+ * called again after later ones: the tasks stay where they are pinned until it is, or until they are
+ * unpinned. It does not move tasks to or from the CPU and does not cross ranks.
+ *
+ * The task bodies must be able to run on whichever GPU they are given, with the data brought there.
+ * Tasks of a run of PARSEC_ATOMIC_WRITE accesses are left alone.
+ *
+ * @param[in]  options  NULL for the defaults
+ * @param[out] result   may be NULL
+ * @return PARSEC_SUCCESS (whether the placement was applied or not, see @p result), PARSEC_ERR_BAD_PARAM for
+ *         an invalid graph, PARSEC_ERR_NOT_FOUND if some task has not been profiled, PARSEC_ERR_EXISTS if the
+ *         graph is running.
+ */
+int parsec_dtd_graph_optimize_gpu_placement(parsec_dtd_graph_t *graph,
+                                            const parsec_dtd_graph_gpu_placement_options_t *options,
+                                            parsec_dtd_graph_gpu_placement_result_t *result);
 
 /** Priority a task of the graph will be launched with. */
 int parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index,

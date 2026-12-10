@@ -80,6 +80,9 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
     set_tests_properties(dsl/dtd/war_loop:${where}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endforeach()
   parsec_addtest_cmd(dsl/dtd/graph_replay:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+  # Needs two devices: it skips on a node with one
+  parsec_addtest_cmd(dsl/dtd/graph_gpu_placement:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_gpu_placement --require-gpu --mca device_cuda_enabled 2 --mca device cuda)
+  set_tests_properties(dsl/dtd/graph_gpu_placement:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   # Tiles of a device block each, and less device memory than they take: the device keeps
   # evicting while the recorded graph runs.
   parsec_addtest_cmd(dsl/dtd/graph_replay:gpu:evict ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 30 --mca device_cuda_memory_block_size 524288)
