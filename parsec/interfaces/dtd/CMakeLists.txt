@@ -4,6 +4,7 @@ if( BUILD_PARSEC )
     ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/overlap_strategies.c
     ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/atomic_write.c
     ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/dtd_graph.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/dtd_graph_placement.c
     ${CMAKE_CURRENT_SOURCE_DIR}/interfaces/dtd/insert_function.c)
 
   install(FILES
