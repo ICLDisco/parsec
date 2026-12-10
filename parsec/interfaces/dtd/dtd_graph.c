@@ -125,6 +125,16 @@ typedef struct parsec_dtd_graph_tile_use_s {
     int32_t  flow_index;
 } parsec_dtd_graph_tile_use_t;
 
+/* What is tracked for a task when the graph is profiled: what is reported, and what is needed on
+ * the way to it. Every task writes its own slot only, from the thread that runs it, except
+ * received_bytes, which the thread that completes a stand-in adds to. */
+typedef struct parsec_dtd_graph_profile_slot_s {
+    parsec_dtd_graph_task_profile_t report;
+    int64_t                         sum_ns;          /* of the durations, for the mean */
+    uint64_t                        ready_ns;        /* when the task last became ready, 0 once picked up */
+    volatile int64_t                received_bytes;  /* from other ranks, in the launch under way */
+} parsec_dtd_graph_profile_slot_t;
+
 /* What the capture remembers about a tile. */
 typedef struct parsec_dtd_graph_tile_state_s {
     parsec_dtd_tile_t *tile;
@@ -214,6 +224,17 @@ struct parsec_dtd_graph_s {
     volatile int32_t                 timing_enabled;
     uint64_t                        *start_ns;       /* when the task last began its body, 0 if not running */
     int64_t                         *measured_ns;    /* duration of the last run of each task, -1 if never measured */
+
+    /* What the tasks cost and where they ran, when profiling is enabled. It needs the timing above. */
+    volatile int32_t                 profile_enabled;
+    parsec_dtd_graph_profile_slot_t *profile;        /* nb_tasks + 1, NULL until first enabled */
+    int8_t                          *flow_source;    /* like flow_fanout: device that held the latest version
+                                                      * of the data of a flow when its task started, -1 if none */
+
+    /* The tasks of this rank are numbered among themselves for the user: the recorded order, minus
+     * the stand-ins. NULL when there are no stand-ins, and the two numberings are the same. */
+    int32_t                         *public_to_internal;
+    int32_t                         *internal_to_public;   /* -1 for a stand-in */
 };
 
 /* **************************************************************************** */
@@ -948,6 +969,30 @@ graph_group_fanouts(parsec_dtd_graph_t *graph)
     }
 }
 
+/* The numbering of the tasks of this rank, see parsec_dtd_graph_t::public_to_internal. */
+static void
+graph_number_local_tasks(parsec_dtd_graph_t *graph)
+{
+    if( graph->nb_local == graph->nb_tasks ) {
+        return;
+    }
+    graph->public_to_internal = (int32_t *)malloc(((size_t)graph->nb_local + 1) * sizeof(int32_t));
+    graph->internal_to_public = (int32_t *)malloc(((size_t)graph->nb_tasks + 1) * sizeof(int32_t));
+    if( NULL == graph->public_to_internal || NULL == graph->internal_to_public ) {
+        parsec_fatal("DTD graph: out of memory numbering the tasks\n");
+    }
+    int32_t position = 0;
+    for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+        if( 0 == graph->task_info[task_index].stand_in_flows ) {
+            graph->public_to_internal[position] = task_index;
+            graph->internal_to_public[task_index] = position++;
+        } else {
+            graph->internal_to_public[task_index] = -1;
+        }
+    }
+    assert(position == graph->nb_local);
+}
+
 int
 parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **graph_out)
 {
@@ -1003,6 +1048,7 @@ parsec_dtd_graph_end_capture(parsec_taskpool_t *taskpool, parsec_dtd_graph_t **g
     free(fill_cursor);
     graph->nb_edges = graph->nb_raw_edges;
     graph_group_fanouts(graph);
+    graph_number_local_tasks(graph);
 
     graph->nb_roots = 0;
     for( int32_t task_index = 0; task_index < nb_tasks; task_index++ ) {
@@ -1036,6 +1082,9 @@ graph_now_ns(void)
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
 }
+
+static void graph_profile_task_done(parsec_execution_stream_t *es, parsec_dtd_graph_t *graph,
+                                    parsec_dtd_task_t *task);
 
 /* Put a task back in the state it had when it was recorded. */
 static void
@@ -1303,8 +1352,17 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
                 /* given back when the successor completes */
                 graph_pin_copy(handed_over, FLOW_OF(successor, edge->successor_flow));
             }
+            if( graph->profile_enabled && NULL != handed_over && NULL != handed_over->original &&
+                0 != graph->task_info[task_index].stand_in_flows ) {
+                /* it travelled to get here */
+                (void)parsec_atomic_fetch_add_int64(&graph->profile[edge->successor].received_bytes,
+                                                    (int64_t)handed_over->original->span);
+            }
         }
         if( 1 == parsec_atomic_fetch_dec_int32(&successor->flow_count) ) {
+            if( graph->profile_enabled ) {
+                graph->profile[edge->successor].ready_ns = graph_now_ns();
+            }
             parsec_list_item_t *item = (parsec_list_item_t *)successor;
             ready_ring = (NULL == ready_ring) ? item : parsec_list_item_ring_push(ready_ring, item);
         }
@@ -1395,6 +1453,12 @@ parsec_dtd_graph_launch(parsec_dtd_graph_t *graph)
 
     parsec_execution_stream_t *es = parsec_my_execution_stream();
     parsec_list_item_t *ready_ring = NULL;
+    if( graph->profile_enabled ) {
+        const uint64_t launched_ns = graph_now_ns();
+        for( int32_t root = 0; root < graph->nb_roots; root++ ) {
+            graph->profile[graph->roots[root]].ready_ns = launched_ns;
+        }
+    }
     for( int32_t root = 0; root < graph->nb_roots; root++ ) {
         parsec_list_item_t *item = (parsec_list_item_t *)graph->tasks[graph->roots[root]];
         ready_ring = (NULL == ready_ring) ? item : parsec_list_item_ring_push(ready_ring, item);
@@ -1414,6 +1478,9 @@ parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *
     if( graph->timing_enabled && 0 != graph->start_ns[task_index] ) {
         graph->measured_ns[task_index] = (int64_t)(graph_now_ns() - graph->start_ns[task_index]);
         graph->start_ns[task_index] = 0;
+        if( graph->profile_enabled ) {
+            graph_profile_task_done(es, graph, task);
+        }
     }
 
     /* A reader is not one any more once it has completed. Its successors may be writers of the
@@ -1484,12 +1551,82 @@ graph_unhold(parsec_dtd_graph_t *graph)
     (void)parsec_atomic_cas_int32(&graph->remaining, -1, 0);
 }
 
+/* A task has been picked up: how long it waited, and where the data it is going to work on is. It is
+ * not known yet where the task will run, so the sources are kept for when it has completed. */
+static void
+graph_profile_task_started(parsec_dtd_graph_t *graph, parsec_dtd_task_t *task, uint64_t started_ns)
+{
+    const int32_t task_index = task->graph_index;
+    parsec_dtd_graph_profile_slot_t *slot = &graph->profile[task_index];
+    if( 0 != slot->ready_ns ) {
+        slot->report.wait_ns = (int64_t)(started_ns - slot->ready_ns);
+        slot->ready_ns = 0;
+    }
+    int8_t *source = &graph->flow_source[graph->flow_fanout_start[task_index]];
+    const int nb_flows = task->super.task_class->nb_flows;
+    for( int flow_index = 0; flow_index < nb_flows; flow_index++ ) {
+        const parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
+        source[flow_index] = (graph_flow_is_tracked(FLOW_OF(task, flow_index)) && NULL != copy &&
+                              NULL != copy->original) ? copy->original->owner_device : -1;
+    }
+}
+
+/* A task has completed: what it cost, and where it ran. */
+static void
+graph_profile_task_done(parsec_execution_stream_t *es, parsec_dtd_graph_t *graph, parsec_dtd_task_t *task)
+{
+    const int32_t task_index = task->graph_index;
+    parsec_dtd_graph_profile_slot_t *slot = &graph->profile[task_index];
+    parsec_dtd_graph_task_profile_t *report = &slot->report;
+    const parsec_device_module_t *device = task->super.selected_device;
+    const int32_t device_index = (NULL != device) ? (int32_t)device->device_index : -1;
+    const int8_t *source = &graph->flow_source[graph->flow_fanout_start[task_index]];
+
+    int64_t bytes_in = 0, bytes_moved = 0, bytes_out = 0;
+    const int nb_flows = task->super.task_class->nb_flows;
+    for( int flow_index = 0; flow_index < nb_flows; flow_index++ ) {
+        const parsec_dtd_flow_info_t *flow = FLOW_OF(task, flow_index);
+        const parsec_data_copy_t *copy = task->super.data[flow_index].data_in;
+        if( !graph_flow_is_tracked(flow) || NULL == copy || NULL == copy->original ) {
+            continue;
+        }
+        const int64_t span = (int64_t)copy->original->span;
+        const int access = flow->op_type & PARSEC_GET_OP_TYPE;
+        if( PARSEC_OUTPUT != access ) {
+            bytes_in += span;
+            if( source[flow_index] >= 0 && source[flow_index] != device_index ) {
+                bytes_moved += span;
+            }
+        }
+        if( PARSEC_INPUT != access ) {
+            bytes_out += span;
+        }
+    }
+
+    report->duration_ns = graph->measured_ns[task_index];
+    slot->sum_ns += report->duration_ns;
+    report->nb_runs++;
+    report->mean_duration_ns = slot->sum_ns / report->nb_runs;
+    report->bytes_in = bytes_in;
+    report->bytes_moved = bytes_moved;
+    report->bytes_out = bytes_out;
+    report->bytes_received = slot->received_bytes;
+    slot->received_bytes = 0;
+    report->device_index = device_index;
+    report->device_type = (NULL != device) ? (int32_t)device->type : 0;
+    report->thread_id = (int32_t)es->th_id;
+}
+
 void
 parsec_dtd_graph_task_started(parsec_dtd_task_t *task)
 {
     parsec_dtd_graph_t *graph = task->graph;
     if( graph->timing_enabled ) {
-        graph->start_ns[task->graph_index] = graph_now_ns();
+        const uint64_t started_ns = graph_now_ns();
+        graph->start_ns[task->graph_index] = started_ns;
+        if( graph->profile_enabled ) {
+            graph_profile_task_started(graph, task, started_ns);
+        }
     }
 }
 
@@ -1576,6 +1713,31 @@ parsec_dtd_graph_assign_priorities(parsec_dtd_graph_t *graph, parsec_dtd_graph_c
     return PARSEC_SUCCESS;
 }
 
+/* Make room for the timing of the tasks. The graph is held by the caller. */
+static int
+graph_allocate_timing(parsec_dtd_graph_t *graph)
+{
+    if( NULL != graph->start_ns ) {
+        return PARSEC_SUCCESS;
+    }
+    const size_t nb_slots = (size_t)graph->nb_tasks + 1;
+    graph->start_ns = (uint64_t *)calloc(nb_slots, sizeof(uint64_t));
+    graph->measured_ns = (int64_t *)malloc(nb_slots * sizeof(int64_t));
+    if( NULL == graph->start_ns || NULL == graph->measured_ns ) {
+        free(graph->start_ns);
+        free(graph->measured_ns);
+        graph->start_ns = NULL;
+        graph->measured_ns = NULL;
+        return PARSEC_ERR_OUT_OF_RESOURCE;
+    }
+    for( size_t slot = 0; slot < nb_slots; slot++ ) {
+        /* What runs on another rank is not ours to measure, it costs nothing here. */
+        graph->measured_ns[slot] =
+            (slot < (size_t)graph->nb_tasks && 0 != graph->task_info[slot].stand_in_flows) ? 0 : -1;
+    }
+    return PARSEC_SUCCESS;
+}
+
 int
 parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable)
 {
@@ -1583,27 +1745,158 @@ parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable)
     if( PARSEC_SUCCESS != rc ) {
         return rc;
     }
-    if( enable && NULL == graph->start_ns ) {
-        const size_t nb_slots = (size_t)graph->nb_tasks + 1;
-        graph->start_ns = (uint64_t *)calloc(nb_slots, sizeof(uint64_t));
-        graph->measured_ns = (int64_t *)malloc(nb_slots * sizeof(int64_t));
-        if( NULL == graph->start_ns || NULL == graph->measured_ns ) {
-            free(graph->start_ns);
-            free(graph->measured_ns);
-            graph->start_ns = NULL;
-            graph->measured_ns = NULL;
+    if( enable ) {
+        rc = graph_allocate_timing(graph);
+        if( PARSEC_SUCCESS != rc ) {
             graph_unhold(graph);
-            return PARSEC_ERR_OUT_OF_RESOURCE;
-        }
-        for( size_t slot = 0; slot < nb_slots; slot++ ) {
-            /* What runs on another rank is not ours to measure, it costs nothing here. */
-            graph->measured_ns[slot] =
-                (slot < (size_t)graph->nb_tasks && 0 != graph->task_info[slot].stand_in_flows) ? 0 : -1;
+            return rc;
         }
     }
     graph->timing_enabled = enable ? 1 : 0;
+    if( !enable ) {
+        graph->profile_enabled = 0;  /* it cannot do without */
+    }
     graph_unhold(graph);
     return PARSEC_SUCCESS;
+}
+
+/* Nothing measured yet. */
+static void
+graph_clear_profile(parsec_dtd_graph_t *graph)
+{
+    for( int32_t task_index = 0; task_index < graph->nb_tasks; task_index++ ) {
+        parsec_dtd_graph_profile_slot_t *slot = &graph->profile[task_index];
+        memset(slot, 0, sizeof(*slot));
+        slot->report.duration_ns = -1;
+        slot->report.device_index = -1;
+        slot->report.thread_id = -1;
+    }
+    memset(&graph->profile[graph->nb_tasks], 0, sizeof(graph->profile[0]));
+    memset(graph->flow_source, -1, (size_t)graph->flow_fanout_start[graph->nb_tasks] + 1);
+}
+
+int
+parsec_dtd_graph_set_profiling(parsec_dtd_graph_t *graph, int enable)
+{
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( enable ) {
+        rc = graph_allocate_timing(graph);
+        if( PARSEC_SUCCESS == rc && NULL == graph->profile ) {
+            graph->profile = (parsec_dtd_graph_profile_slot_t *)malloc(((size_t)graph->nb_tasks + 1) *
+                                                                       sizeof(parsec_dtd_graph_profile_slot_t));
+            graph->flow_source = (int8_t *)malloc((size_t)graph->flow_fanout_start[graph->nb_tasks] + 1);
+            if( NULL == graph->profile || NULL == graph->flow_source ) {
+                free(graph->profile);
+                free(graph->flow_source);
+                graph->profile = NULL;
+                graph->flow_source = NULL;
+                rc = PARSEC_ERR_OUT_OF_RESOURCE;
+            } else {
+                graph_clear_profile(graph);
+            }
+        }
+        if( PARSEC_SUCCESS != rc ) {
+            graph_unhold(graph);
+            return rc;
+        }
+        graph->timing_enabled = 1;
+    }
+    graph->profile_enabled = enable ? 1 : 0;
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_reset_profile(parsec_dtd_graph_t *graph)
+{
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( NULL == graph->profile ) {
+        graph_unhold(graph);
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    graph_clear_profile(graph);
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_get_task_profile(parsec_dtd_graph_t *graph, int task_index,
+                                  parsec_dtd_graph_task_profile_t *profile)
+{
+    if( NULL == graph || NULL == profile || task_index < 0 || task_index >= graph->nb_local ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    int rc = graph_hold(graph);
+    if( PARSEC_SUCCESS != rc ) {
+        return rc;
+    }
+    if( NULL == graph->profile ) {
+        graph_unhold(graph);
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    if( NULL != graph->public_to_internal ) {
+        task_index = graph->public_to_internal[task_index];
+    }
+    *profile = graph->profile[task_index].report;
+    graph_unhold(graph);
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_get_task_description(const parsec_dtd_graph_t *graph, int task_index,
+                                      parsec_dtd_graph_task_description_t *description)
+{
+    if( NULL == graph || NULL == description || task_index < 0 || task_index >= graph->nb_local ||
+        GRAPH_STATE_READY != graph->state ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    if( NULL != graph->public_to_internal ) {
+        task_index = graph->public_to_internal[task_index];
+    }
+    const parsec_dtd_task_t *task = graph->tasks[task_index];
+    const __parsec_chore_t *incarnations = (const __parsec_chore_t *)task->super.task_class->incarnations;
+    int32_t device_types = 0;
+    for( int chore = 0; chore < PARSEC_DEV_MAX_NB_TYPE && PARSEC_DEV_NONE != incarnations[chore].type; chore++ ) {
+        if( graph->task_info[task_index].chore_mask & (1U << chore) ) {
+            device_types |= incarnations[chore].type;
+        }
+    }
+    description->name = task->super.task_class->name;
+    description->nb_flows = (int32_t)task->super.task_class->nb_flows;
+    description->priority = graph->task_info[task_index].priority;
+    description->label = graph->task_info[task_index].label;
+    description->device_types = device_types;
+    return PARSEC_SUCCESS;
+}
+
+int
+parsec_dtd_graph_get_dependencies(const parsec_dtd_graph_t *graph, int task_index, int capacity,
+                                  parsec_dtd_graph_dependency_t *dependencies)
+{
+    if( NULL == graph || task_index < 0 || task_index >= graph->nb_local || capacity < 0 ||
+        (capacity > 0 && NULL == dependencies) || GRAPH_STATE_READY != graph->state ) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    if( NULL != graph->public_to_internal ) {
+        task_index = graph->public_to_internal[task_index];
+    }
+    const int32_t first_edge = graph->successor_start[task_index];
+    const int32_t end_edge = graph->successor_start[task_index + 1];
+    for( int32_t edge_index = first_edge; edge_index < end_edge && edge_index - first_edge < capacity; edge_index++ ) {
+        const parsec_dtd_graph_edge_t *edge = &graph->successors[edge_index];
+        dependencies[edge_index - first_edge].successor =
+            (NULL != graph->internal_to_public) ? graph->internal_to_public[edge->successor] : edge->successor;
+        dependencies[edge_index - first_edge].carries_data = edge->carries_data;
+        dependencies[edge_index - first_edge].flow = edge->carries_data ? edge->predecessor_flow : -1;
+        dependencies[edge_index - first_edge].successor_flow = edge->carries_data ? edge->successor_flow : -1;
+    }
+    return (int)(end_edge - first_edge);
 }
 
 int
@@ -1634,17 +1927,8 @@ parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_ind
     if( NULL == graph || NULL == priority || task_index < 0 || task_index >= graph->nb_local ) {
         return PARSEC_ERR_BAD_PARAM;
     }
-    if( graph->nb_local != graph->nb_tasks ) {
-        /* The tasks of this rank are numbered among themselves: skip the stand-ins. */
-        int32_t position = -1;
-        int32_t internal_index = -1;
-        while( position < task_index ) {
-            internal_index++;
-            if( 0 == graph->task_info[internal_index].stand_in_flows ) {
-                position++;
-            }
-        }
-        task_index = internal_index;
+    if( NULL != graph->public_to_internal ) {
+        task_index = graph->public_to_internal[task_index];
     }
     *priority = graph->task_info[task_index].priority;
     return PARSEC_SUCCESS;
@@ -2040,6 +2324,10 @@ graph_free(parsec_dtd_graph_t *graph)
     free(graph->task_info);
     free(graph->start_ns);
     free(graph->measured_ns);
+    free(graph->profile);
+    free(graph->flow_source);
+    free(graph->public_to_internal);
+    free(graph->internal_to_public);
     free(graph->label_index);
     free(graph->tile_refs);
     free(graph->tile_use_start);
