@@ -73,9 +73,15 @@ fixture_init(fixture_t *fixture, parsec_context_t *context, int nb_tiles)
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
 }
 
+/* A collection with tiles left in it cannot be finalized, and the scenarios whose graph has no flush
+ * leave some: flush what is left, as a program that uses insertion has to. */
+static void wait_for_taskpool(fixture_t *fixture);
+
 static void
 fixture_fini(fixture_t *fixture)
 {
+    parsec_dtd_data_flush_all(fixture->taskpool, fixture->collection);
+    wait_for_taskpool(fixture);
     parsec_taskpool_free(fixture->taskpool);
     parsec_dtd_data_collection_fini(fixture->collection);
     free_data(fixture->matrix);
