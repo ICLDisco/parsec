@@ -77,6 +77,13 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                        -- -w ${where} -d ${where})
     set_tests_properties(dsl/dtd/war_loop:${where}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endforeach()
+  # Far more data than the two GPUs may hold (a few blocks each): the copies
+  # staged for readers on another device, and the ones a device wrote, are
+  # reclaimed all the time while the tasks that were handed them still run.
+  parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                     dsl/dtd/dtd_test_gpu_memory_pressure --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32)
+  set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
+                                                                  TIMEOUT 120)
   parsec_addtest_cmd(dsl/dtd/cuda_batch_status:gpu ${SHM_TEST_CMD_LIST}
                     ${CTEST_CUDA_LAUNCHER_OPTIONS}
                     dsl/dtd/dtd_test_cuda_again_async
