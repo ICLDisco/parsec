@@ -23,6 +23,9 @@
  *
  * The tasks of a run must really overlap (when there is more than one core) on the
  * ranks that run more than one task of it.
+ *
+ * With "--graph N", the sequence is then captured, flush included, and launched N times: the
+ * bodies check the same things at every launch.
  */
 
 /* parsec things */
@@ -66,6 +69,7 @@ static volatile int32_t overlap_seen = 0;
 static volatile int32_t nb_atomic_tasks_here = 0;
 static volatile int32_t nb_errors = 0;
 static int check_overlap = 0;
+static int nb_graph_launches = 0;
 
 static void report_error(const char *format, ...)
 {
@@ -231,53 +235,13 @@ insert_check(parsec_taskpool_t *dtd_tp, parsec_data_collection_t *A, int access,
                            PARSEC_DTD_ARG_END);
 }
 
-int main(int argc, char **argv)
+/* The whole sequence of tasks, with the flush of the tile at the end */
+static void
+insert_sequence(parsec_taskpool_t *dtd_tp, parsec_data_collection_t *A, int world)
 {
-    parsec_context_t *parsec;
-    int rank, world, provided, rc;
-    int cores = 4;
-
-    MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
-    MPI_Comm_size(MPI_COMM_WORLD, &world);
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    if( world < 2 ) {
-        fprintf(stderr, "dtd_test_atomic_write_ranks needs at least 2 ranks\n");
-        MPI_Finalize();
-        return EXIT_FAILURE;
-    }
-    if( NULL != argv[1] ) cores = atoi(argv[1]);
-
-    parsec = parsec_init(cores, &argc, &argv);
-    check_overlap = (parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_CORES) >= 2);
-
-    parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
-    parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t,
-                                                              TILE_SIZE_IN_INT32, 1, TILE_SIZE_IN_INT32);
-    parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
-
-    /* One tile per rank, the one that matters (key 0) is owned by rank 0 */
-    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 8, world);
-    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
-    if( dcA->bsiz * parsec_datadist_getsizeoftype(dcA->mtype) != sizeof(shared_t) ) {
-        parsec_fatal("The tile is %d bytes, the test expects %d\n",
-                     (int)(dcA->bsiz * parsec_datadist_getsizeoftype(dcA->mtype)), (int)sizeof(shared_t));
-    }
-    parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
-    parsec_dtd_data_collection_init(A);
-
     const int far = world - 1;
     const int run_a = 8, nb_runs = 4, run_size = 4, run_f = 4;
     const int slots_after_a = run_a, slots_after_runs = run_a + nb_runs * run_size;
-    const int total_slots = slots_after_runs + run_f;
-    assert(total_slots <= NB_SLOTS);
-
-    parsec_output(0, "\nChecking PARSEC_ATOMIC_WRITE runs placed on ranks other than the owner of the data (%d ranks)\n\n",
-                  world);
-
-    rc = parsec_context_add_taskpool(parsec, dtd_tp);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
-    rc = parsec_context_start(parsec);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
 
     /* The data is first written on a rank that does not own it */
     parsec_dtd_insert_task(dtd_tp, task_initialize, 0, PARSEC_DEV_CPU, "initialize",
@@ -312,12 +276,12 @@ int main(int argc, char **argv)
      * and not from the last writer, which is on another rank */
     insert_run(dtd_tp, A, slots_after_runs, run_f, far);
     parsec_dtd_data_flush_all(dtd_tp, A);
+}
 
-    rc = parsec_taskpool_wait(dtd_tp);
-    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
-    rc = parsec_context_wait(parsec);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
-
+/* On the rank that owns the tile, what the flush brought back */
+static void
+check_flushed_tile(parsec_data_collection_t *A, int rank, int total_slots)
+{
     if( rank == (int)A->rank_of_key(A, 0) ) {
         parsec_data_copy_t *copy = parsec_data_get_copy(A->data_of_key(A, 0), 0);
         shared_t *shared = (shared_t *)parsec_data_copy_get_ptr(copy);
@@ -328,6 +292,97 @@ int main(int argc, char **argv)
                 report_error("the flushed slot %d should be %d, it is %d", slot, slot + 1, shared->slot[slot]);
         }
     }
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    int rank, world, provided, rc;
+    int cores = 4;
+
+    for( int i = 1; i < argc; ) {
+        if( 0 == strcmp(argv[i], "--graph") && i + 1 < argc ) {
+            nb_graph_launches = atoi(argv[i + 1]);
+            for( int j = i; j + 2 <= argc; j++ ) argv[j] = argv[j + 2];
+            argc -= 2;
+        } else {
+            i++;
+        }
+    }
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
+    MPI_Comm_size(MPI_COMM_WORLD, &world);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    if( world < 2 ) {
+        fprintf(stderr, "dtd_test_atomic_write_ranks needs at least 2 ranks\n");
+        MPI_Finalize();
+        return EXIT_FAILURE;
+    }
+    if( NULL != argv[1] ) cores = atoi(argv[1]);
+
+    parsec = parsec_init(cores, &argc, &argv);
+    check_overlap = (parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_CORES) >= 2);
+
+    parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
+    /* A first arena that nothing uses, so that the one of the tile is not the arena 0, which is what a
+     * flow gets when its access names no arena: the graph must give the flush the arena of the tile. */
+    int unused_arena;
+    parsec_arena_datatype_t *unused_adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t, 1, 1, 1);
+    parsec_dtd_attach_arena_datatype(parsec, unused_adt, &unused_arena);
+    parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t,
+                                                              TILE_SIZE_IN_INT32, 1, TILE_SIZE_IN_INT32);
+    parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
+
+    /* One tile per rank, the one that matters (key 0) is owned by rank 0 */
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 8, world);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+    if( dcA->bsiz * parsec_datadist_getsizeoftype(dcA->mtype) != sizeof(shared_t) ) {
+        parsec_fatal("The tile is %d bytes, the test expects %d\n",
+                     (int)(dcA->bsiz * parsec_datadist_getsizeoftype(dcA->mtype)), (int)sizeof(shared_t));
+    }
+    parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
+    parsec_dtd_data_collection_init(A);
+
+    const int total_slots = 8 + 4 * 4 + 4;  /* run A, the four runs, and run F */
+    assert(total_slots <= NB_SLOTS);
+
+    parsec_output(0, "\nChecking PARSEC_ATOMIC_WRITE runs placed on ranks other than the owner of the data (%d ranks)\n\n",
+                  world);
+
+    rc = parsec_context_add_taskpool(parsec, dtd_tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+
+    insert_sequence(dtd_tp, A, world);
+
+    rc = parsec_taskpool_wait(dtd_tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
+    check_flushed_tile(A, rank, total_slots);
+
+    if( nb_graph_launches > 0 ) {
+        /* The same sequence, recorded once and launched several times */
+        rc = parsec_dtd_graph_begin_capture(dtd_tp);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+        insert_sequence(dtd_tp, A, world);
+        parsec_dtd_graph_t *graph = NULL;
+        rc = parsec_dtd_graph_end_capture(dtd_tp, &graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+        for( int launch = 0; launch < nb_graph_launches; launch++ ) {
+            if( rank == (int)A->rank_of_key(A, 0) ) {
+                memset(parsec_data_copy_get_ptr(parsec_data_get_copy(A->data_of_key(A, 0), 0)), 0,
+                       sizeof(shared_t));
+            }
+            rc = parsec_dtd_graph_launch(graph);
+            PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+            rc = parsec_taskpool_wait(dtd_tp);
+            PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
+            check_flushed_tile(A, rank, total_slots);
+        }
+        rc = parsec_dtd_graph_destroy(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_destroy");
+    }
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
     /* a rank that executed several tasks of a run saw them overlap */
     if( check_overlap && nb_atomic_tasks_here >= 2 && !overlap_seen )
@@ -336,6 +391,7 @@ int main(int argc, char **argv)
     parsec_dtd_data_collection_fini(A);
     free_data(dcA);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
+    parsec_dtd_free_arena_datatype(parsec, unused_arena);
     parsec_taskpool_free(dtd_tp);
     parsec_fini(&parsec);
     MPI_Finalize();

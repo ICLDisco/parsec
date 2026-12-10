@@ -19,6 +19,8 @@ parsec_addtest_cmd(dsl/dtd/task_insertion ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_
 parsec_addtest_cmd(dsl/dtd/war ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war)
 parsec_addtest_cmd(dsl/dtd/reader_release ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_reader_release)
 parsec_addtest_cmd(dsl/dtd/war_loop:cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 0)
+parsec_addtest_cmd(dsl/dtd/graph_replay ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_graph_replay)
+parsec_addtest_cmd(dsl/dtd/graph_replay:one_stream ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_graph_replay 1)
 parsec_addtest_cmd(dsl/dtd/interleave_actions ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_interleave_actions)
 # Few tasks and one rep: as a test this checks that every way of reading a
 # task's arguments returns the values that were inserted. Give it a realistic
@@ -77,6 +79,15 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                        -- -w ${where} -d ${where})
     set_tests_properties(dsl/dtd/war_loop:${where}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endforeach()
+  parsec_addtest_cmd(dsl/dtd/graph_replay:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+  # Needs two devices: it skips on a node with one
+  parsec_addtest_cmd(dsl/dtd/graph_gpu_placement:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_gpu_placement --require-gpu --mca device_cuda_enabled 2 --mca device cuda)
+  set_tests_properties(dsl/dtd/graph_gpu_placement:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  # Tiles of a device block each, and less device memory than they take: the device keeps
+  # evicting while the recorded graph runs.
+  parsec_addtest_cmd(dsl/dtd/graph_replay:gpu:evict ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 30 --mca device_cuda_memory_block_size 524288)
+  set_tests_properties(dsl/dtd/graph_replay:gpu dsl/dtd/graph_replay:gpu:evict PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  set_tests_properties(dsl/dtd/graph_replay:gpu:evict PROPERTIES TIMEOUT 300)
   parsec_addtest_cmd(dsl/dtd/cuda_batch_status:gpu ${SHM_TEST_CMD_LIST}
                     ${CTEST_CUDA_LAUNCHER_OPTIONS}
                     dsl/dtd/dtd_test_cuda_again_async
@@ -128,10 +139,23 @@ endif(PARSEC_HAVE_DEV_CAPABILITY_BATCH)
 #
 if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/dtd/empty:mp ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_empty)
+  parsec_addtest_cmd(dsl/dtd/graph_replay:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_graph_replay_mp)
+  parsec_addtest_cmd(dsl/dtd/graph_replay:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_graph_replay_mp)
+  parsec_addtest_cmd(dsl/dtd/graph_replay:mp:4:large ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_graph_replay_mp -- --tile-ints 16384)
+  # the same data to every rank: with a chain or a tree, a peer forwards what it received to the ones below
+  foreach(topology 1:chain 2:binomial)
+    string(REPLACE ":" ";" topology_parts ${topology})
+    list(GET topology_parts 0 topology_id)
+    list(GET topology_parts 1 topology_name)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:6:${topology_name} ${MPI_TEST_CMD_LIST} 6 dsl/dtd/dtd_test_graph_replay_mp
+                       --mca runtime_comm_coll_bcast ${topology_id} -- --scenario broadcast --tile-ints 8192)
+  endforeach()
   parsec_addtest_cmd(dsl/dtd/atomic_write:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_atomic_write)
   parsec_addtest_cmd(dsl/dtd/atomic_write:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_atomic_write)
   parsec_addtest_cmd(dsl/dtd/atomic_write_ranks:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_atomic_write_ranks)
   parsec_addtest_cmd(dsl/dtd/atomic_write_ranks:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_atomic_write_ranks)
+  parsec_addtest_cmd(dsl/dtd/atomic_write_ranks:graph:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_atomic_write_ranks --graph 4)
+  parsec_addtest_cmd(dsl/dtd/atomic_write_ranks:graph:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_atomic_write_ranks --graph 4)
   parsec_addtest_cmd(dsl/dtd/pingpong:mp ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_pingpong)
   parsec_addtest_cmd(dsl/dtd/task_inserting_task:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_task_inserting_task)
   parsec_addtest_cmd(dsl/dtd/task_insertion:mp ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_task_insertion)
@@ -187,11 +211,39 @@ if( MPI_C_FOUND )
     set_tests_properties(dsl/dtd/new_tile:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/atomic_write:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # The same, recorded and launched four times
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:2 ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    set_tests_properties(dsl/dtd/atomic_write:mp:gpu:graph:2 PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:3 ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    set_tests_properties(dsl/dtd/atomic_write:mp:gpu:graph:3 PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(dsl/dtd/atomic_write_matrix:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_matrix --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/atomic_write_matrix:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(dsl/dtd/war_loop:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS}
                        dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10
                        -- -w mix -d mix)
     set_tests_properties(dsl/dtd/war_loop:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # Recorded graphs of tasks placed on GPUs and on CPUs, over several ranks. Every rank sees
+    # the devices, and a tile that another rank reads goes through the host.
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:2 ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:relaxed ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --no-forced-pushout --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:4:large ${MPI_TEST_CMD_LIST} 4 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 16384 --mca device_cuda_enabled 2 --mca device cuda)
+    # Less device memory than the tiles take, while messages come and go.
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:evict ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 20 --mca device_cuda_memory_block_size 524288)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:2 dsl/dtd/graph_replay:mp:gpu:3:relaxed dsl/dtd/graph_replay:mp:gpu:4:large
+                         dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:3:evict PROPERTIES TIMEOUT 300)
+    # The same with a GPU of its own for every process of the node (the others share the first ones).
+    # The GPUs wrap around when the node has fewer than the processes need.
+    set(CUDA_BIND_LOCAL_RANK ${CMAKE_CURRENT_SOURCE_DIR}/cuda_bind_local_rank.sh)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:2:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/atomic_write:mp:gpu:graph:3:bound ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --graph 4 --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:2:bound ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:4:large:bound ${MPI_TEST_CMD_LIST} 4 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 2 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 16384 --mca device_cuda_enabled 2 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/graph_replay:mp:gpu:3:evict:bound ${MPI_TEST_CMD_LIST} 3 ${CTEST_CUDA_LAUNCHER_OPTIONS} ${CUDA_BIND_LOCAL_RANK} 1 dsl/dtd/dtd_test_graph_replay_cuda --require-gpu --tile-ints 131072 --always-pushout --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 20 --mca device_cuda_memory_block_size 524288)
+    set_tests_properties(dsl/dtd/atomic_write:mp:gpu:bound dsl/dtd/atomic_write:mp:gpu:graph:2:bound dsl/dtd/atomic_write:mp:gpu:graph:3:bound
+                         dsl/dtd/graph_replay:mp:gpu:2:bound dsl/dtd/graph_replay:mp:gpu:4:large:bound
+                         dsl/dtd/graph_replay:mp:gpu:3:evict:bound PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    set_tests_properties(dsl/dtd/graph_replay:mp:gpu:3:evict:bound PROPERTIES TIMEOUT 300)
   endif(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
 endif( MPI_C_FOUND )

@@ -204,6 +204,11 @@ struct parsec_dtd_task_s {
     parsec_dtd_task_atomic_write_t atomic_write;
     /* for testing PTG inserting task in DTD */
     parsec_task_t  *orig_task;
+    /* Set when the task belongs to a recorded graph (dtd_graph.c). Such a task
+     * is owned by the graph, is never returned to its mempool when it
+     * completes, and has its dependencies released from the graph's tables. */
+    struct parsec_dtd_graph_s   *graph;
+    int32_t                      graph_index;
 };
 
 /* For creating objects of class parsec_dtd_task_t */
@@ -302,6 +307,10 @@ struct parsec_dtd_taskpool_s {
     parsec_mempool_t            *hash_table_bucket_mempool;
     parsec_hash_table_t         *task_hash_table;
     parsec_hash_table_t         *function_h_table;
+    /* Record and replay: the graph being captured (NULL when not capturing),
+     * and all the live graphs of this taskpool, linked through their next field. */
+    struct parsec_dtd_graph_s   *graph_capture;
+    struct parsec_dtd_graph_s   *graphs;
     /* from here to end is for the testing interface */
     struct hook_info             actual_hook[PARSEC_DTD_NB_TASK_CLASSES];
 };
@@ -428,6 +437,10 @@ parsec_dtd_track_remote_dep( parsec_dtd_taskpool_t *tp,
                              void                  *value );
 
 void *
+parsec_dtd_find_remote_dep( parsec_dtd_taskpool_t *tp,
+                            uint64_t               key );
+
+void *
 parsec_dtd_untrack_remote_dep( parsec_dtd_taskpool_t *tp,
                                uint64_t               key );
 
@@ -474,6 +487,57 @@ parsec_dtd_record_local_task_inserted(parsec_dtd_taskpool_t *dtd_tp);
 int
 set_deps_for_flush_task(const parsec_task_class_t *tc);
 
+/* Record and replay (dtd_graph.c). */
+
+/** Record a freshly created task instead of resolving and scheduling it. The
+ *  graph takes ownership of the task. */
+void
+parsec_dtd_graph_capture_task(parsec_dtd_taskpool_t *tp, parsec_dtd_task_t *task);
+
+/** Record the flush of a tile during a capture, as a node ordered after all
+ *  the previous users of the tile. Returns 0, and does nothing, if the graph
+ *  never touched the tile (the caller then flushes it the regular way). */
+int
+parsec_dtd_graph_capture_flush(struct parsec_dtd_graph_s *graph, parsec_dtd_tile_t *tile);
+
+/** Release the dependencies of a completed graph task and schedule the
+ *  successors that became ready. */
+void
+parsec_dtd_graph_release_deps(parsec_execution_stream_t *es, parsec_dtd_task_t *task);
+
+/** A graph task is about to run its body: start its clock if the graph is timed. */
+void
+parsec_dtd_graph_task_started(parsec_dtd_task_t *task);
+
+/** A graph task has completed: give back the data copies it kept alive while it waited and ran. */
+void
+parsec_dtd_graph_release_data(parsec_dtd_task_t *task);
+
+/** A graph task has completed and is done with the runtime. */
+void
+parsec_dtd_graph_task_done(parsec_dtd_task_t *task);
+
+/** Destroy every graph still attached to the taskpool. */
+void
+parsec_dtd_graph_taskpool_fini(parsec_dtd_taskpool_t *tp);
+
+/** Insert the task that gives a tile its first user on the rank that owns it, as a regular
+ *  insertion does when the first access is a read or comes from another rank. */
+void
+parsec_dtd_insert_fake_first_out(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int region_info);
+
+/** A data activation has arrived for a stand-in of a recorded task of another rank. @p received is the
+ *  bare task of the communication engine, @p flow_mask the flows that arrived. The data is handed to
+ *  the local successors, which are released. */
+void
+parsec_dtd_graph_receive(parsec_execution_stream_t *es, const parsec_task_t *received, uint32_t flow_mask);
+
+/** Iterate the local successors of a stand-in on the flows of @p flow_mask, to let the communication
+ *  engine find out which datatype the data is received with. */
+void
+parsec_dtd_graph_iterate_stand_in(parsec_execution_stream_t *es, parsec_dtd_task_t *stand_in,
+                                  uint32_t flow_mask, parsec_ontask_function_t *ontask, void *ontask_arg);
+
 void
 parsec_dtd_fini();
 
@@ -501,6 +565,19 @@ parsec_dtd_atomic_write_check_task(const parsec_dtd_task_t *this_task);
 void
 parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
                               parsec_dtd_tile_t *tile, int tile_op_type);
+
+/* The same, for a caller that keeps its own state of the runs of the tile: the recorder of a graph does
+ * not touch the one of the tile, which belongs to the regular insertion. */
+void
+parsec_dtd_atomic_write_order_with(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
+                                   parsec_dtd_tile_t *tile, int tile_op_type,
+                                   const parsec_dtd_tile_atomic_write_t *atomic_write);
+
+/* The same, for a caller that keeps its own state of the runs of the tile (see above). The identifiers
+ * of the runs are still taken from the tile. */
+void
+parsec_dtd_atomic_write_track_with(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile,
+                                   int access, parsec_dtd_tile_atomic_write_t *atomic_write);
 
 /* Record the access of the task as the last one inserted on the tile */
 void

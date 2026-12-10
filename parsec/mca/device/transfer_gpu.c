@@ -237,8 +237,32 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
                           parsec_gpu_d2h_task_t **d2h_task,
                           int nb_claimed)
 {
+    if( NULL == gpu_copy->original ) {
+        /* The data this copy belonged to is gone: nothing to write back, and the
+         * memory is free for whoever needs it, as any other clean copy. */
+        parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
+        PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
+        parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, (parsec_list_item_t*)gpu_copy);
+        gpu_device->data_avail_epoch++;
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
     parsec_atomic_lock( &gpu_copy->original->lock );
     if( 0 != gpu_copy->readers ) {
+        parsec_atomic_unlock( &gpu_copy->original->lock );
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
+    if( (PARSEC_DATA_COHERENCY_OWNED != gpu_copy->coherency_state) &&
+        (NULL != gpu_copy->original->device_copies[0]) &&
+        (gpu_copy->original->device_copies[0]->version >= gpu_copy->version) ) {
+        /* The copy was listed as owned when it was released, and has been shared
+         * or invalidated since. It holds nothing the host does not, and the host
+         * may have moved on: a write-back would put an older value on top of the
+         * newer one. It needs no write-back, only to be reclaimable as any other
+         * clean copy is. */
+        parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
+        PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
+        parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, (parsec_list_item_t*)gpu_copy);
+        gpu_device->data_avail_epoch++;
         parsec_atomic_unlock( &gpu_copy->original->lock );
         return PARSEC_GPU_W2R_SKIPPED;
     }

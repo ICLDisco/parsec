@@ -123,10 +123,9 @@ parsec_dtd_atomic_write_fence_class(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_at
  *    wherever the task is placed.
  */
 static parsec_dtd_atomic_fence_t
-parsec_dtd_atomic_write_needs_fence(const parsec_dtd_tile_t *tile, int access, int task_rank, int *fence_rank)
+parsec_dtd_atomic_write_needs_fence(const parsec_dtd_tile_atomic_write_t *atomic_write, int access,
+                                    int task_rank, int *fence_rank)
 {
-    const parsec_dtd_tile_atomic_write_t *atomic_write = &tile->atomic_write;
-
     if( PARSEC_ATOMIC_WRITE == access ) {
         if( PARSEC_INPUT == atomic_write->last_access ) {
             *fence_rank = task_rank;
@@ -227,8 +226,9 @@ parsec_dtd_atomic_write_check_task(const parsec_dtd_task_t *this_task)
 }
 
 void
-parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
-                              parsec_dtd_tile_t *tile, int tile_op_type)
+parsec_dtd_atomic_write_order_with(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
+                                   parsec_dtd_tile_t *tile, int tile_op_type,
+                                   const parsec_dtd_tile_atomic_write_t *atomic_write)
 {
     const int access = tile_op_type & PARSEC_GET_OP_TYPE;
     int fence_rank = -1;
@@ -238,7 +238,7 @@ parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_ta
     if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)this_task->super.task_class) ) {
         return;
     }
-    fence = parsec_dtd_atomic_write_needs_fence(tile, access, this_task->rank, &fence_rank);
+    fence = parsec_dtd_atomic_write_needs_fence(atomic_write, access, this_task->rank, &fence_rank);
     if( PARSEC_DTD_ATOMIC_FENCE_NONE != fence ) {
         parsec_dtd_atomic_write_insert_fence(dtd_tp, tile, tile_op_type & PARSEC_GET_REGION_INFO,
                                              fence, fence_rank,
@@ -247,18 +247,28 @@ parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_ta
 }
 
 void
-parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile, int access)
+parsec_dtd_atomic_write_order(parsec_dtd_taskpool_t *dtd_tp, const parsec_dtd_task_t *this_task,
+                              parsec_dtd_tile_t *tile, int tile_op_type)
 {
-    parsec_dtd_tile_atomic_write_t *atomic_write = &tile->atomic_write;
+    parsec_dtd_atomic_write_order_with(dtd_tp, this_task, tile, tile_op_type, &tile->atomic_write);
+}
+
+void
+parsec_dtd_atomic_write_track_with(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile,
+                                   int access, parsec_dtd_tile_atomic_write_t *atomic_write)
+{
     const parsec_task_class_t *tc = this_task->super.task_class;
     const int run_is_open = (PARSEC_ATOMIC_WRITE == atomic_write->last_access);
     int in_run;
 
     if( PARSEC_ATOMIC_WRITE == access ) {
         if( !run_is_open ) {  /* a new run starts */
-            if( 0 == ++atomic_write->run ) {  /* 0 is for the tasks that are not part of a run */
-                atomic_write->run = 1;
+            /* The identifier comes from the tile, whoever keeps the state of the runs: the device
+             * of a run is latched in the tile under that identifier, which must not come twice. */
+            if( 0 == ++tile->atomic_write.run ) {  /* 0 is for the tasks that are not part of a run */
+                tile->atomic_write.run = 1;
             }
+            atomic_write->run = tile->atomic_write.run;
             atomic_write->gpu = 0;
         }
         atomic_write->rank = this_task->rank;
@@ -280,6 +290,12 @@ parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, pars
         this_task->atomic_write.flow = flow_index;
     }
     atomic_write->last_access = access;
+}
+
+void
+parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, parsec_dtd_tile_t *tile, int access)
+{
+    parsec_dtd_atomic_write_track_with(this_task, flow_index, tile, access, &tile->atomic_write);
 }
 
 /**

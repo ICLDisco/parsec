@@ -342,6 +342,10 @@ static inline void
 parsec_internal_dtd_data_flush(parsec_dtd_tile_t *tile, parsec_taskpool_t *tp)
 {
     assert(tile->flushed == NOT_FLUSHED);
+    parsec_dtd_graph_t *capture = ((parsec_dtd_taskpool_t *)tp)->graph_capture;
+    if( NULL != capture && parsec_dtd_graph_capture_flush(capture, tile) ) {
+        return;  /* recorded in the graph, ordered by its data dependencies */
+    }
     parsec_dtd_tile_retain(tile);
 
     /* The flush bypasses parsec_insert_dtd_task and takes its source from tile->last_writer, which the

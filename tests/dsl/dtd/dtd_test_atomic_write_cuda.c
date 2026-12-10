@@ -21,6 +21,9 @@
  *   remote_switch: half of the run is on the last rank and half on rank 0, both on a GPU. The second
  *           half reads what the first wrote, so the data must leave the GPU of the first rank (only
  *           its epilogue can do that), cross the network, and enter the GPU of rank 0.
+ *
+ * With "--graph N", the two remote scenarios are then recorded, flush included, and launched N times,
+ * and the checks are made after each launch.
  */
 
 #include "parsec/runtime.h"
@@ -59,6 +62,7 @@ static volatile int32_t nb_errors = 0;
 static volatile int32_t init_device = -1;
 static volatile int32_t verify_device = -1;
 static volatile int32_t used_device[NB_SLOTS];
+static int nb_graph_launches = 0;
 
 static void
 report_error(const char *format, ...)
@@ -266,50 +270,21 @@ run_scenario(parsec_context_t *parsec, int rank, int world, int owner_scenario)
 }
 
 /* The placement of a task is its last parameter, it is passed by value to run it there */
+typedef struct {
+    parsec_task_class_t *write_tc;
+    parsec_task_class_t *verify_tc;
+    parsec_data_collection_t *A;
+    int owner, far, switch_ranks;
+    const char *scenario;
+} remote_scenario_t;
+
 static void
-run_remote_scenario(parsec_context_t *parsec, int rank, int world, int switch_ranks)
+insert_remote_sequence(parsec_taskpool_t *dtd_tp, const remote_scenario_t *scenario)
 {
-    const int owner = 0;
-    const int far = world - 1;
-    const int nb_runs = switch_ranks ? 2 : 1;
-    const int half = switch_ranks ? NB_TASKS / 2 : NB_TASKS;
-    const char *scenario = switch_ranks ? "remote_switch" : "remote";
-    int rc;
-
-    for( int slot = 0; slot < NB_SLOTS; slot++ ) used_device[slot] = -1;
-    verify_device = -1;
-
-    parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
-    parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t,
-                                                              TILE_SIZE_IN_INT32, 1, TILE_SIZE_IN_INT32);
-    parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
-
-    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 8, 1);
-    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
-    parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
-    parsec_dtd_data_collection_init(A);
-
-    if( rank == owner && A->rank_of_key(A, 0) != owner )
-        report_error("%s: the data is not owned by rank %d", scenario, owner);
-
-    rc = parsec_context_add_taskpool(parsec, dtd_tp);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
-    rc = parsec_context_start(parsec);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
-
-    parsec_task_class_t *write_tc = parsec_dtd_create_task_class(dtd_tp, "gpu_atomic_write_at",
-                                                                 PASSED_BY_REF, PARSEC_ATOMIC_WRITE | TILE_FULL,
-                                                                 sizeof(int), PARSEC_VALUE,
-                                                                 sizeof(int), PARSEC_VALUE,
-                                                                 sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
-                                                                 PARSEC_DTD_ARG_END);
-    parsec_dtd_task_class_add_chore(dtd_tp, write_tc, PARSEC_DEV_CUDA, task_gpu_atomic_write);
-    parsec_task_class_t *verify_tc = parsec_dtd_create_task_class(dtd_tp, "gpu_verify_at",
-                                                                  PASSED_BY_REF, PARSEC_INOUT | TILE_FULL,
-                                                                  sizeof(int), PARSEC_VALUE,
-                                                                  sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
-                                                                  PARSEC_DTD_ARG_END);
-    parsec_dtd_task_class_add_chore(dtd_tp, verify_tc, PARSEC_DEV_CUDA, task_gpu_verify);
+    parsec_data_collection_t *A = scenario->A;
+    const int nb_runs = scenario->switch_ranks ? 2 : 1;
+    const int half = scenario->switch_ranks ? NB_TASKS / 2 : NB_TASKS;
+    int far = scenario->far;
 
     /* The data starts from a known state on the last rank, where the run executes: from the host, so the
      * run has to bring it to its GPU. */
@@ -321,11 +296,11 @@ run_remote_scenario(parsec_context_t *parsec, int rank, int world, int switch_ra
     /* A run away from the owner, and when the ranks switch a run on the owner after it: the counter only
      * reaches NB_TASKS if the second run saw what the first one left on the GPU of another rank. */
     for( int run = 0; run < nb_runs; run++ ) {
-        int where = run ? owner : far;
+        int where = run ? scenario->owner : far;
         for( int i = 0; i < half; i++ ) {
             int slot = run * half + i;
             int count = 1;
-            parsec_dtd_insert_task_with_task_class(dtd_tp, write_tc, 0, PARSEC_DEV_CUDA,
+            parsec_dtd_insert_task_with_task_class(dtd_tp, scenario->write_tc, 0, PARSEC_DEV_CUDA,
                                                    PARSEC_DTD_EMPTY_FLAG, PARSEC_DTD_TILE_OF_KEY(A, 0),
                                                    PARSEC_DTD_EMPTY_FLAG, &slot,
                                                    PARSEC_DTD_EMPTY_FLAG, &count,
@@ -336,7 +311,7 @@ run_remote_scenario(parsec_context_t *parsec, int rank, int world, int switch_ra
 
     {
         int expected_counter = NB_TASKS;
-        parsec_dtd_insert_task_with_task_class(dtd_tp, verify_tc, 0, PARSEC_DEV_CUDA,
+        parsec_dtd_insert_task_with_task_class(dtd_tp, scenario->verify_tc, 0, PARSEC_DEV_CUDA,
                                                PARSEC_PUSHOUT, PARSEC_DTD_TILE_OF_KEY(A, 0),
                                                PARSEC_DTD_EMPTY_FLAG, &expected_counter,
                                                PARSEC_DTD_EMPTY_FLAG, &far,
@@ -344,46 +319,136 @@ run_remote_scenario(parsec_context_t *parsec, int rank, int world, int switch_ra
     }
 
     parsec_dtd_data_flush_all(dtd_tp, A);
+}
 
-    rc = parsec_taskpool_wait(dtd_tp);
-    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
-    rc = parsec_context_wait(parsec);
-    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+static void
+clear_remote_observations(void)
+{
+    for( int slot = 0; slot < NB_SLOTS; slot++ ) used_device[slot] = -1;
+    verify_device = -1;
+}
 
-    if( rank == owner ) {
+/* What the flush brought to the owner, and where each rank ran its part of the sequence */
+static void
+check_remote_pass(const remote_scenario_t *scenario, int rank, const char *when)
+{
+    parsec_data_collection_t *A = scenario->A;
+    const int half = scenario->switch_ranks ? NB_TASKS / 2 : NB_TASKS;
+    char where[64];
+    snprintf(where, sizeof(where), "%s, %s", scenario->scenario, when);
+
+    if( rank == scenario->owner ) {
         parsec_data_copy_t *copy = parsec_data_get_copy(A->data_of_key(A, 0), 0);
         shared_t *shared = (shared_t *)parsec_data_copy_get_ptr(copy);
-        check_content(shared, NB_TASKS, "owner after the flush");
+        check_content(shared, NB_TASKS, where);
         if( 0 != shared->spare[0] )
             report_error("%s: the GPU task on rank %d found %d mismatches (counter %d)",
-                         scenario, far, shared->spare[0], shared->spare[1]);
+                         where, scenario->far, shared->spare[0], shared->spare[1]);
     }
 
     /* Each rank only ran its own run, and a run stays on one device */
     {
         int expected_first = 0, expected_end = 0;  /* the slots this rank is expected to have run */
-        if( rank == far ) { expected_first = 0; expected_end = half; }
-        else if( rank == owner && switch_ranks ) { expected_first = half; expected_end = NB_TASKS; }
+        if( rank == scenario->far ) { expected_first = 0; expected_end = half; }
+        else if( rank == scenario->owner && scenario->switch_ranks ) { expected_first = half; expected_end = NB_TASKS; }
         int device = -1;
         for( int slot = 0; slot < NB_TASKS; slot++ ) {
             int mine = (slot >= expected_first && slot < expected_end);
             if( mine != (used_device[slot] >= 0) )
-                report_error("%s: rank %d %s slot %d", scenario, rank, mine ? "did not run" : "ran", slot);
+                report_error("%s: rank %d %s slot %d", where, rank, mine ? "did not run" : "ran", slot);
             if( used_device[slot] < 0 ) continue;
             if( device < 0 ) device = used_device[slot];
             else if( device != used_device[slot] )
-                report_error("%s: rank %d: the run executed on devices %d and %d", scenario, rank, device, used_device[slot]);
+                report_error("%s: rank %d: the run executed on devices %d and %d", where, rank, device, used_device[slot]);
         }
         parsec_output(0, "  [%s] rank %d executed slots [%d, %d) on device %d\n",
-                      scenario, rank, expected_first, expected_end, device);
-        if( (rank == far) != (verify_device >= 0) )
-            report_error("%s: the verification %s on rank %d", scenario, rank == far ? "did not run" : "ran", rank);
-        if( rank == far && 0 == far )
-            report_error("%s: the test needs more than one rank", scenario);
+                      where, rank, expected_first, expected_end, device);
+        if( (rank == scenario->far) != (verify_device >= 0) )
+            report_error("%s: the verification %s on rank %d", where,
+                         rank == scenario->far ? "did not run" : "ran", rank);
+        if( rank == scenario->far && 0 == scenario->far )
+            report_error("%s: the test needs more than one rank", where);
     }
+}
 
-    parsec_dtd_task_class_release(dtd_tp, write_tc);
-    parsec_dtd_task_class_release(dtd_tp, verify_tc);
+static void
+run_remote_scenario(parsec_context_t *parsec, int rank, int world, int switch_ranks)
+{
+    remote_scenario_t scenario = { .owner = 0, .far = world - 1, .switch_ranks = switch_ranks,
+                                   .scenario = switch_ranks ? "remote_switch" : "remote" };
+    int rc;
+
+    clear_remote_observations();
+
+    parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
+    parsec_arena_datatype_t *adt = parsec_matrix_adt_new_rect(parsec_datatype_int32_t,
+                                                              TILE_SIZE_IN_INT32, 1, TILE_SIZE_IN_INT32);
+    parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
+
+    parsec_tiled_matrix_t *dcA = create_and_distribute_data(rank, world, 8, 1);
+    parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
+    parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
+    scenario.A = A;
+    parsec_dtd_data_collection_init(A);
+
+    if( rank == scenario.owner && (int)A->rank_of_key(A, 0) != scenario.owner )
+        report_error("%s: the data is not owned by rank %d", scenario.scenario, scenario.owner);
+
+    rc = parsec_context_add_taskpool(parsec, dtd_tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+
+    scenario.write_tc = parsec_dtd_create_task_class(dtd_tp, "gpu_atomic_write_at",
+                                                     PASSED_BY_REF, PARSEC_ATOMIC_WRITE | TILE_FULL,
+                                                     sizeof(int), PARSEC_VALUE,
+                                                     sizeof(int), PARSEC_VALUE,
+                                                     sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
+                                                     PARSEC_DTD_ARG_END);
+    parsec_dtd_task_class_add_chore(dtd_tp, scenario.write_tc, PARSEC_DEV_CUDA, task_gpu_atomic_write);
+    scenario.verify_tc = parsec_dtd_create_task_class(dtd_tp, "gpu_verify_at",
+                                                      PASSED_BY_REF, PARSEC_INOUT | TILE_FULL,
+                                                      sizeof(int), PARSEC_VALUE,
+                                                      sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
+                                                      PARSEC_DTD_ARG_END);
+    parsec_dtd_task_class_add_chore(dtd_tp, scenario.verify_tc, PARSEC_DEV_CUDA, task_gpu_verify);
+
+    insert_remote_sequence(dtd_tp, &scenario);
+    rc = parsec_taskpool_wait(dtd_tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
+    check_remote_pass(&scenario, rank, "insertion");
+
+    if( nb_graph_launches > 0 ) {
+        /* The same sequence, recorded once and launched several times */
+        rc = parsec_dtd_graph_begin_capture(dtd_tp);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_begin_capture");
+        insert_remote_sequence(dtd_tp, &scenario);
+        parsec_dtd_graph_t *graph = NULL;
+        rc = parsec_dtd_graph_end_capture(dtd_tp, &graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_end_capture");
+        for( int launch = 0; launch < nb_graph_launches; launch++ ) {
+            char when[32];
+            snprintf(when, sizeof(when), "launch %d", launch);
+            clear_remote_observations();
+            if( rank == scenario.owner ) {
+                /* Whatever the flush does not bring back is a failure */
+                memset(parsec_data_copy_get_ptr(parsec_data_get_copy(A->data_of_key(A, 0), 0)), 0,
+                       sizeof(shared_t));
+            }
+            rc = parsec_dtd_graph_launch(graph);
+            PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_launch");
+            rc = parsec_taskpool_wait(dtd_tp);
+            PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
+            check_remote_pass(&scenario, rank, when);
+        }
+        rc = parsec_dtd_graph_destroy(graph);
+        PARSEC_CHECK_ERROR(rc, "parsec_dtd_graph_destroy");
+    }
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    parsec_dtd_task_class_release(dtd_tp, scenario.write_tc);
+    parsec_dtd_task_class_release(dtd_tp, scenario.verify_tc);
     parsec_dtd_data_collection_fini(A);
     free_data(dcA);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
@@ -404,12 +469,21 @@ int main(int argc, char **argv)
     }
 #endif
 
-    for( int i = 1; i < argc; i++ ) {
-        if( 0 != strcmp(argv[i], "--require-gpu") ) continue;
-        require_gpu = 1;
-        for( int j = i; j < argc; j++ ) argv[j] = argv[j+1];
-        argc--;
-        break;
+    for( int i = 1; i < argc; ) {
+        int consumed = 0;
+        if( 0 == strcmp(argv[i], "--require-gpu") ) {
+            require_gpu = 1;
+            consumed = 1;
+        } else if( 0 == strcmp(argv[i], "--graph") && i + 1 < argc ) {
+            nb_graph_launches = atoi(argv[i + 1]);
+            consumed = 2;
+        }
+        if( 0 == consumed ) {
+            i++;
+            continue;
+        }
+        for( int j = i; j + consumed <= argc; j++ ) argv[j] = argv[j + consumed];
+        argc -= consumed;
     }
 
     parsec = parsec_init(cores, &argc, &argv);

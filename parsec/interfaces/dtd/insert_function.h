@@ -537,6 +537,420 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
                                        int device_type,
                                        ...);
 
+/**
+ * @defgroup DTD_GRAPH DTD record and replay
+ * @ingroup DTD_INTERFACE
+ *
+ * Record a sequence of DTD insertions once, resolve its dependencies once, and
+ * launch the whole set of tasks again with a single call, without paying the
+ * insertion cost a second time. See docs/design/dtd-record-replay.md.
+ *
+ * Usage:
+ * @code
+ *   parsec_dtd_graph_begin_capture(tp);
+ *   parsec_dtd_insert_task(tp, ...);          // recorded, not executed
+ *   parsec_dtd_insert_task(tp, ...);
+ *   parsec_dtd_graph_end_capture(tp, &graph);
+ *
+ *   for(iteration ...) {
+ *       parsec_dtd_graph_launch(graph);       // all tasks, one call
+ *       parsec_taskpool_wait(tp);
+ *   }
+ *   parsec_dtd_graph_destroy(graph);
+ * @endcode
+ *
+ * Current restrictions (see the design document for the rationale):
+ *  - the tasks of the graph run on the CPU or on GPUs, on one process or on several. The device
+ *    of a task is chosen when it executes, at every launch. As for a sequence that is inserted,
+ *    PARSEC_PUSHOUT is required on a task whose data is next used by the host or by a task on
+ *    another rank (the activation is sent from the host copy). A graph over several ranks that
+ *    has PARSEC_ATOMIC_WRITE runs on GPUs is not covered;
+ *  - on several processes every rank records the same sequence, as it has to insert it, and
+ *    keeps what concerns it: its tasks, and what it receives or sends for them. The ranks must
+ *    launch the graph the same number of times, in the same order relative to the other graphs
+ *    of the taskpool, as the identifiers of the tasks that the activations carry come from the
+ *    launches. A tile that is written away from its owner has to be flushed inside the capture
+ *    for the data to come back at every launch, the way it does for a sequence that is
+ *    inserted. Tiles can only be renamed by tiles of the same owner; the tasks that have the
+ *    label of an update are found on the ranks that run them, and a rank that does not run
+ *    any has nothing to update (it is not an error). parsec_dtd_graph_nb_tasks() and the indexes
+ *    of the tasks count what runs on the rank;
+ *  - the taskpool must be quiescent (no task in flight) when capture begins,
+ *    and no task using the same tiles may be inserted while a launch is
+ *    running;
+ *  - capture is driven by a single thread, and tasks must not be inserted
+ *    from within a task body while capturing;
+ *  - what a launch works on can be changed between launches, within limits
+ *    that keep the recorded dependencies valid: the value or the reference
+ *    parameters of tasks the caller labeled while recording
+ *    (parsec_dtd_graph_set_next_label(), parsec_dtd_graph_set_value(),
+ *    parsec_dtd_graph_set_reference()), and the tiles, by renaming them all at
+ *    once (parsec_dtd_graph_rebind_tiles()). Which tasks run, in which order
+ *    and on which flows cannot change. Priorities are the ones the tasks were
+ *    inserted with until parsec_dtd_graph_assign_priorities() is called;
+ *  - a task may not name the same tile in two of its flows;
+ *  - PARSEC_ATOMIC_WRITE flows are captured with the ordering of a regular insertion: the
+ *    members of a run are not ordered among themselves, and the empty tasks that delimit the
+ *    run are recorded as tasks of the graph (they count in parsec_dtd_graph_nb_tasks()). Only
+ *    the CPU is supported for now;
+ *  - a data flush issued while capturing (parsec_dtd_data_flush(),
+ *    parsec_dtd_data_flush_all()) is recorded as a node of the graph: it runs
+ *    at every launch, ordered after all the previous users of the tile by the
+ *    usual data dependencies. The tile leaves the data collection at capture
+ *    time, no later task may use it, and the graph keeps it alive until it is
+ *    destroyed. A flush of a tile the graph never touched is the regular
+ *    flush and runs immediately;
+ *  - tiles flushed outside the capture must not be launched again; the
+ *    taskpool must not be freed with a graph attached (leftover graphs are
+ *    destroyed with the taskpool).
+ * @{
+ */
+
+/** Opaque handle on a recorded set of DTD tasks. */
+typedef struct parsec_dtd_graph_s parsec_dtd_graph_t;
+
+/**
+ * Start recording. From now on, until parsec_dtd_graph_end_capture(), every
+ * task inserted into @p tp is recorded in the graph instead of being
+ * scheduled.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM if @p tp is not a DTD taskpool
+ *         attached to a context, PARSEC_ERR_EXISTS if a capture is already in
+ *         progress, PARSEC_ERR_NOT_SUPPORTED in a multi-process run.
+ */
+int parsec_dtd_graph_begin_capture(parsec_taskpool_t *tp);
+
+/**
+ * Stop recording, resolve the dependencies between the recorded tasks and
+ * return the graph in @p graph. Nothing has been executed at this point.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if no capture is in progress.
+ */
+int parsec_dtd_graph_end_capture(parsec_taskpool_t *tp, parsec_dtd_graph_t **graph);
+
+/**
+ * Schedule every task of the graph. The caller then waits on the taskpool
+ * (parsec_taskpool_wait) exactly as it would after inserting the same tasks.
+ * The graph can be launched again once that wait has returned.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, or
+ *         PARSEC_ERR_EXISTS if the previous launch has not completed.
+ */
+int parsec_dtd_graph_launch(parsec_dtd_graph_t *graph);
+
+/**
+ * Release the graph and the tasks it holds. It must not be running.
+ */
+int parsec_dtd_graph_destroy(parsec_dtd_graph_t *graph);
+
+/**
+ * Give a label to the next task recorded, so that its parameters can be
+ * changed later without knowing where it ended up in the graph. Several tasks
+ * may carry the same label, they are then updated together. A label applies to
+ * one task only: set it again for the next one. A data flush recorded on the way
+ * does not take it. Any value but INT64_MIN is accepted.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if no capture is in progress
+ *         on @p tp or the label is not valid.
+ */
+int parsec_dtd_graph_set_next_label(parsec_taskpool_t *tp, int64_t label);
+
+/**
+ * Change the value of a PARSEC_VALUE argument of every task labeled @p label.
+ * @p param_index is the position of the argument in the insertion call, tiles
+ * included, counting from 0: the same position parsec_dtd_unpack_args() uses.
+ * The new value must have the size of the one recorded. Nothing is changed
+ * unless all the tasks accept it.
+ *
+ * @param[out] nb_updated  if not NULL, the number of tasks changed
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM (invalid graph, value, position,
+ *         size, or the argument is not a PARSEC_VALUE), PARSEC_ERR_NOT_FOUND (no
+ *         task has this label) or PARSEC_ERR_EXISTS (the graph is running).
+ */
+int parsec_dtd_graph_set_value(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                               const void *value, size_t size, int *nb_updated);
+
+/**
+ * Same for a PARSEC_REF argument: the tasks labeled @p label get a new
+ * pointer. The caller keeps the memory alive for as long as the graph can be
+ * launched.
+ */
+int parsec_dtd_graph_set_reference(parsec_dtd_graph_t *graph, int64_t label, int param_index,
+                                   void *reference, int *nb_updated);
+
+/**
+ * Rename tiles: from the next launch on, every task of the graph that used
+ * from[i] uses to[i]. The dependencies are the recorded ones, so the mapping
+ * must keep them true: it has to be a renaming of the tiles of the graph.
+ *   - every from[i] is a tile of the graph, named once;
+ *   - the to[i] are all different;
+ *   - a to[i] that is a tile of the graph is also one of the from[j], which
+ *     allows to swap tiles (ping-pong buffers); a to[i] that the graph does not
+ *     use is free to take the place;
+ *   - none of the tiles was flushed, in or out of the graph.
+ * The new tiles must hold data of the type the flows were recorded with. Nothing
+ * is changed unless the whole mapping is accepted. The graph takes a reference
+ * on the tiles that come in and gives back one on those that leave.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM (invalid graph or mapping),
+ *         PARSEC_ERR_NOT_FOUND (a from[i] is not used by the graph) or
+ *         PARSEC_ERR_EXISTS (the graph is running).
+ */
+int parsec_dtd_graph_rebind_tiles(parsec_dtd_graph_t *graph, int count,
+                                  parsec_dtd_tile_t *const from[], parsec_dtd_tile_t *const to[]);
+
+/** Number of tasks recorded in the graph; on several ranks, the ones that run on this rank. */
+int parsec_dtd_graph_nb_tasks(const parsec_dtd_graph_t *graph);
+
+/** Number of dependencies (edges) between recorded tasks. */
+int parsec_dtd_graph_nb_edges(const parsec_dtd_graph_t *graph);
+
+/**
+ * Cost of a recorded task, in whatever unit the caller prefers (nanoseconds,
+ * flops, ...), as long as it is the same for every task. It may look at the
+ * task class and at the parameters of the task. A negative value counts as 0.
+ */
+typedef int32_t (*parsec_dtd_graph_cost_fn_t)(const parsec_task_t *task, void *cost_arg);
+
+/**
+ * Drive the schedule along the critical path: every task gets, on top of the
+ * priority it was inserted with, the length of the longest chain of tasks that
+ * starts with it, so that the tasks that hold up the most work run first. The
+ * chain follows every dependency, including the ones that only order a write
+ * after the reads of the previous value.
+ *
+ * It can be called as often as needed, it always starts from the priorities
+ * the tasks were inserted with. When the longest chain does not fit in a
+ * priority all the lengths are scaled down together, which keeps their order.
+ *
+ * @param[in]  graph          a finished graph that is not running
+ * @param[in]  cost           cost of each task, NULL to count every task as 1
+ * @param[in]  cost_arg       handed back to @p cost
+ * @param[out] critical_path  if not NULL, length of the longest chain, in the
+ *                            unit of @p cost and before any scaling
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, or
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_assign_priorities(parsec_dtd_graph_t *graph,
+                                       parsec_dtd_graph_cost_fn_t cost, void *cost_arg,
+                                       int64_t *critical_path);
+
+/**
+ * Time the tasks of the following launches, from the moment their input is
+ * ready to the moment their body is done. The last duration of every task is
+ * kept. A task that declines (PARSEC_HOOK_RETURN_AGAIN) is charged the time it
+ * waited to be run again. Timing costs two clock reads per task.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_timing(parsec_dtd_graph_t *graph, int enable);
+
+/**
+ * Same as parsec_dtd_graph_assign_priorities() with the durations measured by
+ * the last launch (see parsec_dtd_graph_set_timing()) as costs. Typical use:
+ * time one launch, assign, and keep launching.
+ *
+ * @param[out] critical_path_ns  if not NULL, length of the longest chain in
+ *                               nanoseconds, before any scaling
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND
+ *         if some task has never been timed.
+ */
+int parsec_dtd_graph_assign_priorities_from_timing(parsec_dtd_graph_t *graph,
+                                                   int64_t *critical_path_ns);
+
+/**
+ * What a task cost the last times it ran, and where. All of it is measured by the runtime while
+ * the launches go (see parsec_dtd_graph_set_profiling()), none of it is a prediction.
+ */
+typedef struct parsec_dtd_graph_task_profile_s {
+    /** From the moment a stream picked the task up to the moment its body was done, in
+     *  nanoseconds, in the last launch that ran it: on a device that includes the time the inputs
+     *  took to get there. -1 if the task never ran with profiling on. */
+    int64_t duration_ns;
+    /** The same, averaged over the launches that ran with profiling on. */
+    int64_t mean_duration_ns;
+    /** From the moment the last dependency of the task was satisfied to the moment a stream picked
+     *  it up: how long it waited for a free resource. */
+    int64_t wait_ns;
+    /** When a stream picked the task up, and when its body was done, in the last launch, counted
+     *  from the call to parsec_dtd_graph_launch(). They give the timeline of the launch: what ran
+     *  at the same time, and, on a device that takes one task after the other, how long each one
+     *  really took, which duration_ns does not tell as it contains the wait behind the others. */
+    int64_t start_offset_ns;
+    int64_t end_offset_ns;
+    /** Bytes of the data the task reads (its INPUT and INOUT flows). */
+    int64_t bytes_in;
+    /** Of them, the bytes whose latest version was not on the device the task ran on when it
+     *  started, so that they had to be brought there. */
+    int64_t bytes_moved;
+    /** Of the inputs, the bytes that came from another rank in the last launch. */
+    int64_t bytes_received;
+    /** Bytes of the data the task writes (its OUTPUT and INOUT flows). */
+    int64_t bytes_out;
+    /** Launches counted in mean_duration_ns. */
+    int32_t nb_runs;
+    /** Device the task ran on in the last launch: 0 for the cores of the host, -1 if it never ran. */
+    int32_t device_index;
+    /** Its type, one of the PARSEC_DEV_* values, 0 if the task never ran. */
+    int32_t device_type;
+    /** Execution stream that completed the task in the last launch: the core for a task on the host,
+     *  the thread that drives the device for one on an accelerator. -1 if it never ran. */
+    int32_t thread_id;
+} parsec_dtd_graph_task_profile_t;
+
+/**
+ * Track what the tasks cost in the following launches, to hand it to whatever decides where and
+ * when to run them: the duration of the tasks, the device and the stream they ran on, how long they
+ * waited, and the data they moved. It is meant for an optimizer that works on the graph between two
+ * launches, but it only collects: nothing is changed by it, and a graph without it pays nothing.
+ * Turning it on also turns the timing of parsec_dtd_graph_set_timing() on, so that the measured
+ * durations can be used for the priorities as well. Costs a few clock reads and a few writes per
+ * task, on the thread that runs it.
+ *
+ * What was measured is kept when profiling is turned off, and added to when it is turned on again.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_profiling(parsec_dtd_graph_t *graph, int enable);
+
+/**
+ * Forget what was measured: the counts, the means and the last values, for every task.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND if profiling was
+ *         never turned on.
+ */
+int parsec_dtd_graph_reset_profile(parsec_dtd_graph_t *graph);
+
+/**
+ * What a task cost, as measured by the launches that ran with profiling on. The tasks are
+ * numbered as for parsec_dtd_graph_get_task_priority(): those of this rank, in the order they
+ * were recorded.
+ *
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph or index,
+ *         PARSEC_ERR_EXISTS if the graph is running, or PARSEC_ERR_NOT_FOUND if profiling was
+ *         never turned on.
+ */
+int parsec_dtd_graph_get_task_profile(parsec_dtd_graph_t *graph, int task_index,
+                                      parsec_dtd_graph_task_profile_t *profile);
+
+/** What a recorded task is, to put its profile in context. */
+typedef struct parsec_dtd_graph_task_description_s {
+    const char *name;        /**< name of its task class */
+    int32_t     nb_flows;    /**< flows of the task */
+    int32_t     priority;    /**< the one it is launched with */
+    int64_t     label;       /**< the label it was given, INT64_MIN if it has none */
+    int32_t     device_types;/**< types of device it can run on, a mask of PARSEC_DEV_* */
+    int32_t     pinned_device;/**< device it is pinned to, see parsec_dtd_graph_set_task_device(), or -1 */
+} parsec_dtd_graph_task_description_t;
+
+/**
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph or index.
+ */
+int parsec_dtd_graph_get_task_description(const parsec_dtd_graph_t *graph, int task_index,
+                                          parsec_dtd_graph_task_description_t *description);
+
+/** A dependency of a task on the one that precedes it. */
+typedef struct parsec_dtd_graph_dependency_s {
+    int32_t successor;       /**< the task that depends on it, numbered as above */
+    int32_t carries_data;    /**< non-zero if the successor takes data from the task, zero if it
+                              *   only has to wait for it */
+    int32_t flow;            /**< flow of the task the data comes from, if carries_data */
+    int32_t successor_flow;  /**< flow of the successor that takes it, if carries_data */
+    int64_t bytes;           /**< size of the data it carried in the last launch with profiling on,
+                              *   0 if it carries none or has not been measured */
+} parsec_dtd_graph_dependency_t;
+
+/**
+ * The dependencies that leave a task towards the tasks of this rank. What the task sends to other
+ * ranks is not part of them.
+ *
+ * @param[out] dependencies  room for @p capacity of them, may be NULL to only count
+ * @return the number of dependencies of the task, which can be more than @p capacity, or a
+ *         negative PARSEC_ERR_* value for an invalid graph or index.
+ */
+int parsec_dtd_graph_get_dependencies(const parsec_dtd_graph_t *graph, int task_index,
+                                      int capacity, parsec_dtd_graph_dependency_t *dependencies);
+
+/**
+ * Pin a task to a device: at the following launches the task runs there instead of on the device the
+ * runtime would have chosen. This is how an optimizer applies a placement it computed from the profile.
+ * The device must be one the task has a body for and be enabled for the taskpool, and the task must not
+ * belong to a run of PARSEC_ATOMIC_WRITE accesses, whose members have to share one device that is chosen
+ * as the first of them executes. The data goes where the task goes, as it would have for a task that was
+ * inserted there.
+ *
+ * @param[in] device_index  index of the device (see parsec_mca_device_get()), or -1 to let the runtime
+ *                          choose again
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for an invalid graph, index, or a device the task cannot
+ *         use, PARSEC_ERR_NOT_SUPPORTED for a member of a run of PARSEC_ATOMIC_WRITE accesses, or
+ *         PARSEC_ERR_EXISTS if the graph is running.
+ */
+int parsec_dtd_graph_set_task_device(parsec_dtd_graph_t *graph, int task_index, int device_index);
+
+/** What parsec_dtd_graph_optimize_gpu_placement() is told. A NULL pointer gives the defaults. */
+typedef struct parsec_dtd_graph_gpu_placement_options_s {
+    /** Bytes per nanosecond the data moves at between two devices, or between a device and the host;
+     *  zero or less: 20, about what a PCIe 4 x16 link sustains. */
+    double  link_bytes_per_ns;
+    /** Tasks a GPU runs at the same time before they have to wait for each other; zero or less: 1. For
+     *  tasks that fill a GPU it is 1, for small ones more. */
+    int32_t tasks_per_device;
+    /** The placement is only applied if the launch is predicted to be shorter by at least this fraction,
+     *  0.05 by default (the default applies when the options are NULL). */
+    double  min_gain;
+    /** Compute and report the placement without pinning any task. */
+    int32_t dry_run;
+} parsec_dtd_graph_gpu_placement_options_t;
+
+/** What parsec_dtd_graph_optimize_gpu_placement() found. The predictions come from the model of the
+ *  optimizer applied to the measured launch, the same for the placement the runtime made and the new
+ *  one: they tell whether the new one is better, not how long a launch will take. */
+typedef struct parsec_dtd_graph_gpu_placement_result_s {
+    int32_t nb_gpus;               /**< GPUs the context has */
+    int32_t nb_tasks_placed;       /**< tasks that ran on a GPU and were considered */
+    int32_t nb_tasks_moved;        /**< of them, the ones the new placement puts on another GPU */
+    int32_t applied;               /**< non-zero if the tasks were pinned to the new placement */
+    int64_t observed_makespan_ns;  /**< length of the launch that was measured */
+    int64_t makespan_before_ns;    /**< predicted for the placement of the runtime */
+    int64_t makespan_after_ns;     /**< predicted for the new placement */
+    double  occupancy_before;      /**< predicted share of the GPU time that is busy, before */
+    double  occupancy_after;       /**< and after */
+} parsec_dtd_graph_gpu_placement_result_t;
+
+/**
+ * The first optimizer built on the profile of a graph (see parsec_dtd_graph_set_profiling()): choose, for
+ * the tasks of this rank that ran on a GPU, which GPU runs them, so that the GPUs are busy together and the
+ * data does not travel between them more than it must; then pin the tasks there
+ * (parsec_dtd_graph_set_task_device()). It replaces the choice the runtime makes for every launch from the
+ * state of the devices at that moment. It works from the last launch that ran with profiling on, and can be
+ * called again after later ones: the tasks stay where they are pinned until it is, or until they are
+ * unpinned. It does not move tasks to or from the CPU and does not cross ranks.
+ *
+ * The task bodies must be able to run on whichever GPU they are given, with the data brought there.
+ * Tasks of a run of PARSEC_ATOMIC_WRITE accesses are left alone.
+ *
+ * @param[in]  options  NULL for the defaults
+ * @param[out] result   may be NULL
+ * @return PARSEC_SUCCESS (whether the placement was applied or not, see @p result), PARSEC_ERR_BAD_PARAM for
+ *         an invalid graph, PARSEC_ERR_NOT_FOUND if some task has not been profiled, PARSEC_ERR_EXISTS if the
+ *         graph is running.
+ */
+int parsec_dtd_graph_optimize_gpu_placement(parsec_dtd_graph_t *graph,
+                                            const parsec_dtd_graph_gpu_placement_options_t *options,
+                                            parsec_dtd_graph_gpu_placement_result_t *result);
+
+/** Priority a task of the graph will be launched with. */
+int parsec_dtd_graph_get_task_priority(const parsec_dtd_graph_t *graph, int task_index,
+                                       int32_t *priority);
+
+/**
+ * @}
+ */
+
 void
 parsec_dtd_register_task_class(parsec_taskpool_t *tp,
                                uint64_t key,
