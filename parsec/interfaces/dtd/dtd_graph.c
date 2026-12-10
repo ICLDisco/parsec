@@ -652,6 +652,23 @@ parsec_dtd_graph_capture_flush(parsec_dtd_graph_t *graph, parsec_dtd_tile_t *til
      * graph keeps the tile alive for as long as it can be launched. */
     tile->flushed = FLUSHED;
     parsec_dtd_tile_remove(tile->dc, tile->key);
+
+    /* A task of the regular insertion that wrote the tile before the capture keeps a
+     * reference on itself until the next owner takes over, and a regular flush is that
+     * next owner. Here the flush is a node of the graph, which is not chained to the
+     * tile's history: nothing will ever take over, so the reference is given back now.
+     * The taskpool is quiescent when the capture begins, so the task has completed. */
+    parsec_dtd_task_t *previous_writer = tile->last_writer.task;
+    if( NULL != previous_writer && NULL == previous_writer->graph &&
+        parsec_dtd_task_is_local(previous_writer) &&
+        (PARSEC_INOUT == (tile->last_writer.op_type & PARSEC_GET_OP_TYPE) ||
+         PARSEC_OUTPUT == (tile->last_writer.op_type & PARSEC_GET_OP_TYPE)) ) {
+        tile->last_writer.task = NULL;
+        tile->last_writer.alive = TASK_IS_NOT_ALIVE;
+        tile->last_user.task = NULL;
+        tile->last_user.alive = TASK_IS_NOT_ALIVE;
+        parsec_dtd_release_local_task(previous_writer);
+    }
     return 1;
 }
 
