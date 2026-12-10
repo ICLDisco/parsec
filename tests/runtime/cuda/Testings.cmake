@@ -67,6 +67,41 @@ if(PARSEC_HAVE_CUDA)
   if(TARGET dtd_pingpong)
     parsec_addtest_cmd(runtime/cuda/dtd_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/dtd_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # Same run, with every pong asking for a push out: the data goes to the host
+    # whether or not a successor needs it. The plain run above leaves that to the runtime.
+    parsec_addtest_cmd(runtime/cuda/dtd_pingpong:gpu:pushout ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1 -- -p)
+    set_tests_properties(runtime/cuda/dtd_pingpong:gpu:pushout PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  if(TARGET dtd_multigpu_read)
+    parsec_addtest_cmd(runtime/cuda/dtd_multigpu_read:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_multigpu_read --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10)
+    set_tests_properties(runtime/cuda/dtd_multigpu_read:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  if(TARGET dtd_gpu_late_successor)
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # The GPUs cannot read each other's memory: a task on the second one can
+    # only get what the first wrote through the host.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:gpu:nopeer ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10 --mca device_cuda_nvlink_mask 0)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:gpu:nopeer PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  if(MPI_C_FOUND AND TARGET dtd_gpu_late_successor)
+    # The value a process reads is sent from the one that wrote it on a GPU,
+    # after that task is done and with no pushout asked for.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # The same with a communication engine that is not handed the memory of a
+    # GPU: the value has to be written back to the host before it is sent.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:mp:gpu:hostcomm ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10 --mca runtime_comm_use_device_types ^gpu)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:mp:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  if(MPI_C_FOUND AND TARGET dtd_gpu_remote_reader)
+    # A writer on a GPU waits for the message that still reads the tile it
+    # wrote, with a communication engine that reads the memory of the GPU, and
+    # with one that does not.
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_remote_reader:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_remote_reader -- --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10)
+    set_tests_properties(runtime/cuda/dtd_gpu_remote_reader:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_remote_reader -- --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10 --mca runtime_comm_use_device_types ^gpu)
+    set_tests_properties(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
   if(MPI_C_FOUND AND TARGET ptg_pingpong)
     # Eviction with remote dependencies: the comm thread reads copies the

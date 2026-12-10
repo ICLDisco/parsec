@@ -114,4 +114,17 @@ if(PINGPONG_GPU_KERNEL_SOURCES)
   target_ptg_sources(ptg_pingpong PRIVATE "ptg_pingpong.jdf")
 endif()
 
+if(PARSEC_HAVE_CUDA)
+  # A DTD task reading on one GPU what a task on another GPU wrote
+  parsec_addtest_executable(C dtd_multigpu_read SOURCES dtd_multigpu_read.c)
+  target_link_libraries(dtd_multigpu_read PRIVATE CUDA::cudart)
+  # A DTD task inserted once the GPU task that wrote its input is done
+  parsec_addtest_executable(C dtd_gpu_late_successor SOURCES dtd_gpu_late_successor.c)
+  target_link_libraries(dtd_gpu_late_successor PRIVATE CUDA::cudart)
+
+  # A GPU writer waits for the message that still reads what the previous one wrote
+  parsec_addtest_executable(C dtd_gpu_remote_reader SOURCES dtd_gpu_remote_reader.c)
+  target_link_libraries(dtd_gpu_remote_reader PRIVATE tests_common tests_runtime_common CUDA::cudart)
+endif(PARSEC_HAVE_CUDA)
+
 parsec_addtest_executable(C zonemalloc SOURCES zonemalloc.c)

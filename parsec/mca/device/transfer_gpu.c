@@ -216,6 +216,127 @@ static const parsec_task_class_t parsec_gpu_d2h_task_class = {
 };
 
 
+/* What became of an attempt to claim a device copy for a write-back. */
+typedef enum {
+    PARSEC_GPU_W2R_SKIPPED,   /* not claimable now, nothing was changed */
+    PARSEC_GPU_W2R_CLAIMED,   /* the copy and its host mirror are taken, and the copy is in the task */
+    PARSEC_GPU_W2R_NO_MEMORY  /* no task could be allocated, nothing was changed */
+} parsec_gpu_w2r_claim_t;
+
+/**
+ * Take @p gpu_copy, which sits on the owned LRU of @p gpu_device, for the
+ * write-back carried by @p *d2h_task, allocating that task if it does not
+ * exist yet. @p nb_claimed is the number of copies the task already carries.
+ * Only the manager of the device may call this, because the copy is taken
+ * off a list of the device.
+ */
+static parsec_gpu_w2r_claim_t
+parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
+                          parsec_execution_stream_t *es,
+                          parsec_gpu_data_copy_t *gpu_copy,
+                          parsec_gpu_d2h_task_t **d2h_task,
+                          int nb_claimed)
+{
+    parsec_atomic_lock( &gpu_copy->original->lock );
+    if( 0 != gpu_copy->readers ) {
+        parsec_atomic_unlock( &gpu_copy->original->lock );
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
+    if( NULL == gpu_copy->original->device_copies[0] ) {
+        /* This write-back has no producer or receiver flow attached to it,
+         * so it cannot recover the arena/datatype needed to recreate a missing
+         * CPU mirror. Leave GPU-only self-contained data for the real
+         * successor pushout, where the receiving flow can be queried with
+         * get_datatype().
+         */
+        PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
+                             "D2H[%d:%s]: skip GPU-only copy %p [%p]; no host mirror and no receiver flow metadata",
+                             gpu_device->super.device_index, gpu_device->super.name,
+                             gpu_copy, gpu_copy->original);
+        parsec_atomic_unlock( &gpu_copy->original->lock );
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
+    /* Writing back means overwriting the host mirror, and there is only
+     * one of those per data. Take it for this write-back, which both
+     * asks whether anybody is reading the value it holds and stops
+     * anybody from starting to: readers are counted without this lock,
+     * so merely looking would leave the room for one to arrive between
+     * the look and the transfer, and that reader would see the bytes
+     * change underneath. A mirror we cannot take waits for a later
+     * round.
+     */
+    if( !parsec_atomic_cas_int32(&gpu_copy->original->device_copies[0]->readers,
+                                 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
+        PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
+                             "D2H[%d:%s]: skip copy %p [%p]; its host mirror still has %d reader(s)",
+                             gpu_device->super.device_index, gpu_device->super.name,
+                             gpu_copy, gpu_copy->original,
+                             gpu_copy->original->device_copies[0]->readers);
+        parsec_atomic_unlock( &gpu_copy->original->lock );
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
+    if( PARSEC_UNLIKELY(NULL == *d2h_task) ) {  /* allocate on-demand */
+        *d2h_task = (parsec_gpu_d2h_task_t*)parsec_thread_mempool_allocate(es->context_mempool);
+        if( PARSEC_UNLIKELY(NULL == *d2h_task) ) { /* we're running out of memory. Bail out. */
+            /* No transfer will be built, so the mirror goes back to
+             * whoever wants to read it. */
+            (void)parsec_atomic_fetch_add_int32(&gpu_copy->original->device_copies[0]->readers,
+                                                PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            parsec_atomic_unlock( &gpu_copy->original->lock );
+            return PARSEC_GPU_W2R_NO_MEMORY;
+        }
+    }
+    parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
+    PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
+    /* The communication engine counts itself among the readers of a
+     * device copy without taking this lock, so every update to the
+     * count has to be atomic even where the lock is held. */
+    (void)parsec_atomic_fetch_inc_int32(&gpu_copy->readers);
+    (*d2h_task)->data[nb_claimed].data_out = gpu_copy;
+    /* Remember which value is on its way to the host. By the time the
+     * transfer completes this copy may have been handed to a writer that
+     * bumped its version, and the host would then hold a value older than
+     * the copy claims. Comparing the host and the copy at completion
+     * cannot tell the two situations apart, because the host is behind in
+     * both, which left the write-back unable to ever report success.
+     */
+    (*d2h_task)->locals[1 + nb_claimed].value = (int)gpu_copy->version;
+    gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;  /* mark the copy as in transfer */
+    parsec_atomic_unlock( &gpu_copy->original->lock );
+    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p:\tdata %d -> %p [%p] readers %d",
+                         gpu_device->super.device_index, gpu_device->super.name, (void*)*d2h_task,
+                         nb_claimed, gpu_copy, gpu_copy->original, gpu_copy->readers);
+    return PARSEC_GPU_W2R_CLAIMED;
+}
+
+/** Wrap the copies a write-back task carries into the device task that moves them. */
+static parsec_gpu_task_t*
+parsec_gpu_w2r_wrap(parsec_device_gpu_module_t *gpu_device,
+                    parsec_gpu_d2h_task_t *d2h_task,
+                    int nb_claimed,
+                    uint32_t requested)
+{
+    parsec_gpu_task_t *w2r_task;
+
+    d2h_task->priority        = INT32_MAX;
+    d2h_task->task_class      = &parsec_gpu_d2h_task_class;
+    d2h_task->taskpool        = NULL;
+    d2h_task->locals[0].value = nb_claimed;
+
+    w2r_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
+    w2r_task->ec                    = (parsec_task_t*)d2h_task;
+    w2r_task->task_type             = PARSEC_GPU_TASK_TYPE_D2HTRANSFER;
+    w2r_task->last_data_check_epoch = gpu_device->data_avail_epoch - 1;
+    w2r_task->nb_flows              = nb_claimed;
+    w2r_task->stage_in              = NULL;
+    w2r_task->stage_out             = &parsec_default_gpu_stage_out;
+    w2r_task->complete_stage        = NULL;
+    /* A transfer is told apart from the others by what asked for it: this
+     * is not used by the pop of a write-back. */
+    w2r_task->pushout               = requested;
+    return w2r_task;
+}
+
 /**
  * Transfer at most the MAX_PARAM_COUNT oldest data from the GPU back
  * to main memory. Create a single task to move them all out, then switch the
@@ -225,9 +346,7 @@ parsec_gpu_task_t*
 parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
                            parsec_execution_stream_t *es)
 {
-    parsec_gpu_task_t *w2r_task = NULL;
     parsec_gpu_d2h_task_t *d2h_task = NULL;
-    parsec_gpu_data_copy_t *gpu_copy;
     parsec_list_item_t* item = (parsec_list_item_t*)gpu_device->gpu_mem_owned_lru.ghost_element.list_next;
     int nb_cleaned = 0;
 
@@ -236,106 +355,82 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
     /* One local per flow holds the version being written back, on top of the
      * one that counts the flows. */
     while( (nb_cleaned < parsec_gpu_d2h_max_flows) && (nb_cleaned < MAX_LOCAL_COUNT - 1) ) {
+        parsec_gpu_data_copy_t *gpu_copy;
+
         /* Break at the end of the list */
         if( item == &(gpu_device->gpu_mem_owned_lru.ghost_element) ) {
             break;
         }
         gpu_copy = (parsec_gpu_data_copy_t*)item;
-        parsec_atomic_lock( &gpu_copy->original->lock );
         /* get the next item before altering the next pointer */
         item = (parsec_list_item_t*)item->list_next;  /* conversion needed for volatile */
-        if( 0 == gpu_copy->readers ) {
-            if( NULL == gpu_copy->original->device_copies[0] ) {
-                /* This background write-to-read cleanup task has no producer
-                 * or receiver flow attached to it, so it cannot recover the
-                 * arena/datatype needed to recreate a missing CPU mirror. Leave
-                 * GPU-only self-contained data for the real successor pushout,
-                 * where the receiving flow can be queried with get_datatype().
-                 */
-                PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                                     "D2H[%d:%s]: skip GPU-only copy %p [%p]; no host mirror and no receiver flow metadata",
-                                     gpu_device->super.device_index, gpu_device->super.name,
-                                     gpu_copy, gpu_copy->original);
-                parsec_atomic_unlock( &gpu_copy->original->lock );
-                continue;
-            }
-            /* Writing back means overwriting the host mirror, and there is only
-             * one of those per data. Take it for this write-back, which both
-             * asks whether anybody is reading the value it holds and stops
-             * anybody from starting to: readers are counted without this lock,
-             * so merely looking would leave the room for one to arrive between
-             * the look and the transfer, and that reader would see the bytes
-             * change underneath. A mirror we cannot take waits for a later
-             * round.
-             */
-            if( !parsec_atomic_cas_int32(&gpu_copy->original->device_copies[0]->readers,
-                                         0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
-                PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
-                                     "D2H[%d:%s]: skip copy %p [%p]; its host mirror still has %d reader(s)",
-                                     gpu_device->super.device_index, gpu_device->super.name,
-                                     gpu_copy, gpu_copy->original,
-                                     gpu_copy->original->device_copies[0]->readers);
-                parsec_atomic_unlock( &gpu_copy->original->lock );
-                continue;
-            }
-            if( PARSEC_UNLIKELY(NULL == d2h_task) ) {  /* allocate on-demand */
-                d2h_task = (parsec_gpu_d2h_task_t*)parsec_thread_mempool_allocate(es->context_mempool);
-                if( PARSEC_UNLIKELY(NULL == d2h_task) ) { /* we're running out of memory. Bail out. */
-                    /* No transfer will be built, so the mirror goes back to
-                     * whoever wants to read it. */
-                    (void)parsec_atomic_fetch_add_int32(&gpu_copy->original->device_copies[0]->readers,
-                                                        PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
-                    parsec_atomic_unlock( &gpu_copy->original->lock );
-                    return NULL;
-                }
-            }
-            parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
-            PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
-            /* The communication engine counts itself among the readers of a
-             * device copy without taking this lock, so every update to the
-             * count has to be atomic even where the lock is held. */
-            (void)parsec_atomic_fetch_inc_int32(&gpu_copy->readers);
-            d2h_task->data[nb_cleaned].data_out = gpu_copy;
-            /* Remember which value is on its way to the host. By the time the
-             * transfer completes this copy may have been handed to a writer that
-             * bumped its version, and the host would then hold a value older than
-             * the copy claims. Comparing the host and the copy at completion
-             * cannot tell the two situations apart, because the host is behind in
-             * both, which left the write-back unable to ever report success.
-             */
-            d2h_task->locals[1 + nb_cleaned].value = (int)gpu_copy->version;
-            gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;  /* mark the copy as in transfer */
-            parsec_atomic_unlock( &gpu_copy->original->lock );
-            PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p:\tdata %d -> %p [%p] readers %d",
-                                 gpu_device->super.device_index, gpu_device->super.name, (void*)d2h_task,
-                                 nb_cleaned, gpu_copy, gpu_copy->original, gpu_copy->readers);
+        switch( parsec_gpu_w2r_claim_copy(gpu_device, es, gpu_copy, &d2h_task, nb_cleaned) ) {
+        case PARSEC_GPU_W2R_NO_MEMORY:
+            return NULL;
+        case PARSEC_GPU_W2R_CLAIMED:
             nb_cleaned++;
-            if (MAX_PARAM_COUNT == nb_cleaned)
-                break;
-        } else {
-            parsec_atomic_unlock( &gpu_copy->original->lock );
+            break;
+        case PARSEC_GPU_W2R_SKIPPED:
+            break;
         }
+        if (MAX_PARAM_COUNT == nb_cleaned)
+            break;
     }
 
     if( 0 == nb_cleaned )
         return NULL;
 
-    d2h_task->priority        = INT32_MAX;
-    d2h_task->task_class      = &parsec_gpu_d2h_task_class;
-    d2h_task->taskpool        = NULL;
-    d2h_task->locals[0].value = nb_cleaned;
+    return parsec_gpu_w2r_wrap(gpu_device, d2h_task, nb_cleaned, 0);
+}
 
-    w2r_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
-    w2r_task->ec                    = (parsec_task_t*)d2h_task;
-    w2r_task->task_type             = PARSEC_GPU_TASK_TYPE_D2HTRANSFER;
-    w2r_task->last_data_check_epoch = gpu_device->data_avail_epoch - 1;
-    w2r_task->nb_flows              = nb_cleaned;
-    w2r_task->stage_in              = NULL;
-    w2r_task->stage_out             = &parsec_default_gpu_stage_out;
-    w2r_task->complete_stage        = NULL;
+parsec_gpu_task_t*
+parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_t *gpu_device,
+                                    parsec_execution_stream_t *es,
+                                    parsec_gpu_data_copy_t *gpu_copy,
+                                    const parsec_dep_data_description_t *host_layout,
+                                    int *retry)
+{
+    parsec_gpu_d2h_task_t *d2h_task = NULL;
+    parsec_data_t *original = gpu_copy->original;
+    int in_owned_lru;
 
-    (void)es;
-    return w2r_task;
+    *retry = 0;
+    parsec_atomic_lock( &original->lock );
+    if( (original->device_copies[gpu_device->super.device_index] != gpu_copy) ||
+        (PARSEC_DATA_COHERENCY_OWNED != gpu_copy->coherency_state) ) {
+        /* The device no longer holds the value, or the host already does. */
+        parsec_atomic_unlock( &original->lock );
+        return NULL;
+    }
+    /* Only a copy nobody is using sits on the owned LRU. One that is in use,
+     * or already on its way to the host, is not there: ask again later. */
+    in_owned_lru = (((parsec_list_item_t*)gpu_copy)->list_next != (parsec_list_item_t*)gpu_copy);
+    if( in_owned_lru && (NULL == original->device_copies[0]) ) {
+        /* The data was never on the host, or let go of its copy there: the
+         * value is written back into a copy made for it, as it would be for a
+         * flow that receives it from another process. */
+        if( (NULL == host_layout) ||
+            (NULL == parsec_device_gpu_create_host_mirror(original, original->span, host_layout)) ) {
+            parsec_fatal("GPU[%d:%s]: cannot make a host copy for data %p [key %llx] to write copy %p back into; "
+                         "its value exists nowhere else.",
+                         gpu_device->super.device_index, gpu_device->super.name,
+                         original, (unsigned long long)original->key, gpu_copy);
+        }
+    }
+    parsec_atomic_unlock( &original->lock );
+    if( !in_owned_lru ) {
+        *retry = 1;
+        return NULL;
+    }
+    switch( parsec_gpu_w2r_claim_copy(gpu_device, es, gpu_copy, &d2h_task, 0) ) {
+    case PARSEC_GPU_W2R_CLAIMED:
+        return parsec_gpu_w2r_wrap(gpu_device, d2h_task, 1, PARSEC_GPU_W2R_REQUESTED);
+    case PARSEC_GPU_W2R_NO_MEMORY:
+    case PARSEC_GPU_W2R_SKIPPED:
+        break;
+    }
+    *retry = 1;
+    return NULL;
 }
 
 /**
@@ -359,6 +454,8 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         parsec_atomic_lock(&gpu_copy->original->lock);
         (void)parsec_atomic_fetch_dec_int32(&gpu_copy->readers);
         gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+        /* Whoever asked for this value gets it now, or asks again. */
+        gpu_copy->flags &= ~PARSEC_DATA_FLAG_WRITEBACK_REQUESTED;
         gpu_device->super.data_out_to_host += gpu_copy->original->span; /* TODO: not hardcoded, use datatype size */
         assert(gpu_copy->readers >= 0);
 
@@ -387,7 +484,11 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
             gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
             cpu_copy->coherency_state =  PARSEC_DATA_COHERENCY_SHARED;
             cpu_copy->version = gpu_copy->version;
-            cpu_copy->flags |= PARSEC_DATA_FLAG_EVICTED;
+            /* Evicted means the device gave the copy up, which is not what
+             * happened to a copy somebody asked to see on the host. */
+            if( 0 == (gpu_task->pushout & PARSEC_GPU_W2R_REQUESTED) ) {
+                cpu_copy->flags |= PARSEC_DATA_FLAG_EVICTED;
+            }
             PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
                                  "D2H[%d:%s]: CPU copy %p gets the same version %d as GPU copy %p at %s:%d",
                                  gpu_device->super.device_index, gpu_device->super.name,
@@ -408,6 +509,12 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
                                             PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
         parsec_atomic_unlock(&gpu_copy->original->lock);
     }
+
+    /* Whoever waits for the host to hold these values can go on. This is after
+     * the locks are gone and the host mirrors are back to their readers: what
+     * they do next reads them. */
+    for( int i = 0; i < task->locals[0].value; i++ )
+        parsec_device_writeback_done(task->data[i].data_out);
 
     /* the manager may have moved to another thread since the task was allocated */
     parsec_thread_mempool_free(task->mempool_owner, task);

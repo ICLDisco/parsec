@@ -148,6 +148,31 @@ int __parsec_execute( parsec_execution_stream_t* es,
 
     rc = parsec_select_best_device(task);
     if( PARSEC_ERROR == rc ) return PARSEC_HOOK_RETURN_ERROR;
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || \
+    defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+    /* A pushout is planned when the task that wrote the value completes,
+     * from the successors it knows about. One that came later, or that
+     * ended up reading elsewhere than expected, finds the value on an
+     * accelerator the device it runs on cannot read: ask the owner to write
+     * it back to the host, and try again once it has. Nothing has been
+     * touched yet, so there is nothing to undo before leaving. */
+    int waiting_for_writeback = 0;
+    for( int i = 0; i < task->task_class->nb_flows; i++ ) {
+        if( NULL == task->task_class->in[i] ) continue;
+        if( NULL == task->data[i].data_in ) continue;
+        if( PARSEC_FLOW_ACCESS_NONE == (PARSEC_FLOW_ACCESS_MASK & task->task_class->in[i]->flow_flags) )  continue;
+        if( parsec_device_copy_needs_writeback(task->selected_device, task->data[i].data_in) ) {
+            int rc_writeback = parsec_device_request_writeback(es, task->data[i].data_in, task, i);
+            /* A value that cannot be brought back is reported below, where the
+             * flow it belongs to is known. */
+            if( PARSEC_ERR_NOT_SUPPORTED == rc_writeback ) continue;
+            if( PARSEC_SUCCESS != rc_writeback ) return PARSEC_HOOK_RETURN_ERROR;
+            waiting_for_writeback = 1;
+        }
+    }
+    if( waiting_for_writeback ) return PARSEC_HOOK_RETURN_AGAIN;
+#endif  /* accelerator support */
+
     if( PARSEC_DEV_IS_GPU(task->selected_device->type) ) {
         /* counting load on CPU is useless because it would move from 0->1->0 during the span of execute.
          * If we run get_best_device, the caller core is available to run a task, so directly using time_estimate with a 0 base is accurate. */

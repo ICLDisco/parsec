@@ -275,6 +275,72 @@ int  parsec_device_host_copy_take_reader(parsec_data_copy_t *copy);
 int  parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy);
 
 /**
+ * Tell whether a task running on @p reader, which reads @p copy, would find its
+ * value where it looks. A copy that lives on an accelerator and holds a value
+ * the host has not seen is out of reach of the host, and of an accelerator
+ * that cannot read the memory of the one that holds it: it needs to be written
+ * back first.
+ *
+ * @return 1 if @p copy must be written back to the host before @p reader can
+ *         read it, 0 if it can read it already (or nothing can be done).
+ */
+int parsec_device_copy_needs_writeback( const parsec_device_module_t *reader, const parsec_data_copy_t *copy );
+
+/**
+ * Ask the device holding @p copy to write it back to its host mirror. The
+ * request is carried out asynchronously, by the manager of that device: the
+ * caller keeps polling parsec_device_copy_needs_writeback() until the host
+ * mirror is current. Asking twice is harmless.
+ *
+ * @p reader and @p reader_flow name the flow that wants the value. When the
+ * data has no host copy yet, the reader tells how it expects to find the value,
+ * and the device makes a copy that matches.
+ *
+ * @return PARSEC_SUCCESS if the request was handed over (or was not needed),
+ *         PARSEC_ERR_NOT_SUPPORTED if the data has no host copy and the reader
+ *         cannot say how to make one, another error otherwise.
+ */
+int parsec_device_request_writeback( parsec_execution_stream_t *es, parsec_data_copy_t *copy,
+                                     const parsec_task_t *reader, int reader_flow );
+
+/**
+ * Tell whether the communication engine would find nothing it can read where
+ * @p copy is: the copy is on an accelerator whose memory the engine is not
+ * handed, and the host does not have its value. Such a copy has to be written
+ * back before it is sent.
+ */
+int parsec_device_copy_out_of_reach_of_comm( const parsec_data_copy_t *copy );
+
+/**
+ * Called once a value that was asked for with parsec_device_request_writeback_notify()
+ * can be read from the host. @p host_copy is the host copy that holds it, with a
+ * reader on it that the callee gives back to parsec_device_data_copy_unpin_reader(),
+ * or NULL if there is none to read. It runs on the thread that manages the device
+ * that had the value: it must not wait, and only has to hand the work over.
+ */
+typedef void (parsec_device_writeback_callback_t)( void *cookie, parsec_data_copy_t *host_copy );
+
+/**
+ * Make what @p copy holds readable by the communication engine without waiting
+ * for it. A copy on an accelerator whose memory the engine is not handed, and
+ * whose value the host does not have yet, has to be written back to the host
+ * before it can be sent: the owner of the copy is asked, and @p callback is
+ * called when it is done, from the thread that manages that device.
+ *
+ * @p reader and @p reader_flow name the flow that wants the value, as for
+ * parsec_device_request_writeback().
+ *
+ * @return 1 if the value can be read already: @p callback will not be called.
+ *         0 if @p callback will be called, exactly once, possibly before this
+ *         function returns.
+ *         An error code if the value cannot be brought back: @p callback will
+ *         not be called.
+ */
+int parsec_device_request_writeback_notify( parsec_execution_stream_t *es, parsec_data_copy_t *copy,
+                                            const parsec_task_t *reader, int reader_flow,
+                                            parsec_device_writeback_callback_t *callback, void *cookie );
+
+/**
  * Same, for a reader that wants the value rather than this particular copy of
  * it. A device only ever reclaims a copy that agrees with the host mirror, so
  * when the copy asked for cannot be read the mirror says the same thing and is

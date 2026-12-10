@@ -157,6 +157,15 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
     /* finding for which flow we need to iterate successors of */
     int flow_mask = action_mask;
 
+    /* Without any of these, the caller only wants to know who the successors
+     * are at this point: nobody is handed data, nothing is retained, released
+     * or sent, and a successor not inserted yet is just not there. */
+    const int releasing = 0 != (action_mask & (PARSEC_ACTION_COMPLETE_LOCAL_TASK |
+                                               PARSEC_ACTION_RELEASE_LOCAL_DEPS |
+                                               PARSEC_ACTION_SEND_REMOTE_DEPS |
+                                               PARSEC_ACTION_SEND_INIT_REMOTE_DEPS |
+                                               PARSEC_ACTION_RELEASE_REMOTE_DEPS));
+
     rank_src = current_task->rank;
     for( current_dep = 0; current_dep < current_task->super.task_class->nb_flows; current_dep++ ) {
         if( (flow_mask & (1<<current_dep)) ) {
@@ -178,7 +187,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                 if( PARSEC_INPUT == op_type_on_current_flow ||
                     PARSEC_ATOMIC_WRITE == op_type_on_current_flow ) {
                     if(parsec_dtd_task_is_local(current_task)){
-                       parsec_dtd_data_copy_reader_release(current_task->super.data[current_dep].data_out);
+                       parsec_dtd_tile_reader_release(tile);
                     }
                 }
             }
@@ -189,7 +198,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
              * to ourself.
              */
             if(current_task == current_desc) {
-                if(parsec_dtd_task_is_local(current_desc)) {
+                if( releasing && parsec_dtd_task_is_local(current_desc) ) {
                     current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_in = current_task->super.data[current_dep].data_out;
                     current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_out = current_task->super.data[current_dep].data_out;
                     parsec_dtd_retain_data_copy(current_task->super.data[current_dep].data_out);
@@ -234,6 +243,9 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                 }
             }
 
+            if( !releasing && (NULL == current_desc) ) {
+                continue;  /* nobody uses this data after us, as far as we can tell */
+            }
 #if defined(PARSEC_DEBUG_ENABLE)
             assert(current_desc != NULL);
 #endif
@@ -288,7 +300,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                             /* We have same descendant using same data in multiple flows
                              * So we activate the successor once and skip the other times
                              */
-                            if( parsec_dtd_task_is_remote(current_desc) ) {
+                            if( releasing && parsec_dtd_task_is_remote(current_desc) ) {
                                 /* releasing remote read task that is in the chain */
                                 parsec_dtd_remote_task_release( current_desc );
                             }
@@ -310,7 +322,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
 
                     if(action_mask & PARSEC_ACTION_RELEASE_LOCAL_DEPS) {
                         if(parsec_dtd_task_is_local(current_desc)){
-                           parsec_dtd_data_copy_reader_retain(current_task->super.data[current_dep].data_out);
+                           parsec_dtd_tile_reader_retain(tile);
                         }
                     }
                 } else {

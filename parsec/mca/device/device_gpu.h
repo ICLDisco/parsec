@@ -233,6 +233,11 @@ struct parsec_gpu_task_s {
             uint64_t                       last_data_check_epoch;
             uint32_t                       nb_flows;
             parsec_gpu_flow_info_t        *flow_info;
+            /* The data a command keeps alive until the manager has acted on it
+             * (PARSEC_GPU_TASK_TYPE_D2D_COMPLETE). The copy the command names can
+             * be detached from its data in the meantime, when the DSL is done with
+             * the data, and the command has to find its way back to it. */
+            parsec_data_t                 *kept_data;
         };
         struct {
             parsec_data_copy_t            *copy;
@@ -481,9 +486,34 @@ void* parsec_device_pop_workspace(parsec_device_gpu_module_t* gpu_device, parsec
 int parsec_device_free_workspace(parsec_device_gpu_module_t * gpu_device);
 
 parsec_gpu_task_t* parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_execution_stream_t *es);
+/**
+ * Build the write-back of one copy that @p gpu_device holds as owner, because
+ * somebody asked to see its value on the host. Only the manager of the device
+ * may call it. Returns NULL when there is nothing to build, and then
+ * @p *retry says whether the copy may still need writing back (it is in use, or
+ * on its way out already) or not (the host already has the value).
+ * Completed by parsec_gpu_complete_w2r_task() like any other write-back.
+ */
+#define PARSEC_GPU_W2R_REQUESTED 0x1  /* gpu_task->pushout of a write-back that was asked for */
+parsec_gpu_task_t* parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_t *gpu_device,
+                                                       parsec_execution_stream_t *es,
+                                                       parsec_gpu_data_copy_t *gpu_copy,
+                                                       const parsec_dep_data_description_t *host_layout,
+                                                       int *retry);
+/**
+ * Make the host copy a device copy is written back into when its data has none,
+ * from the layout the DSL gives to a flow that receives the value. @p span is
+ * the number of bytes the device copy holds. The caller holds the lock of
+ * @p original. Returns NULL when the copy could not be made.
+ */
+parsec_data_copy_t* parsec_device_gpu_create_host_mirror(parsec_data_t *original, size_t span,
+                                                         const parsec_dep_data_description_t *layout);
 /* Returns the number of copies that were written back, and are therefore no
  * longer dirty and can now be evicted by a reservation. */
 int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *w2r_task, parsec_execution_stream_t *es);
+
+/** Tell whoever asked to be told when the host holds what @p copy held (see parsec_device_request_writeback_notify()). */
+void parsec_device_writeback_done(parsec_data_copy_t *copy);
 
 /**
  * Iterate over the tasks pending on gpu_stream and append accepted tasks to
@@ -587,6 +617,7 @@ char *parsec_device_describe_gpu_task( char *tmp, size_t len, parsec_gpu_task_t 
 #define PARSEC_GPU_TASK_TYPE_D2D_COMPLETE 0x8000
 #define PARSEC_GPU_TASK_TYPE_RELEASE_COPY 0x0800
 #define PARSEC_GPU_TASK_TYPE_EVACUATE     0x0400
+#define PARSEC_GPU_TASK_TYPE_WRITEBACK    0x0200  /* request, to the manager, for the write-back of one copy */
 #define PARSEC_GPU_TASK_TYPE_INVALID      0xf000
 
 #if defined(PARSEC_PROF_TRACE)
