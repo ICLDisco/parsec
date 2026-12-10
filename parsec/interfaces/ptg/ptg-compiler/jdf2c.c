@@ -5726,10 +5726,12 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                 assert( dl->datatype_local.count != NULL );
                 string_arena_add_string(sa2, "%s", dump_expr((void**)dl->datatype_local.count, &info));
 
-                coutput("%s    chunk = parsec_arena_get_new_copy(%s->arena, %s, target_device, %s->opaque_dtt);\n"
+                coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s->opaque_dtt,\n"
+                        "%s                                           this_task->task_class->name, \"%s\");\n"
                         "%s    chunk->original->owner_device = target_device;\n"
                         "%s    this_task->data._f_%s.data_out = chunk;\n",
                         spaces, string_arena_get_string(sa), string_arena_get_string(sa2), string_arena_get_string(sa),
+                        spaces, flow->varname,
                         spaces,
                         spaces, flow->varname);
 
@@ -5843,9 +5845,11 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
              spaces, flow->varname,
              spaces);
 
-    coutput("%s    chunk = parsec_arena_get_new_copy(%s->arena, %s, target_device, %s);\n"
+    coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s,\n"
+            "%s                                           this_task->task_class->name, \"%s\");\n"
             "%s    chunk->original->owner_device = target_device;\n",
             spaces, string_arena_get_string(sa_arena), string_arena_get_string(sa_count), string_arena_get_string(sa_datatype),
+            spaces, flow->varname,
             spaces);
     coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
             "%s  }\n",

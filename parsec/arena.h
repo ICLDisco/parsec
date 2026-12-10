@@ -2,6 +2,7 @@
  * Copyright (c) 2009-2022 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 #ifndef __USE_ARENA_H__
 #define __USE_ARENA_H__
@@ -177,6 +178,23 @@ int parsec_arena_construct_ex(parsec_arena_t* arena,
 parsec_data_copy_t *parsec_arena_get_new_copy(parsec_arena_t *arena,
                                               size_t count, int device,
                                               parsec_datatype_t dtt);
+
+/**
+ * @brief The data copy of a flow declared as NEW, the data its task creates and writes.
+ *
+ * Same as parsec_arena_get_new_copy(), except that a request of no byte is a
+ * mistake of the application, and stops the run with a message that names the
+ * flow: a NEW holds what the task writes, so there is nothing for it to create.
+ * A data of no byte that comes from a data collection, or that a remote
+ * process sends, is fine, and does not go through here.
+ *
+ * @param task_class the name of the task class of the flow, for the message
+ * @param flow the name of the flow, for the message
+ */
+parsec_data_copy_t *parsec_arena_get_new_flow_copy(parsec_arena_t *arena,
+                                                   size_t count, int device,
+                                                   parsec_datatype_t dtt,
+                                                   const char *task_class, const char *flow);
 
 /**
  * @brief Allocates memory for a given data copy. This is a function used by

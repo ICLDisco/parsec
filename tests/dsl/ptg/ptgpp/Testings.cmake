@@ -88,6 +88,10 @@ set_tests_properties(
 
 parsec_addtest_cmd(dsl/ptg/ptgpp/write_check ${SHM_TEST_CMD_LIST} dsl/ptg/ptgpp/write_check)
 parsec_addtest_cmd(dsl/ptg/ptgpp/new_copy ${SHM_TEST_CMD_LIST} dsl/ptg/ptgpp/new_copy)
+# The regular expression makes ctest ignore the exit code of parsec_fatal()
+parsec_addtest_cmd(dsl/ptg/ptgpp/new_zero_size ${SHM_TEST_CMD_LIST} dsl/ptg/ptgpp/new_zero_size)
+set_tests_properties(dsl/ptg/ptgpp/new_zero_size PROPERTIES
+                     PASS_REGULAR_EXPRESSION "Flow N of task class CREATOR is a NEW of no byte")
 
 if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/ptgpp/forward_RW_NULL:mp   ${MPI_TEST_CMD_LIST} 2 dsl/ptg/ptgpp/jdf_forward_RW_NULL)
