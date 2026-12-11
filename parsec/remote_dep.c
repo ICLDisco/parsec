@@ -391,7 +391,7 @@ int parsec_remote_dep_init(parsec_context_t* context)
         remote_dep_bcast_child = remote_dep_bcast_star_child;
         break;
     }
-    parsec_mca_param_reg_int_name("runtime", "comm_coll_bcast_group", "Maximum number of destinations of a broadcast of a DTD task. "
+    parsec_mca_param_reg_int_name("runtime", "comm_coll_bcast_group", "Maximum number of destinations of a broadcast of a DTD task (the destination sets must fit in a short message, a smaller group is used if needed). "
                                                                       "A broadcast to more destinations is split into several, each to a distinct group.\n",
                                   false, false, parsec_param_comm_coll_bcast_group, &parsec_param_comm_coll_bcast_group);
     if( parsec_param_comm_coll_bcast_group > REMOTE_DEP_BCAST_SET_WORDS ) {
@@ -456,10 +456,19 @@ int remote_dep_bcast_is_star(const parsec_taskpool_t *taskpool)
 }
 
 /* The destination sets of all the outputs of an activation have to share the
- * room of one message, see REMOTE_DEP_BCAST_SET_WORDS. */
+ * REMOTE_DEP_BCAST_SET_WINDOW bytes of a short message. The set of a group of g
+ * destinations takes 1 + min(g, remote_dep_rank_bits_length()) words, as a list
+ * of ranks or as a bitmask, whichever is shorter. */
 int remote_dep_bcast_group_size(int nb_outputs)
 {
-    int size = parsec_param_comm_coll_bcast_group / (nb_outputs > 0 ? nb_outputs : 1);
+    int nb = nb_outputs > 0 ? nb_outputs : 1;
+    int size = parsec_param_comm_coll_bcast_group / nb;
+    int words = (int)(REMOTE_DEP_BCAST_SET_WINDOW / sizeof(uint32_t)) / nb;  /* per output */
+
+    if( (int)remote_dep_rank_bits_length() + 1 > words ) {
+        /* even the bitmask does not fit, the set is a list of destinations */
+        if( size > words - 1 ) size = words - 1;
+    }
     return size < 2 ? 2 : size;
 }
 #endif
