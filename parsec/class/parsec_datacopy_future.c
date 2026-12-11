@@ -145,15 +145,14 @@ static void* parsec_datacopy_future_get_or_trigger(parsec_base_future_t* future,
     for(item = PARSEC_LIST_ITERATOR_FIRST(d_fut->nested_futures);
         item != PARSEC_LIST_ITERATOR_END(d_fut->nested_futures);
         item = PARSEC_LIST_ITERATOR_NEXT(item) ) {
-        data = parsec_datacopy_future_get_or_trigger_internal(
-                ((parsec_base_future_t*)item), es, task);
-        if( ( NULL == data )/* future being generating */
-           || ( d_fut->cb_match(future,
-                   ((parsec_datacopy_future_t*)item)->cb_match_data_in, cb_data_in) )/* data matches requested specs */
-           )
-        {
+        /* Only the nested future that has the requested shape is worth
+         * triggering or waiting for: the others are somebody else's. */
+        if( d_fut->cb_match(future,
+                ((parsec_datacopy_future_t*)item)->cb_match_data_in, cb_data_in) ) {
+            data = parsec_datacopy_future_get_or_trigger_internal(
+                    ((parsec_base_future_t*)item), es, task);
             parsec_atomic_unlock(&d_fut->super.future_lock);
-            return data;
+            return data;  /* NULL while it is being generated */
         }
     }
 
