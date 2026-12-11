@@ -44,15 +44,24 @@ typedef unsigned long remote_dep_datakey_t;
  * bcast_mask below). Each starts with a word holding the number of destinations,
  * flagged with REMOTE_DEP_BCAST_SET_LIST if what follows is that many
  * root-relative ranks in increasing order, or else a bitmask of
- * remote_dep_rank_bits_length() words, whichever is shorter. Both are at most
- * REMOTE_DEP_BCAST_SET_WORDS words: a bitmask for 64k ranks takes 2k words, and
- * the list does for 2k destinations. A broadcast to more destinations than that
- * is split by its root into several, each to a distinct group of destinations.
+ * remote_dep_rank_bits_length() words, whichever is shorter.
+ *
+ * An activation is never larger than a short message (the header, the sizes of
+ * the data, and RDEP_MSG_SHORT_LIMIT bytes for what follows), because a
+ * transport only guarantees that a message of up to its eager limit is sent
+ * without waiting for the receiver, and the sends of the activations block. The
+ * destination sets share the bytes of the short message with the data of the
+ * outputs, and have priority over them. A broadcast to more destinations than
+ * what fits in REMOTE_DEP_BCAST_SET_WINDOW is split by its root into several,
+ * each to a distinct group of destinations, see remote_dep_bcast_group_size().
+ * The window is not smaller than what is needed for the smallest groups (two
+ * destinations) of all the outputs of an activation.
  */
 #define REMOTE_DEP_BCAST_SET_WORDS 2048
 #define REMOTE_DEP_BCAST_SET_LIST  (1U << 31)
-/* Room for the sets of all the outputs of an activation (one header word each) */
-#define REMOTE_DEP_BCAST_SET_ROOM  ((REMOTE_DEP_BCAST_SET_WORDS + MAX_PARAM_COUNT) * sizeof(uint32_t))
+#define REMOTE_DEP_BCAST_SET_WINDOW \
+    ((RDEP_MSG_SHORT_LIMIT) > (3 * MAX_PARAM_COUNT * sizeof(uint32_t)) ? \
+     (RDEP_MSG_SHORT_LIMIT) : (3 * MAX_PARAM_COUNT * sizeof(uint32_t)))
 
 typedef struct remote_dep_wire_activate_s {
     remote_dep_datakey_t deps;         /**< a pointer to the dep structure on the source */
