@@ -24,7 +24,9 @@ int parsec_private_memory_fini( parsec_memory_pool_t* pool )
     parsec_list_item_t* elem;
 
     while( NULL != (elem = parsec_lifo_pop(&(pool->lifo))) ) {
-        PARSEC_OBJ_RELEASE(elem);
+        /* The items come from parsec_lifo_item_alloc: releasing the object
+         * does not free its (aligned) storage. */
+        parsec_lifo_item_free(elem);
     }
     PARSEC_OBJ_DESTRUCT( &(pool->lifo) );
     return PARSEC_SUCCESS;

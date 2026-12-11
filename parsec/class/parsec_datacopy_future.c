@@ -161,7 +161,6 @@ static void* parsec_datacopy_future_get_or_trigger(parsec_base_future_t* future,
     assert(cb_setup_nested != NULL);
     parsec_datacopy_future_t* new_nested_fut;
     cb_setup_nested(((parsec_base_future_t**)&new_nested_fut), d_fut, cb_data_in);
-    PARSEC_OBJ_CONSTRUCT(&new_nested_fut->super.item, parsec_list_item_t);
     new_nested_fut->nested_enable = 0;
     parsec_list_nolock_push_back(d_fut->nested_futures, (parsec_list_item_t*) &new_nested_fut->super.item);
 
@@ -246,7 +245,13 @@ static void parsec_datacopy_future_construct(parsec_base_future_t* future)
     d_fut->super.tracked_data = NULL;
     d_fut->cb_fulfill_data_in = NULL;
     d_fut->cb_match = NULL;
+    d_fut->cb_match_data_in = NULL;
     d_fut->cb_cleanup = NULL;
+    /* A future is a root until it is made nested, and has no nested future
+     * until one is set up: the destructor looks at both, and a future may be
+     * released before being initialized. */
+    d_fut->nested_futures = NULL;
+    d_fut->nested_enable = 1;
 }
 
 /**
@@ -279,8 +284,9 @@ static void parsec_datacopy_future_cleanup_nested(parsec_base_future_t* future)
             PARSEC_DEBUG_VERBOSE(14, parsec_debug_output,
                                  "RESHAPE_PROMISE CLEANUP_NESTED fut %p (copy %p) have nested %p",
                                  d_fut, d_fut->super.tracked_data, nested_future);
-            /* manually run destructor - workaround: future -> base_future -> list item -> object, fix? */
-            parsec_datacopy_future_destruct((parsec_base_future_t*)nested_future);
+            /* The nested future is a regular object, allocated by its creator with
+             * PARSEC_OBJ_NEW: releasing it runs the whole chain of destructors,
+             * this one included, and frees it. */
             PARSEC_OBJ_RELEASE(nested_future);
         }
         PARSEC_OBJ_RELEASE(d_fut->nested_futures);

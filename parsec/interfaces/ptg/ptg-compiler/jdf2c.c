@@ -5699,8 +5699,10 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
 
             jdf_generate_code_reshape_input_from_desc(jdf, f, flow, dl, spaces);
 
+            /* A reshaped copy comes back already retained on behalf of this
+             * task, only the original tile still needs its reference. */
             coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
-                    "%s    PARSEC_DATA_COPY_RETAIN(chunk);\n",
+                    "%s    if( PARSEC_HOOK_RETURN_RESHAPE_DONE != ret ) PARSEC_DATA_COPY_RETAIN(chunk);\n",
                     spaces, flow->varname,
                     spaces);
 

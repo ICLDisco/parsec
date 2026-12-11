@@ -53,6 +53,12 @@ int check_matrix_equal(parsec_context_t *parsec,
                        parsec_matrix_block_cyclic_t dcA,
                        parsec_matrix_block_cyclic_t dcA_check);
 
+/* Make the arena of the datatype count the chunks it allocates and frees
+ * (and stop caching them), then check on each rank that all were given back. */
+void reshape_count_arena_chunks(parsec_arena_datatype_t *adt);
+int reshape_check_arena_chunks(int rank);
+int reshape_check_tile_copies(parsec_matrix_block_cyclic_t *dc, const char *name, int rank);
+
 int reshape_print(parsec_execution_stream_t *es,
                   const parsec_tiled_matrix_t *descA,
                   void *_A, parsec_matrix_uplo_t uplo,
@@ -123,12 +129,16 @@ int reshape_print(parsec_execution_stream_t *es,
                             parsec_datatype_int_t, 1, MB );              \
     parsec_matrix_adt_define_upper( &adt_upper,                          \
                             parsec_datatype_int_t, 1, MB );              \
+    reshape_count_arena_chunks(&adt_default);                            \
+    reshape_count_arena_chunks(&adt_lower);                              \
+    reshape_count_arena_chunks(&adt_upper);                              \
     (void)adt_default; (void)adt_lower; (void)adt_upper;
 
 #define DO_FINI_DATATYPES()                                              \
     parsec_matrix_arena_datatype_destruct_free_type(&adt_default);       \
     parsec_matrix_arena_datatype_destruct_free_type(&adt_lower);         \
-    parsec_matrix_arena_datatype_destruct_free_type(&adt_upper);
+    parsec_matrix_arena_datatype_destruct_free_type(&adt_upper);         \
+    ret |= reshape_check_arena_chunks(rank);
 
 
 #define DO_RUN(ctp) do {                                                 \
@@ -145,6 +155,7 @@ int reshape_print(parsec_execution_stream_t *es,
     if(rank==0)                                                          \
         printf("Test " #NAME " %s\n", (cret > 0)? "FAILED" : "PASSED");  \
     ret |= cret;                                                         \
+    ret |= reshape_check_tile_copies(&(dc), #NAME, rank);                \
     BARRIER;                                                             \
 } while(0)
 
@@ -160,6 +171,7 @@ int reshape_print(parsec_execution_stream_t *es,
     if(rank==0)                                                          \
         printf("Test " #NAME " %s\n", (cret > 0)? "FAILED" : "PASSED");  \
     ret |= cret;                                                         \
+    ret |= reshape_check_tile_copies(&dcA, #NAME, rank);                 \
     BARRIER;                                                             \
 } while(0)
 

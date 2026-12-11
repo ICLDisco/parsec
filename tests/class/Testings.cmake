@@ -10,6 +10,8 @@ add_test(class/obj_allocator ${SHM_TEST_CMD_LIST} class/obj_allocator)
 add_test(class/class_init ${SHM_TEST_CMD_LIST} class/class_init)
 add_test(class/future ${SHM_TEST_CMD_LIST} class/future -c 4)
 add_test(class/future_datacopy ${SHM_TEST_CMD_LIST} class/future_datacopy)
+add_test(class/private_mempool ${SHM_TEST_CMD_LIST} class/private_mempool)
+set_tests_properties(class/private_mempool PROPERTIES SKIP_RETURN_CODE 10)  # no malloc accounting
 
 if(TARGET atomics_inline)
   add_test(class/atomics:inline ${SHM_TEST_CMD_LIST} class/atomics_inline -c 4)

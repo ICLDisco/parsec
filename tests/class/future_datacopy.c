@@ -16,12 +16,40 @@
 #include "parsec/os-spec-timing.h"
 #include "parsec/utils/mca_param.h"
 
+#include "parsec/sys/atomic.h"
 #include "parsec/class/parsec_future.h"
 
 /* Test for future_datacopy
  * t1) Same tracked data on all threads.
  * t2) Nested future.
+ * t3) Every future, root and nested, is given back to its allocator once
+ *     its root is released.
  */
+
+/* An allocator for the futures that counts what it hands out and gets back */
+typedef struct {
+    parsec_obj_allocator_t super;
+    volatile int32_t       allocated;
+    volatile int32_t       released;
+} counting_allocator_t;
+
+static void *counting_alloc(parsec_obj_allocator_t *a, parsec_class_t *cls)
+{
+    counting_allocator_t *c = (counting_allocator_t*)a;
+    parsec_atomic_fetch_inc_int32(&c->allocated);
+    return parsec_obj_malloc_allocator.obj_alloc(&parsec_obj_malloc_allocator, cls);
+}
+
+static void counting_release(parsec_obj_allocator_t *a, parsec_object_t *obj)
+{
+    counting_allocator_t *c = (counting_allocator_t*)a;
+    parsec_atomic_fetch_inc_int32(&c->released);
+    parsec_obj_malloc_allocator.obj_release(&parsec_obj_malloc_allocator, obj);
+}
+
+static counting_allocator_t future_allocator = {
+    .super = { .obj_alloc = counting_alloc, .obj_release = counting_release }
+};
 
 parsec_datacopy_future_t **fut_array;
 int *data;
@@ -74,7 +102,7 @@ void cb_nested(parsec_base_future_t ** future, ...)
     (void)root_fut;
     specs = (int*)malloc(sizeof(int));
     *specs = *request;
-    *d_fut = PARSEC_OBJ_NEW(parsec_datacopy_future_t);
+    *d_fut = PARSEC_OBJ_NEW(parsec_datacopy_future_t, &future_allocator.super);
     parsec_future_init( *d_fut, 
                         cb_fulfill, 
                         specs,
@@ -144,6 +172,7 @@ int main(int argc, char* argv[])
     int i, j, ch;
     void * retval;
     int flag = 0;
+    int failed = 0;
     char *m;
     pthread_t * threads;
     int * data_in;
@@ -183,7 +212,7 @@ int main(int argc, char* argv[])
         data[i] = i;
         data_in = malloc(sizeof(int));
         *data_in = data[i];
-        fut_array[i] = PARSEC_OBJ_NEW(parsec_datacopy_future_t);
+        fut_array[i] = PARSEC_OBJ_NEW(parsec_datacopy_future_t, &future_allocator.super);
         parsec_future_init( fut_array[i],
                             cb_fulfill,
                             data_in,
@@ -214,13 +243,16 @@ int main(int argc, char* argv[])
 
     if(flag == 0) {
         printf("No-nested parsec_datacopy_future validated\n");
+    } else {
+        printf("No-nested parsec_datacopy_future FAILED\n");
+        failed = 1;
     }
 
     for(i=0; i< ncopy; i++){
         data[i] = i;
         data_in = malloc(sizeof(int));
         *data_in = data[i];
-        fut_array[i] = PARSEC_OBJ_NEW(parsec_datacopy_future_t);
+        fut_array[i] = PARSEC_OBJ_NEW(parsec_datacopy_future_t, &future_allocator.super);
         parsec_future_init( fut_array[i],
                             cb_fulfill,
                             data_in,
@@ -247,9 +279,11 @@ int main(int argc, char* argv[])
                     break;
                 }
             }else{
-                if( (data_check_out[i][j-2] == data_check_out[i][j])
-                    || (*data_check_out[i][j-2] != *data_check_out[i][j]) 
-                    || (*data_check_out[i][j-2] != (data[i]+ncopy)) ){
+                /* The threads asking for the same shape share the nested
+                 * future, and what it tracks is not what the root tracks. */
+                if( (data_check_out[i][j-2] != data_check_out[i][j])
+                    || (data_check_out[i][j] == data_check_out[i][j-1])
+                    || (*data_check_out[i][j] != (data[i]+ncopy)) ){
                     flag = 1; 
                     break;
                 }
@@ -260,6 +294,19 @@ int main(int argc, char* argv[])
 
     if(flag == 0) {
         printf("Nested parsec_datacopy_future validated\n");
+    } else {
+        printf("Nested parsec_datacopy_future FAILED\n");
+        failed = 1;
+    }
+
+    /* Releasing the roots must have released the nested futures too */
+    int32_t allocated = future_allocator.allocated;  /* all the threads are joined */
+    int32_t released  = future_allocator.released;
+    if( allocated != released ) {
+        printf("parsec_datacopy_future leak: %d futures allocated, %d released\n", allocated, released);
+        failed = 1;
+    } else {
+        printf("All the %d parsec_datacopy_future released\n", allocated);
     }
     free(threads);    
     free(ids);
@@ -269,4 +316,5 @@ int main(int argc, char* argv[])
         free(data_check_out[i]);
     }
     free(data_check_out);
+    return failed;
 }
