@@ -130,8 +130,10 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
     o->data_key      = vector_twoDBC_data_key;
 #endif
     o->key_to_string = vector_twoDBC_key_to_string;
-    o->key_dim       = NULL;
     o->key           = NULL;
+    /* parsec_tiled_matrix_init already allocated a key_dim, for a matrix */
+    free(o->key_dim);
+    o->key_dim       = NULL;
     if( asprintf(&(o->key_dim), "(%d)", dc->super.lmt) <= 0 ) {
         o->key_dim = NULL;
     }
