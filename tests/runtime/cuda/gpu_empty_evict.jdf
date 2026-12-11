@@ -1,0 +1,288 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * Empty data (span 0) on a device that has to evict.
+ *
+ * FIRST(k) writes an empty datum on the GPU, so its device copy is the only
+ * holder of the new version. PRESSURE(j) then runs on full tiles, twice as
+ * many as the device can hold, which takes memory from every copy the device
+ * is allowed to give up. SECOND(k) finally writes the empty datum again, with
+ * the device copy either still there or emptied in the meantime, and the
+ * datum goes back to its collection.
+ *
+ * An empty copy holds no memory, so the pressure gains nothing from taking it,
+ * but it carries the version and the ownership of its datum like any other
+ * copy, and they must reach the host when it goes. The test checks that both
+ * writes are counted on the host copy of every empty datum, that the data of
+ * the full tiles is intact, and that the device did evict. The result is the
+ * exit code, and without a CUDA device the test reports a skip.
+ *
+ * WIDE(0) is a task with four empty flows, whose transfers are batched together.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_distribution.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The device holds NB_BLOCKS blocks, and a full tile is one block */
+#define BLOCK_SIZE   65536
+#define NB_BLOCKS    8
+#define NB_EMPTY     8
+#define NB_FULL      (2 * NB_BLOCKS)
+#define NB_WIDE      4
+#define NB_DATA      (NB_EMPTY + NB_FULL + NB_WIDE)
+
+%}
+
+descA  [type = "parsec_data_collection_t*"]
+NE     [type = "int"]
+NF     [type = "int"]
+
+FIRST(k)
+  k = 0 .. NE-1
+
+: descA(k)
+
+RW A <- descA(k)
+     -> A SECOND(k)
+CTL W -> W PRESSURE(0 .. NF-1)
+
+BODY [type=CUDA]
+{
+    (void)A;
+}
+END
+
+PRESSURE(j)
+  j = 0 .. NF-1
+
+: descA(NE + j)
+
+RW A <- descA(NE + j)
+     -> descA(NE + j)
+CTL W <- W FIRST(0 .. NE-1)
+CTL P -> P SECOND(0 .. NE-1)
+
+BODY [type=CUDA]
+{
+    cudaError_t status = cudaMemsetAsync(A, j + 1, BLOCK_SIZE, parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+SECOND(k)
+  k = 0 .. NE-1
+
+: descA(k)
+
+RW A <- A FIRST(k)
+     -> descA(k)
+CTL P <- P PRESSURE(0 .. NF-1)
+
+BODY [type=CUDA]
+{
+    (void)A;
+}
+END
+
+/* One task with an empty datum on each of several flows: they are staged in and
+ * written back together, as a batch of copies that move no byte. */
+WIDE(w)
+  w = 0 .. 0
+
+: descA(NE + NF)
+
+RW A0 <- descA(NE + NF)
+      -> descA(NE + NF)
+RW A1 <- descA(NE + NF + 1)
+      -> descA(NE + NF + 1)
+RW A2 <- descA(NE + NF + 2)
+      -> descA(NE + NF + 2)
+RW A3 <- descA(NE + NF + 3)
+      -> descA(NE + NF + 3)
+
+BODY [type=CUDA]
+{
+    (void)A0; (void)A1; (void)A2; (void)A3;
+}
+END
+
+extern "C" %{
+
+typedef struct {
+    parsec_data_collection_t super;
+    parsec_data_t *data[NB_DATA];
+    unsigned char *buffer[NB_DATA];
+} evict_dc_t;
+
+static int dc_index(parsec_data_collection_t *dc, va_list ap)
+{
+    (void)dc;
+    return va_arg(ap, int);
+}
+
+static uint32_t rank_of(parsec_data_collection_t *dc, ...)
+{
+    (void)dc;
+    return 0;
+}
+
+static int32_t vpid_of(parsec_data_collection_t *dc, ...)
+{
+    (void)dc;
+    return 0;
+}
+
+static parsec_data_key_t data_key(parsec_data_collection_t *dc, ...)
+{
+    va_list ap;
+    int k;
+    va_start(ap, dc);
+    k = dc_index(dc, ap);
+    va_end(ap);
+    return (parsec_data_key_t)k;
+}
+
+static parsec_data_t *data_of(parsec_data_collection_t *dc, ...)
+{
+    evict_dc_t *evict_dc = (evict_dc_t *)dc;
+    va_list ap;
+    int k;
+    va_start(ap, dc);
+    k = dc_index(dc, ap);
+    va_end(ap);
+    /* The first data are empty, the others are one block */
+    return parsec_data_create(&evict_dc->data[k], dc, (parsec_data_key_t)k, evict_dc->buffer[k],
+                              ((k < NB_EMPTY) || (k >= NB_EMPTY + NB_FULL)) ? 0 : BLOCK_SIZE, PARSEC_DATA_FLAG_PARSEC_MANAGED);
+}
+
+static uint64_t total_evictions(void)
+{
+    const uint32_t nb_devices = (uint32_t)parsec_mca_device_enabled();
+    uint64_t *stats = NULL;
+    uint64_t evictions = 0;
+
+    parsec_devices_save_statistics(&stats);
+    for( uint32_t device = 0; device < nb_devices; device++ ) {
+        evictions += stats[(size_t)PARSEC_DEVICE_STAT_EVICTIONS * nb_devices + device];
+    }
+    parsec_devices_free_statistics(&stats);
+    return evictions;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_gpu_empty_evict_taskpool_t *taskpool;
+    evict_dc_t evict_dc;
+    uint64_t evictions;
+    int rank = 0, world = 1, rc, errors = 0;
+
+    /* One device, with room for NB_BLOCKS tiles only */
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+    parsec_setenv_mca_param("device_cuda_memory_block_size", "65536", &environ);
+    parsec_setenv_mca_param("device_cuda_memory_number_of_blocks", "8", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    memset(&evict_dc, 0, sizeof(evict_dc));
+    parsec_data_collection_init(&evict_dc.super, world, rank);
+    evict_dc.super.rank_of  = rank_of;
+    evict_dc.super.vpid_of  = vpid_of;
+    evict_dc.super.data_key = data_key;
+    evict_dc.super.data_of  = data_of;
+    for( int k = 0; k < NB_DATA; k++ ) {
+        /* An empty datum still has a host buffer, which is never read */
+        evict_dc.buffer[k] = calloc(1, BLOCK_SIZE);
+        assert(NULL != evict_dc.buffer[k]);
+    }
+
+    taskpool = parsec_gpu_empty_evict_new(&evict_dc.super, NB_EMPTY, NB_FULL);
+    assert(NULL != taskpool);
+    parsec_arena_datatype_set_type(&taskpool->arenas_datatypes[PARSEC_gpu_empty_evict_DEFAULT_ADT_IDX],
+                                   BLOCK_SIZE, PARSEC_ARENA_ALIGNMENT_SSE, parsec_datatype_double_t);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    /* Two writes of each empty datum, and the host copy has to know */
+    for( int k = 0; k < NB_EMPTY; k++ ) {
+        parsec_data_copy_t *host_copy = parsec_data_get_copy(evict_dc.data[k], 0);
+        if( (NULL == host_copy) || (2 != host_copy->version) ) {
+            fprintf(stderr, "TEST FAILED: the empty datum %d is at version %d on the host, expected 2\n",
+                    k, (NULL == host_copy) ? -1 : (int)host_copy->version);
+            errors++;
+        }
+    }
+    for( int w = 0; w < NB_WIDE; w++ ) {
+        parsec_data_copy_t *host_copy = parsec_data_get_copy(evict_dc.data[NB_EMPTY + NB_FULL + w], 0);
+        if( (NULL == host_copy) || (1 != host_copy->version) ) {
+            fprintf(stderr, "TEST FAILED: the empty datum %d of the wide task is at version %d on the host, expected 1\n",
+                    w, (NULL == host_copy) ? -1 : (int)host_copy->version);
+            errors++;
+        }
+    }
+    for( int j = 0; j < NB_FULL; j++ ) {
+        const unsigned char *tile = evict_dc.buffer[NB_EMPTY + j];
+        for( size_t i = 0; i < BLOCK_SIZE; i++ ) {
+            if( tile[i] != (unsigned char)(j + 1) ) {
+                fprintf(stderr, "TEST FAILED: tile %d holds %u at byte %zu, expected %u\n",
+                        j, (unsigned int)tile[i], i, (unsigned int)(j + 1));
+                errors++;
+                break;
+            }
+        }
+    }
+    evictions = total_evictions();
+    if( 0 == evictions ) {
+        fprintf(stderr, "TEST FAILED: the device did not evict, the test does not test what it is meant to\n");
+        errors++;
+    }
+    if( 0 == errors )
+        fprintf(stderr, "%d empty data survived %" PRIu64 " evictions\n", NB_EMPTY, evictions);
+
+    PARSEC_OBJ_DESTRUCT(&taskpool->arenas_datatypes[PARSEC_gpu_empty_evict_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    for( int k = 0; k < NB_DATA; k++ ) {
+        if( NULL != evict_dc.data[k] )
+            parsec_data_destroy(evict_dc.data[k]);
+        free(evict_dc.buffer[k]);
+    }
+    parsec_data_collection_destroy(&evict_dc.super);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

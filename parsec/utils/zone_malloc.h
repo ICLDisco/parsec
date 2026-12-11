@@ -3,6 +3,7 @@
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  * Copyright (c) 2026      Stony Brook University.  All rights reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 
 #ifndef _ZONE_MALLOC_H_
@@ -39,6 +40,8 @@ typedef struct zone_malloc_s {
     parsec_atomic_lock_t lock;
     parsec_rbtree_t rbtree;          /* RB tree tracking chunks of free segments */
     parsec_lifo_t rbtree_free_list;
+    void *empty;                     /* What zone_malloc() hands out for an empty request: an address
+                                      * inside the last unit, never the start of an allocation. */
 } zone_malloc_t;
 
 
@@ -57,6 +60,13 @@ void* zone_malloc_fini(zone_malloc_t** gdata);
 /**
  * Allocate a memory area of length size bytes. In worst case the search is linear
  * with the number of existing allocations.
+ *
+ * An empty request (size 0) is not a failure: it returns the same valid address
+ * every time, and never needs memory. That address lies inside the zone, in its last
+ * unit but not at the start of it, so it is never the address of another allocation.
+ * It reserves nothing, and must not be accessed, as it may overlap a real allocation.
+ * Freeing it does nothing. NULL still means that there is no room (or, for a zone
+ * of one-byte units, that there is no such address).
  */
 void *zone_malloc(zone_malloc_t *gdata, size_t size);
 

@@ -1975,7 +1975,6 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
     for(uint32_t i = 0; i < gtask->nb_flows  /* not task->task_class->nb_flows */; i++) {
         if( !(flow_mask & (1U << i)) ) continue;
         src_copy = gtask->flow_info[i].source;
-        assert(src_copy->device_private != NULL);
         dst_copy = task->data[i].data_out;
         src_dev = (parsec_device_gpu_module_t *)parsec_mca_device_get(src_copy->device_index);
         dst_dev = (parsec_device_gpu_module_t *)parsec_mca_device_get(dst_copy->device_index);
@@ -1984,6 +1983,12 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
         assert((NULL == *dev) || (*dev == dst_dev));
         *dev = dst_dev;
 
+        count = (src_copy->original->span <= dst_copy->original->span) ? src_copy->original->span : dst_copy->original->span;
+        /* An empty flow has no byte to move, and the batched copy of a backend refuses
+         * an item of size 0. The transfer still completes for it with the others. */
+        if( 0 == count ) continue;
+        assert(src_copy->device_private != NULL);
+
         if((src_dev->super.type & PARSEC_DEV_ANY_TYPE) == (dst_dev->super.type & PARSEC_DEV_ANY_TYPE)) {
             assert( src_dev->peer_access_mask & (1 << dst_dev->super.device_index) );
             dir = parsec_device_gpu_transfer_direction_d2d;
@@ -1991,7 +1996,6 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
             dir = parsec_device_gpu_transfer_direction_h2d;
         }
 
-        count = (src_copy->original->span <= dst_copy->original->span) ? src_copy->original->span : dst_copy->original->span;
         dsts[n]       = dst_copy->device_private;
         srcs[n]       = src_copy->device_private;
         sizes[n]      = count;
@@ -2079,6 +2083,8 @@ parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
             assert((NULL == *dev) || (*dev == src_dev));
             *dev = src_dev;
             count = (src_copy->original->span <= dst_copy->original->span) ? src_copy->original->span : dst_copy->original->span;
+            /* An empty flow has no byte to move, so it does not need a host buffer either. */
+            if( 0 == count ) continue;
             if( (src_dev->super.type & PARSEC_DEV_ANY_TYPE) == (dst_dev->super.type & PARSEC_DEV_ANY_TYPE) ) {
                 assert( src_dev->peer_access_mask & (1 << dst_dev->super.device_index) );
                 dir = parsec_device_gpu_transfer_direction_d2d;

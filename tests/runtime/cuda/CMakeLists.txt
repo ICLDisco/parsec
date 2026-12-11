@@ -76,6 +76,15 @@ if(PARSEC_HAVE_CUDA)
   parsec_addtest_executable(C gpu_body_error)
   target_include_directories(gpu_body_error PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
   target_ptg_sources(gpu_body_error PRIVATE "gpu_body_error.jdf")
+  # A CUDA task whose data is empty (span 0) must get a device copy and run
+  parsec_addtest_executable(C gpu_empty_flow)
+  target_include_directories(gpu_empty_flow PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_empty_flow PRIVATE "gpu_empty_flow.jdf")
+  # Empty data keep their version and ownership when the device evicts
+  parsec_addtest_executable(C gpu_empty_evict)
+  target_include_directories(gpu_empty_evict PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_empty_evict PRIVATE "gpu_empty_evict.jdf")
+  target_link_libraries(gpu_empty_evict PRIVATE tests_runtime_common)
 
   # Testing for communications to and from GPU
   parsec_addtest_executable(C cuda_rtt SOURCES rtt_main.c)
