@@ -5887,24 +5887,15 @@ parsec_device_kernel_epilog( parsec_device_gpu_module_t *gpu_device,
             assert(-PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL == cpu_copy->readers);
             (void)parsec_atomic_fetch_add_int32(&cpu_copy->readers,
                                                 PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
-            /* If the communication engine cannot send directly from GPU memory,
-             * report the CPU copy as the task output. Otherwise, keep the GPU copy
-             * as the output so remote successors can use the GPU-aware send path.
+            /* The task keeps reporting the GPU copy, which the successors on a
+             * device read from directly. The pushout only makes the host copy
+             * current for the ones that need it: a task on the host reverts to
+             * it in __parsec_execute, and the communication engine reads it in
+             * place of a copy it cannot reach (parsec_device_data_copy_pin_value).
+             * Self-contained temporaries need their CPU mirror for as long as
+             * the GPU copy is propagated.
              */
-            if( 0 == (parsec_comm_buffer_device_types & gpu_device->super.type) ) {
-                /* Report the CPU copy as the output of the task. */
-                this_task->data[i].data_out = cpu_copy;
-                PARSEC_DEBUG_VERBOSE(100, parsec_gpu_output_stream,
-                                 "GPU[%d:%s]: %s: GPU copy %p [ref_count %d] replaced by the CPU copy %p [ref_count %d] in %s",
-                                 gpu_device->super.device_index, gpu_device->super.name, task_str,
-                                 gpu_copy, gpu_copy->super.super.obj_reference_count,
-                                 cpu_copy, cpu_copy->super.super.obj_reference_count, __func__);
-            } else {
-                /* Self-contained temporaries still need their CPU mirror while
-                 * GPU copies are propagated through GPU-aware remote deps.
-                 */
-                parsec_data_protect_cpu_mirror(original);
-            }
+            parsec_data_protect_cpu_mirror(original);
             PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                                  "GPU[%d:%s]: %s: GPU copy %p [ref_count %d] moved to the read LRU in %s",
                                  gpu_device->super.device_index, gpu_device->super.name, task_str,

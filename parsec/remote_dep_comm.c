@@ -654,6 +654,57 @@ remote_dep_dequeue_send(parsec_execution_stream_t* es, int rank,
     return 1;
 }
 
+/**
+ * Make a local copy in the calling thread, from the value a copy holds.
+ *
+ * The source may live in device memory the engine cannot read, so the copy is
+ * made from the one that holds the same value and is readable, pinned for the
+ * duration, as remote_dep_nothread_memcpy() does.
+ *
+ * When @p pin_dst is set the destination is an existing host tile, which a
+ * write-back may be overwriting. This thread may manage that accelerator, so it
+ * does not wait for the transfer: it returns an error and the caller leaves the
+ * copy to the communication thread. A destination nobody else sees yet needs no
+ * pin.
+ *
+ * @return the return code of the engine's reshape, or an error if the copy was
+ *         not made.
+ */
+static int remote_dep_inline_reshape(parsec_execution_stream_t *es,
+                                     parsec_data_copy_t *dst, int pin_dst,
+                                     const parsec_dep_type_description_t *layout,
+                                     parsec_data_copy_t *src)
+{
+    parsec_dep_type_description_t described = *layout;
+    parsec_data_copy_t *source;
+    int rc;
+
+    if( pin_dst && !parsec_device_data_copy_try_pin_reader(dst) ) {
+        return PARSEC_ERR_OUT_OF_RESOURCE;  /* an accelerator is writing back to it */
+    }
+
+    source = parsec_device_data_copy_pin_value(src);
+    if( NULL == source ) {
+        /* parsec_fatal() does not return, nothing was pinned for the source */
+        if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
+        parsec_fatal("Data copy %p holds version %u of data %p, which is no longer readable "
+                     "on any device: the local copy has nothing to read.",
+                     src, src->version, src->original);
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    if( source != src ) {
+        parsec_dep_description_retarget(&described, src, source);
+    }
+
+    rc = parsec_ce.reshape(&parsec_ce, es,
+                           dst, described.dst_displ, described.dst_datatype, described.dst_count,
+                           source, described.src_displ, described.src_datatype, described.src_count);
+
+    parsec_device_data_copy_unpin_reader(source);
+    if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
+    return rc;
+}
+
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_taskpool_t* tp,
                               parsec_data_copy_t *dst,
@@ -663,9 +714,8 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
     assert( dst );
     /* if the communication engine supports multithread do the reshaping in place */
     if( parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT ) {
-        if( 0 == parsec_ce.reshape(&parsec_ce, es,
-                                   dst, data->local.dst_displ, data->local.dst_datatype, data->local.dst_count,
-                                   src, data->local.src_displ, data->local.src_datatype, data->local.src_count) ) {
+        if( 0 == remote_dep_inline_reshape(es, dst, 1 /* a tile that may be written back to */,
+                                           &data->local, src) ) {
             return;
         }
     }
@@ -906,9 +956,8 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
                              es->th_id, dt->data, type_id_src,
                              reshape_data, type_id_dst, task_string, future);
 
-        parsec_ce.reshape(&parsec_ce, es,
-                          reshape_data, dt->local->dst_displ, dt->local->dst_datatype, dt->local->dst_count,
-                          dt->data, dt->local->src_displ, dt->local->src_datatype, dt->local->src_count);
+        /* Nobody else sees reshape_data before the future is set */
+        remote_dep_inline_reshape(es, reshape_data, 0, dt->local, dt->data);
 
         parsec_future_set(future, reshape_data);
 
