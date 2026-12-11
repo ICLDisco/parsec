@@ -1683,6 +1683,18 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
                     goto find_another_data;
                 }
+                /* The references were counted before the data was locked, and a
+                 * successor inserted late (DTD) takes one under that lock: look
+                 * again, now that nobody can. Freeing a copy just handed over
+                 * would leave it without memory or data. A placeholder is meant
+                 * to be referenced, and is left alone. */
+                if( !keep_as_placeholder && (lru_gpu_elem->super.super.obj_reference_count > 1) ) {
+                    assert(0 != (lru_gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) );
+                    parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+                    gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
+                    parsec_atomic_unlock( &oldmaster->lock );
+                    goto find_another_data;
+                }
                 for( j = 0; j < i; j++ ) {
                     if( NULL == this_task->data[j].data_in ) continue;
                     if( this_task->data[j].data_in->original == oldmaster ) {
