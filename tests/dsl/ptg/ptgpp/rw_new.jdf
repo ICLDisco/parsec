@@ -1,0 +1,21 @@
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+/**
+ * NEW describes data the task creates, so it is only valid on a flow that
+ * writes and does not read. The compiler must say so and fail, not generate
+ * code for a description it has just found to be wrong.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  RW T <- NEW
+       -> A(k)
+BODY
+{
+    /* Nothing */
+}
+END
