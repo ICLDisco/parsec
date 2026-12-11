@@ -1350,7 +1350,10 @@ static int parsec_gpu_copy_recoverability(parsec_data_copy_t *copy)
         return PARSEC_GPU_COPY_NEEDS_W2R;
     }
     if( PARSEC_DATA_COHERENCY_SHARED != copy->coherency_state ) { return PARSEC_GPU_COPY_KEEP; }
-    if( host_copy->version != copy->version ) {
+    /* Only a copy that is ahead of the host holds a value the host lacks. One
+     * that is behind has been superseded by a write on the host: its value is
+     * dead, and writing it back would put it over the newer one. */
+    if( copy->version > host_copy->version ) {
         return PARSEC_GPU_COPY_NEEDS_W2R;
     }
     return PARSEC_GPU_COPY_RECOVERABLE;
@@ -5653,7 +5656,13 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
         flow = gpu_task->flow_info[i].flow;
         if(PARSEC_FLOW_ACCESS_NONE == (PARSEC_FLOW_ACCESS_MASK & flow->flow_flags)) continue;
         if( 0 == (this_task->data[i].data_out->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) ) continue;
-        assert(this_task->data[i].data_out->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER);
+        /* An input still being filled is invalid until the transfer ends, and
+         * no kernel may run on it. A valid copy that is under transfer is being
+         * read out by a write-back, which does not get in the way of a body that
+         * only reads it. */
+        assert( (this_task->data[i].data_out->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER) ||
+                ((0 == (PARSEC_FLOW_ACCESS_WRITE & flow->flow_flags)) &&
+                 (PARSEC_DATA_COHERENCY_INVALID != this_task->data[i].data_out->coherency_state)) );
     }
 #endif /* defined(PARSEC_DEBUG_PARANOID) */
 
