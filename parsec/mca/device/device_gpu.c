@@ -2572,6 +2572,25 @@ parsec_device_gpu_audit_source(parsec_device_gpu_module_t *gpu_device,
 #endif  /* defined(PARSEC_DEBUG_NOISIER) */
 
 /**
+ * Whether the input of a flow is data the runtime has just created (a NEW) and
+ * nobody has touched yet: it has no data collection behind it, was not produced
+ * by a task, and holds no value at all. There is nothing to transfer for it, and
+ * no other copy to look for.
+ *
+ * Having no data collection and a version of 0 does not on its own mean the
+ * source is empty: data received from a remote peer also satisfies both, and
+ * its content lives only in the host copy until it is staged in.
+ */
+static inline int
+parsec_device_data_is_untouched_new( const parsec_data_pair_t* task_data )
+{
+    return (NULL == task_data->source_repo_entry) &&
+           (NULL == task_data->data_in->original->dc) &&
+           (0 == task_data->data_in->version) &&
+           (PARSEC_DATA_COHERENCY_INVALID == task_data->data_in->coherency_state);
+}
+
+/**
  * If the most current version of the data is not yet available on the GPU memory
  * decide whether a transfer is needed, and if so mark this flow's bit in
  * *transfer_mask. The caller is responsible for issuing the actual gpu_task->stage_in
@@ -2761,9 +2780,13 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
     }
 
     /* Try to find an alternate source, to avoid always transferring from the host to the device.
-     * Current limitations: only for read-only data used read-only on the hosting GPU. */
+     * Any flow that reads is concerned, whether it writes afterwards or not: the source is
+     * only read, and a flow that writes needs one that holds its input as much as the others.
+     * The exception is data that has just been created: no copy of it holds a value, so
+     * there is nothing to look for, and the shortcut below applies. */
     parsec_device_gpu_module_t *candidate_dev = (parsec_device_gpu_module_t*)parsec_mca_device_get( candidate->device_index );
-    if( (PARSEC_FLOW_ACCESS_READ & type) && !(PARSEC_FLOW_ACCESS_WRITE & type) && !refilled_copy ) {
+    if( (PARSEC_FLOW_ACCESS_READ & type) && !refilled_copy &&
+        !parsec_device_data_is_untouched_new(task_data) ) {
         int potential_alt_src = 0;
         PARSEC_DEBUG_VERBOSE(30, parsec_gpu_output_stream,
                              "GPU[%d:%s]:\tSelecting candidate data copy %p [ref_count %d] on data %p",
@@ -2963,15 +2986,9 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
 
     /* If data is from NEW (it doesn't have a source_repo_entry and is not a direct data collection reference),
      * and nobody has touched it yet, then we don't need to pull it in, we have created it already, that's enough.
-     * Having no data collection and a version of 0 does not on its own mean the
-     * source is empty: data received from a remote peer also satisfies both, and
-     * its content lives only in the host copy until it is staged in. Skip the
-     * transfer only when the source holds no value at all. */
-    if( !refilled_copy &&
-        (NULL == task_data->source_repo_entry) &&
-        (NULL == task_data->data_in->original->dc) &&
-        (0 == task_data->data_in->version) &&
-        (PARSEC_DATA_COHERENCY_INVALID == task_data->data_in->coherency_state) ) {
+     * Skip the transfer only when the source holds no value at all, see
+     * parsec_device_data_is_untouched_new(). */
+    if( !refilled_copy && parsec_device_data_is_untouched_new(task_data) ) {
         transfer_from = -1;
 #if defined(PARSEC_DEBUG_NOISIER)
         new_data_shortcut = 1;
