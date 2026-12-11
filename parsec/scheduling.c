@@ -148,6 +148,28 @@ int __parsec_execute( parsec_execution_stream_t* es,
 
     rc = parsec_select_best_device(task);
     if( PARSEC_ERROR == rc ) return PARSEC_HOOK_RETURN_ERROR;
+
+    /* The inputs only had to hold the latest value when the dependencies were
+     * built. The device is known now: a flow that is only read gets the copy it
+     * reaches fastest, unless another flow of the task writes the same data. */
+    for( int i = 0; i < task->task_class->nb_flows; i++ ) {
+        parsec_data_copy_t *closest;
+        int aliased = 0;
+        if( NULL == task->task_class->in[i] ) continue;
+        if( PARSEC_FLOW_ACCESS_READ != (PARSEC_FLOW_ACCESS_MASK & task->task_class->in[i]->flow_flags) ) continue;
+        if( (NULL == task->data[i].data_in) || (NULL != task->data[i].data_out) ) continue;
+        for( int j = i + 1; j < task->task_class->nb_flows; j++ ) {
+            aliased |= (NULL != task->task_class->in[j]) && (NULL != task->data[j].data_in) &&
+                       (PARSEC_FLOW_ACCESS_WRITE & task->task_class->in[j]->flow_flags) &&
+                       (task->data[j].data_in->original == task->data[i].data_in->original);
+        }
+        if( aliased ) continue;
+        closest = parsec_device_closest_copy(task->selected_device, task->data[i].data_in);
+        if( NULL != closest ) {
+            PARSEC_DATA_COPY_RELEASE(task->data[i].data_in);
+            task->data[i].data_in = closest;
+        }
+    }
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || \
     defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
     /* A pushout is planned when the task that wrote the value completes,
