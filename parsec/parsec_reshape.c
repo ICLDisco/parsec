@@ -55,8 +55,15 @@ void parsec_cleanup_reshape_promise(parsec_base_future_t *future)
         /* Release the input datacopy for the reshape, it will only be release
          * once all successors have consumed the future, in case it is needed
          * as an input for nested futures.
+         * A fulfilled promise tracks the very copy it retained, and releases
+         * it below as its tracked data. A promise that was never triggered
+         * tracks nothing and still holds the retain taken when it was created.
          */
-        if(d_fut->super.status & PARSEC_DATA_FUTURE_STATUS_TRIGGERED){
+        assert( (d_fut->super.status & PARSEC_DATA_FUTURE_STATUS_TRIGGERED) ||
+                (NULL == d_fut->super.tracked_data) ||
+                (d_fut->super.tracked_data == (void*)future_in_data->data) );
+        if( (d_fut->super.status & PARSEC_DATA_FUTURE_STATUS_TRIGGERED) ||
+            (NULL == d_fut->super.tracked_data) ){
             PARSEC_DATA_COPY_RELEASE(future_in_data->data);
         }
         /* also frees the local type description and cb_match_data_in */
