@@ -727,12 +727,12 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     context->my_rank             = 0;
     context->nb_vp               = nb_vp;
     /* Share the keys; failing is not fatal, the context then reports an empty configuration */
-    context->config              = NULL;
+    context->user_config         = NULL;
     context->overlay             = overlay;
     if( NULL != config ) {
-        if( PARSEC_SUCCESS != parsec_config_dup(config, &context->config) ) {
+        if( PARSEC_SUCCESS != parsec_config_dup(config, &context->user_config) ) {
             parsec_warning("Unable to keep the configuration of the context.\n");
-            context->config = NULL;
+            context->user_config = NULL;
         }
     }
     context->taskpool_list       = PARSEC_OBJ_NEW(parsec_list_t);
@@ -1083,7 +1083,7 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
      * keys are (the components may have registered a parameter after the first time), and warn
      * about the keys that are no parameter, and the values that do not fit */
     parsec_mca_overlay_destroy(&context->overlay);
-    (void)parsec_mca_overlay_create(context->config, "the context", 1, &context->overlay);
+    (void)parsec_mca_overlay_create(context->user_config, "the context", 1, &context->overlay);
 
     if( NULL != cmd_line )
         PARSEC_OBJ_RELEASE(cmd_line);
@@ -1468,7 +1468,7 @@ int parsec_fini( parsec_context_t** pcontext )
     parsec_installdirs_close();
 
     parsec_mca_overlay_destroy(&context->overlay);
-    (void)parsec_config_free(&context->config);
+    (void)parsec_config_free(&context->user_config);
     free(context);
     *pcontext = NULL;
 
@@ -3396,10 +3396,10 @@ int parsec_context_get_config(parsec_context_t *context, parsec_config_t **confi
     if( (NULL == context) || (NULL == config) ) {
         return PARSEC_ERR_BAD_PARAM;
     }
-    if( NULL == context->config ) {
+    if( NULL == context->user_config ) {
         return parsec_config_create(config);
     }
-    return parsec_config_dup(context->config, config);
+    return parsec_config_dup(context->user_config, config);
 }
 
 /**

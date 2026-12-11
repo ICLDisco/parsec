@@ -521,7 +521,7 @@ int parsec_mca_device_init(parsec_context_t* context)
      * of the configuration of the context that name them are known when the components open. */
     mca_components_register_bytype_in(context->overlay, "device");
     parsec_mca_overlay_destroy(&context->overlay);
-    (void)parsec_mca_overlay_create(context->config, "the context", 0, &context->overlay);
+    (void)parsec_mca_overlay_create(context->user_config, "the context", 0, &context->overlay);
     parsec_device_init_overlay = context->overlay;
 
     parsec_device_list = mca_components_get_user_selection_in(context->overlay, "device");
