@@ -3,6 +3,7 @@
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
  * Copyright (c) 2026      Stony Brook University.  All rights reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 
 #include "parsec/parsec_config.h"
@@ -74,6 +75,16 @@ zone_malloc_t* zone_malloc_init(void* base_ptr, int _max_segment, size_t _unit_s
     gdata->unit_size    = _unit_size;
     gdata->max_segment  = _max_segment;
     gdata->next_tid     = 0;
+    /* The address of every empty allocation. It points inside the last unit of
+     * the zone, away from its first byte, so that it never is the address of an
+     * allocation. Nothing is reserved: an empty allocation has no byte, so nobody
+     * reads or writes behind this address, and it can share the unit with the real
+     * allocation made there. A unit of one byte has no such place. */
+    gdata->empty        = NULL;
+    if( _unit_size > 1 ) {
+        size_t into_unit = (_unit_size > PARSEC_CACHE_LINE_SIZE) ? PARSEC_CACHE_LINE_SIZE : 1;
+        gdata->empty = (char*)base_ptr + (size_t)_max_segment * _unit_size - into_unit;
+    }
     gdata->segments     = (segment_t *)malloc(sizeof(segment_t) * _max_segment);
     parsec_atomic_lock_init(&gdata->lock);
     parsec_rbtree_init(&gdata->rbtree, offsetof(zone_malloc_chunk_list_t, nb_units));
@@ -134,11 +145,10 @@ void *zone_malloc(zone_malloc_t *gdata, size_t size)
     int nb_units;
     zone_malloc_chunk_list_t* fl;
 
-    nb_units = (size + gdata->unit_size - 1) / gdata->unit_size;
-
-    if (nb_units == 0) {
-        return NULL;
+    if (0 == size) {
+        return gdata->empty;
     }
+    nb_units = (size + gdata->unit_size - 1) / gdata->unit_size;
 
     parsec_atomic_lock(&gdata->lock);
     /* try to find the smallest possible element, or one size larger */
@@ -218,6 +228,11 @@ void zone_free(zone_malloc_t *gdata, void *add)
     int current_tid, next_tid, prev_tid;
     off_t offset;
     zone_malloc_chunk_list_t *fl, *reuse_fl = NULL;
+
+    /* The address of the empty allocations is shared, and does not belong to any segment */
+    if( (NULL != add) && (add == gdata->empty) ) {
+        return;
+    }
 
     parsec_atomic_lock(&gdata->lock);
     offset = (char*)add -gdata->base;

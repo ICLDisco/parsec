@@ -1,0 +1,77 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+#include <stdio.h>
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+
+/**
+ * A NEW is the data its task writes, so a NEW of no byte has nothing to
+ * create. The run must stop in parsec_fatal() with a message that names the
+ * flow and its task class, rather than hand the task a copy it cannot use.
+ *
+ * The ctest passes when the message is printed. A run that goes on prints
+ * "TEST FAILED" and returns 1.
+ */
+%}
+
+descA      [type = "parsec_matrix_block_cyclic_t*"]
+nb_elems   [type = int]
+
+CREATOR(k)
+  k = 0 .. 0
+: descA(0, 0)
+
+  WRITE N <- NEW        [ type = DEFAULT count = nb_elems ]
+
+BODY
+  fprintf(stderr, "CREATOR(%d): the body ran, which it must not\n", k);
+END
+
+extern "C" %{
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec;
+    parsec_new_zero_size_taskpool_t *tp;
+    parsec_matrix_block_cyclic_t descA;
+    int rc, rank, world;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_INTEGER, PARSEC_MATRIX_TILE,
+                                    rank,
+                                    1, 1,      /* Tile size */
+                                    1, 1,      /* Global matrix size */
+                                    0, 0,      /* Starting point in the global matrix */
+                                    1, 1,      /* Submatrix size */
+                                    world, 1,  /* process grid */
+                                    1, 1,      /* k-cyclicity */
+                                    0, 0);
+    descA.mat = parsec_data_allocate(descA.super.nb_local_tiles *
+                                     descA.super.bsiz *
+                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_INTEGER));
+    parsec_data_collection_set_key(&descA.super.super, "A");
+
+    /* No element: the NEW has no byte */
+    tp = parsec_new_zero_size_new(&descA, 0);
+    parsec_arena_datatype_set_type(&tp->arenas_datatypes[PARSEC_new_zero_size_DEFAULT_ADT_IDX],
+                                   sizeof(int32_t), PARSEC_ARENA_ALIGNMENT_SSE,
+                                   PARSEC_DATATYPE_NULL);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    /* Only reached if the run was not stopped */
+    fprintf(stderr, "TEST FAILED: a NEW of no byte was accepted\n");
+    return 1;
+}
+
+%}

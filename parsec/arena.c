@@ -559,6 +559,21 @@ parsec_arena_get_new_copy(parsec_arena_t *arena,
     return copy;
 }
 
+parsec_data_copy_t *
+parsec_arena_get_new_flow_copy(parsec_arena_t *arena,
+                               size_t count, int device,
+                               parsec_datatype_t dtt,
+                               const char *task_class, const char *flow)
+{
+    if( (0 == count) || (0 == arena->elem_size) ) {
+        parsec_fatal("Flow %s of task class %s is a NEW of no byte (%zu elements of %zu bytes): "
+                     "a NEW is the data its task writes, so it needs a size. "
+                     "Data of no byte must come from a data collection.",
+                     flow, task_class, count, arena->elem_size);
+    }
+    return parsec_arena_get_new_copy(arena, count, device, dtt);
+}
+
 void parsec_arena_release(parsec_data_copy_t* copy)
 {
     parsec_data_t *data;

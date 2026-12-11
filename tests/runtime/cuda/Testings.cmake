@@ -60,6 +60,16 @@ if(PARSEC_HAVE_CUDA)
     set_tests_properties(runtime/cuda/gpu_body_error:gpu PROPERTIES
                          PASS_REGULAR_EXPRESSION "Executing task of class FAILING failed with parsec_hook_return_t error")
   endif()
+  if(TARGET gpu_empty_flow)
+    # Data of span 0 used to starve its task forever: the test hung until the timeout
+    parsec_addtest_cmd(runtime/cuda/gpu_empty_flow:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_empty_flow --mca device_cuda_enabled 1)
+    set_tests_properties(runtime/cuda/gpu_empty_flow:gpu PROPERTIES TIMEOUT 60)
+  endif()
+  if(TARGET gpu_empty_evict)
+    # Self-checking: the result is the exit code.
+    parsec_addtest_cmd(runtime/cuda/gpu_empty_evict:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_empty_evict --mca device_show_statistics 1)
+    set_tests_properties(runtime/cuda/gpu_empty_evict:gpu PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/ptg_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
