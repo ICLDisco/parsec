@@ -399,7 +399,15 @@ PARSEC_DECLSPEC int parsec_mca_device_type_supports_batch(uint32_t device_type);
  * accelerators and GPU. Memory nodes can as well be managed using the same
  * mechanism.
  */
-extern int parsec_mca_device_init(void);
+extern int parsec_mca_device_init(parsec_context_t* context);
+
+/**
+ * The value of an integer MCA parameter for the devices of the context that is being
+ * initialized: the key of its configuration if it has one, the parameter otherwise. For the
+ * components of the devices, to call while they register their parameters and open, which
+ * parsec_mca_device_init() does for the context it is given. Outside of that, the parameter.
+ */
+extern int parsec_mca_device_lookup_int(int index, int *value);
 
 /**
  * The runtime will shutdown, all internal structures have to be destroyed.

@@ -240,7 +240,7 @@ parsec_insert_dtd_flush_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *ti
     }
 
     if( should_block ) {
-        parsec_execute_and_come_back(&dtd_tp->super, parsec_dtd_threshold_size);
+        parsec_execute_and_come_back(&dtd_tp->super, parsec_dtd_taskpool_threshold(dtd_tp));
     }
 
     return 1;

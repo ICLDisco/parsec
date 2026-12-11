@@ -443,7 +443,16 @@ parsec_mca_device_type_supports_batch(uint32_t device_type)
 #endif  /* PARSEC_HAVE_DEV_CAPABILITY_BATCH */
 }
 
-int parsec_mca_device_init(void)
+/* The overlay of the context whose devices are being initialized: they are opened for the
+ * process, once, and the first context decides. */
+static const parsec_mca_overlay_t *parsec_device_init_overlay = NULL;
+
+int parsec_mca_device_lookup_int(int index, int *value)
+{
+    return parsec_mca_overlay_lookup_int(parsec_device_init_overlay, index, value);
+}
+
+int parsec_mca_device_init(parsec_context_t* context)
 {
     char** parsec_device_list = NULL;
     parsec_device_module_t **modules = NULL;
@@ -507,11 +516,20 @@ int parsec_mca_device_init(void)
         parsec_device_output = parsec_output_open(NULL);
         parsec_output_set_verbosity(parsec_device_output, parsec_device_verbose);
     }
-    parsec_device_list = mca_components_get_user_selection("device");
+    /* The components register their parameters when they are opened, which is after the
+     * overlay of the context was built: register them now, and build it again, so the keys
+     * of the configuration of the context that name them are known when the components open. */
+    mca_components_register_bytype_in(context->overlay, "device");
+    parsec_mca_overlay_destroy(&context->overlay);
+    (void)parsec_mca_overlay_create(context->user_config, "the context", 0, &context->overlay);
+    parsec_device_init_overlay = context->overlay;
 
-    device_components = mca_components_open_bytype("device");
+    parsec_device_list = mca_components_get_user_selection_in(context->overlay, "device");
+
+    device_components = mca_components_open_bytype_in(context->overlay, "device");
     for(i = 0; NULL != device_components[i]; i++); /* nothing just counting */
     if( 0 == i ) {  /* no devices */
+        parsec_device_init_overlay = NULL;
         parsec_debug_verbose(10, parsec_device_output, "No devices found on %s\n", parsec_hostname);
         mca_components_free_user_list(parsec_device_list);
         return PARSEC_ERR_NOT_FOUND;
@@ -554,6 +572,7 @@ int parsec_mca_device_init(void)
         }
     }
     mca_components_free_user_list(parsec_device_list);
+    parsec_device_init_overlay = NULL;
     parsec_debug_verbose(5, parsec_device_output, "Found %d components, activated %d", i, num_modules_activated);
 
 #if defined(PARSEC_PROF_TRACE)

@@ -22,7 +22,6 @@ extern "C" %{
 #include "parsec/mca/device/device.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "parsec/utils/mca_param.h"
-#include "parsec/utils/parsec_environ.h"
 #include "tests/tests_runtime.h"
 
 #include <assert.h>
@@ -293,6 +292,7 @@ int main(int argc, char **argv)
     uint64_t *whole = NULL, *outer = NULL, *inner = NULL;
     uint8_t gpu_type;
     const char *gpu_name;
+    parsec_config_t *config = NULL;
     int rank = 0, world = 1;
     int rc, errors = 0;
 
@@ -307,18 +307,23 @@ int main(int argc, char **argv)
      * between devices, and in a build with both backends the other one takes
      * no task. A backend that is not compiled in has no device, and the test
      * reports itself skipped below. */
+    rc = parsec_config_create(&config);
+    PARSEC_CHECK_ERROR(rc, "parsec_config_create");
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-    parsec_setenv_mca_param("device_cuda_enabled",
-                            (PARSEC_DEV_CUDA == gpu_type) ? "1" : "0", &environ);
+    rc = parsec_config_set(config, "device_cuda_enabled",
+                           (PARSEC_DEV_CUDA == gpu_type) ? "1" : "0");
+    PARSEC_CHECK_ERROR(rc, "parsec_config_set");
 #endif
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
-    parsec_setenv_mca_param("device_hip_enabled",
-                            (PARSEC_DEV_HIP == gpu_type) ? "1" : "0", &environ);
+    rc = parsec_config_set(config, "device_hip_enabled",
+                           (PARSEC_DEV_HIP == gpu_type) ? "1" : "0");
+    PARSEC_CHECK_ERROR(rc, "parsec_config_set");
 #endif
 
-    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
-                                   &argc, &argv, &parsec, &rank, &world);
-    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    rc = parsec_tests_context_init_config(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                          &argc, &argv, config, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init_config");
+    (void)parsec_config_free(&config);
     assert(1 == world);
 
     if(parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES,

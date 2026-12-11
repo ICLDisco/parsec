@@ -48,6 +48,23 @@ int parsec_tests_context_init(int nb_cores, int required_thread,
                               int *rank, int *world);
 
 /**
+ * parsec_tests_context_init() for a context that has a configuration: the keys are the MCA
+ * parameters the test sets for this context (device_cuda_enabled, ...), instead of putting
+ * them in the environment of the process.
+ *
+ * @param[in] nb_cores Number of cores: if it is positive, it is the key runtime_num_cores
+ *            of the configuration, over the one that config may give. Otherwise the
+ *            configuration and the MCA parameters decide.
+ * @param[in] config The configuration, which the caller keeps; NULL for none.
+ * The other arguments are the ones of parsec_tests_context_init().
+ */
+int parsec_tests_context_init_config(int nb_cores, int required_thread,
+                                     int *pargc, char ***pargv,
+                                     const parsec_config_t *config,
+                                     parsec_context_t **parsec,
+                                     int *rank, int *world);
+
+/**
  * Finalize the PaRSEC context and any process launcher initialized by
  * parsec_tests_context_init().
  */

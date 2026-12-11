@@ -7,6 +7,7 @@
 #include "parsec/utils/debug.h"
 #include "parsec/mca/mca.h"
 #include "parsec/utils/mca_param.h"
+#include "parsec/utils/mca_overlay.h"
 #include <string.h>
 #include <stdlib.h>
 #include "parsec/mca/mca_repository.h"
@@ -31,15 +32,20 @@ int mca_components_belongs_to_user_list(char **list, const char *name)
 
 char **mca_components_get_user_selection(char *type)
 {
-    char *param, **list;
+    return mca_components_get_user_selection_in(NULL, type);
+}
+
+char **mca_components_get_user_selection_in(const parsec_mca_overlay_t *overlay, char *type)
+{
+    char *param = NULL, **list;
     int idx, nb, i, n;
 
     idx = parsec_mca_param_find("mca", NULL, type);
     if( idx == PARSEC_ERROR )
         return NULL;
 
-    parsec_mca_param_lookup_string(idx, &param);
-    if( param == NULL )
+    /* The overlay first, then the MCA parameter */
+    if( (PARSEC_SUCCESS != parsec_mca_overlay_lookup_string(overlay, idx, &param)) || (param == NULL) )
         return NULL;
 
     for(nb = 1, i = 0; param[i] != '\0'; i++) {
@@ -111,11 +117,30 @@ char *mca_components_list_compiled(char* type_name)
 
 mca_base_component_t **mca_components_open_bytype(char *type)
 {
+    return mca_components_open_bytype_in(NULL, type);
+}
+
+void mca_components_register_bytype_in(const parsec_mca_overlay_t *overlay, char *type)
+{
+    char **list = mca_components_get_user_selection_in(overlay, type);
+
+    for(int i = 0; mca_static_components[i] != NULL; i++) {
+        if( !strcmp( mca_static_components[i]->mca_type_name, type ) &&
+            mca_components_belongs_to_user_list(list, mca_static_components[i]->mca_component_name) &&
+            (NULL != mca_static_components[i]->mca_register_component_params) ) {
+            (void)mca_static_components[i]->mca_register_component_params();
+        }
+    }
+    mca_components_free_user_list(list);
+}
+
+mca_base_component_t **mca_components_open_bytype_in(const parsec_mca_overlay_t *overlay, char *type)
+{
     int i, nb, n, rc;
     mca_base_component_t **opened_components;
     char **list;
 
-    list = mca_components_get_user_selection(type);
+    list = mca_components_get_user_selection_in(overlay, type);
 
     nb = 0;
     for(i = 0; mca_static_components[i] != NULL; i++) {

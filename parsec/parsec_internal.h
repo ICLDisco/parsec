@@ -127,6 +127,15 @@ typedef enum parsec_bcast_topology_e {
     PARSEC_BCAST_TOPOLOGY_BINOMIAL      /**< a binomial tree: log2(destinations) steps */
 } parsec_bcast_topology_t;
 
+/**
+ * Bits of the flags of a taskpool.
+ */
+/** The taskpool was started: parsec_context_add_taskpool() ran for it, which calls on_enqueue and
+ *  the startup hook, so tasks exist. It stays set for good, even when the taskpool completes or is
+ *  removed from its context. What can only be chosen before that (the keys of its configuration,
+ *  for instance) is then closed. */
+#define PARSEC_TASKPOOL_FLAG_STARTED 0x0001
+
 struct parsec_taskpool_s {
     parsec_list_item_t         super;     /**< A PaRSEC taskpool is also a list_item, so it can be chained into different lists */
     uint32_t                   taskpool_id; /**< Taskpool are uniquely globally consistently named */
@@ -144,6 +153,9 @@ struct parsec_taskpool_s {
     int16_t                    taskpool_type;
     uint16_t                   devices_index_mask; /**< A bitmask of devices indexes this taskpool has been registered with */
     int16_t                    bcast_topology;     /**< The parsec_bcast_topology_t of the broadcasts of this taskpool */
+    uint16_t                   flags;              /**< PARSEC_TASKPOOL_FLAG_*; set by the runtime, never cleared */
+    struct parsec_config_s*    config;             /**< Keys set for this taskpool, shared and never modified */
+    struct parsec_mca_overlay_s* overlay;          /**< What these keys give to the MCA parameters; owned, NULL if no key */
     uint32_t                   nb_task_classes;    /**< Number of task classes in the taskpool */
     int32_t                    priority;           /**< A constant used to bump the priority of tasks related to this taskpool */
     volatile int32_t           nb_pending_actions; /**< Internal counter of pending actions tracking all runtime
@@ -177,6 +189,31 @@ struct parsec_taskpool_s {
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
+
+/**
+ * The overlay that gives its values to the MCA parameters of a taskpool: its own if its
+ * configuration has keys, the one of its context otherwise (NULL if neither has any, then
+ * a lookup is a lookup of the MCA parameter). Only the context is known once the
+ * taskpool was added to it.
+ */
+PARSEC_DECLSPEC const struct parsec_mca_overlay_s *
+parsec_taskpool_get_overlay(const parsec_taskpool_t *tp);
+
+/**
+ * The communication context the user asked for the context, through the key runtime_comm_ctx
+ * of its configuration (or the MCA parameter): what the communication engine uses in place of
+ * its default one, which it duplicates, like parsec_remote_dep_set_ctx() does. Returns
+ * PARSEC_ERR_NOT_FOUND, and leaves comm_ctx alone, if there is none.
+ */
+PARSEC_DECLSPEC int
+parsec_context_get_comm_ctx_request(const struct parsec_context_s *context, intptr_t *comm_ctx);
+
+/**
+ * Called when a taskpool is added to a context, before its on_enqueue callback: links the
+ * overlay of the taskpool to the one of the context, and takes from them what the runtime
+ * decides for every taskpool (the topology of its broadcasts).
+ */
+PARSEC_DECLSPEC void parsec_taskpool_resolve_config(parsec_taskpool_t *tp, parsec_context_t *context);
 
 /**
  * @brief Bitmask representing all possible devices

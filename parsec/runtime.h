@@ -10,6 +10,7 @@
 
 #include "parsec/parsec_config.h"
 #include "parsec/class/list.h"
+#include "parsec/utils/kv_config.h"
 
 BEGIN_C_DECLS
 
@@ -196,6 +197,10 @@ typedef enum parsec_hook_return_e {
  * be initialized again once finalized. An application that needs either must
  * initialize the process runtime itself.
  *
+ * parsec_init(pargc, pargv, config) is also accepted, and means
+ * parsec_init_config(): the form follows the type of the first argument (a
+ * pointer is a configuration). It is a macro in C, an overload in C++.
+ *
  * @param[in]    nb_cores the number of cores to use
  * @param[inout] pargc a pointer to the number of arguments passed in pargv
  * @param[inout] pargv an argv-like NULL terminated array of arguments to pass to
@@ -206,6 +211,91 @@ typedef enum parsec_hook_return_e {
  * @return the newly created PaRSEC context
  */
 parsec_context_t* parsec_init( int nb_cores, int* pargc, char** pargv[]);
+
+/**
+ * @brief Create a PaRSEC context from a configuration
+ *
+ * @details
+ * Like parsec_init(), but the properties of the context (e.g. the
+ * "runtime_num_cores" key) come from a configuration, and take precedence
+ * over the global MCA parameter of the same name. The context shares the
+ * keys: the caller can modify or release the handle afterwards.
+ *
+ * The keys are looked up for the context, and for its taskpools: a taskpool
+ * takes the value of a key of the context for each parameter it reads and sets
+ * no key for itself (see parsec_taskpool_set_config()).
+ *
+ * The selection of the components of a framework is such a parameter: the key
+ * "mca_sched" selects the scheduler of the context, and "mca_pins" and
+ * "mca_comm" the PINS modules and the communication engine, over the MCA
+ * parameter. A key is the full name of a parameter, not one of its synonyms.
+ * The devices are opened once for the process: the first context decides, from its own
+ * keys ("mca_device", and the ones of the components, like "device_cuda_enabled" and
+ * "device_cuda_mask"), and the keys of the contexts created after it have no effect on
+ * them. The termination detectors are chosen when a taskpool is created, from the MCA
+ * parameter only.
+ *
+ * The key "runtime_comm_ctx" gives the communication context of the context: with
+ * the MPI communication engine, an MPI_Comm, set with parsec_config_set_intptr().
+ * The context then spans the processes of that communicator, rather than the ones
+ * of MPI_COMM_WORLD, and only those have to call parsec_init_config(). The engine
+ * duplicates the communicator, as parsec_remote_dep_set_ctx() does: the application
+ * keeps its own, and can free it once the context is created. MPI has to be
+ * initialized by the application, since a communicator cannot exist before.
+ *
+ * Once the runtime is up, each key is compared with the MCA parameters then
+ * registered. A key that is the name of none is ignored, with a warning, and
+ * so is a value that does not fit the type of its parameter (an integer, for
+ * most). A key the context has no use for, but that names a parameter, is kept
+ * quietly: a configuration can be shared by objects that need different keys.
+ *
+ * With several processes, it is up to the application to give every process
+ * the same configuration for the keys that must agree between them.
+ *
+ * @param[inout] pargc see parsec_init()
+ * @param[inout] pargv see parsec_init()
+ * @param[in]    config the configuration, or NULL for none
+ * @return the newly created PaRSEC context
+ */
+parsec_context_t* parsec_init_config( int* pargc, char** pargv[], parsec_config_t* config);
+
+/** parsec_init() with a number of cores, which the macro below selects. */
+parsec_context_t* parsec_init_nb_cores( int nb_cores, int* pargc, char** pargv[]);
+
+#if !defined(__cplusplus)
+#  if defined(__GNUC__) || defined(__clang__)
+#    define PARSEC_INIT_EXTENSION __extension__  /* _Generic, in C99 mode too */
+#  else
+#    define PARSEC_INIT_EXTENSION
+#  endif
+#  if (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)) || defined(__GNUC__) || defined(__clang__)
+/* A pointer (even NULL) as the first argument selects the configuration form,
+ * anything else is a number of cores. */
+#    define parsec_init(first, second, third)                                  \
+         PARSEC_INIT_EXTENSION _Generic((first),                               \
+                                        int*:    parsec_init_config,           \
+                                        void*:   parsec_init_config,           \
+                                        default: parsec_init_nb_cores)         \
+             ((first), (second), (third))
+#  endif
+#endif  /* !defined(__cplusplus) */
+
+/**
+ * @brief Obtain the configuration of a PaRSEC context
+ *
+ * @details
+ * Returns the keys set for this context (none if it was created without a
+ * configuration; keys left to the global MCA parameters are not reported). No
+ * key is copied: the handle shares them with the context until it is modified,
+ * and modifying it never changes the context. It can be passed to
+ * parsec_init_config() to create a context differing in a few keys, and can
+ * outlive the context.
+ *
+ * @param[in]  context the PaRSEC context
+ * @param[out] config  the configuration, to release with parsec_config_free()
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, or PARSEC_ERR_OUT_OF_RESOURCE
+ */
+int parsec_context_get_config( parsec_context_t* context, parsec_config_t** config );
 
 /**
  * @brief Obtain the version number of the PaRSEC runtime
@@ -613,9 +703,10 @@ void parsec_taskpool_sync_ids_context( intptr_t comm );
  *
  * @details
  *  Globally synchronize taskpool IDs so that next register generates the same
- *  id at all ranks. This is a collective over the communication object
- *  associated with PaRSEC, and can be used to resolve discrepancies introduced by
- *  taskpools not registered over all ranks.
+ *  id at all ranks of the context. This is a collective over the communication
+ *  object of the context (the one given with `runtime_comm_ctx`, if any), and can
+ *  be used to resolve discrepancies introduced by taskpools not registered over
+ *  all ranks.
 */
 void parsec_taskpool_sync_ids(void);
 
@@ -747,6 +838,71 @@ void parsec_usage(void);
 int32_t parsec_taskpool_set_priority( parsec_taskpool_t* taskpool, int32_t new_priority );
 
 /**
+ * @brief Attach a configuration to a taskpool
+ *
+ * @details
+ * The keys of a configuration give a value to the MCA parameters of the
+ * same name, for this taskpool only: they take precedence over the value the
+ * process gives them. The taskpool keeps its own copy of the keys (shared with
+ * the handle until it is modified), replacing any previous one as a whole: a key
+ * the new configuration does not have gives nothing, whatever the previous one
+ * did. The caller can modify or release the handle afterwards.
+ *
+ * Every call compares the keys with the registered MCA parameters, as
+ * parsec_init_config() does: a key that is the name of none is ignored, with a
+ * warning, and so is a value that does not fit the type of its parameter. The
+ * parameters a component registers when it is built in (the one of
+ * "runtime_comm_coll_bcast", for instance, only exists in a build that
+ * distributes the taskpools, with distributed collectives) are the ones that a
+ * key can name.
+ *
+ * The values are looked up when the taskpool is added to its context, and not
+ * before: first in its keys, then in the keys of the context, then in the MCA
+ * parameter. A taskpool does not inherit the keys of another taskpool, not even
+ * of the one that created it (a compound or recursive taskpool, a DTD taskpool
+ * created by a task). To configure it like its parent, obtain the configuration
+ * of the parent with parsec_taskpool_get_config() and set it on the child before
+ * it is started.
+ *
+ * Keys of every taskpool: "runtime_comm_coll_bcast" (0: star, 1: chain,
+ * 2: binomial) sets the broadcast topology, unless the field bcast_topology
+ * of the taskpool was set. Nothing makes the processes agree on it: the
+ * application has to give the taskpool of a distributed run the same value on
+ * every process, or the processes will disagree on who forwards to whom.
+ *
+ * Keys of a DTD taskpool: "dtd_window_size", "dtd_threshold_size",
+ * "dtd_task_hash_size", and "dtd_tile_hash_size" (for the tiles created by
+ * the taskpool, not for the data collections of the user).
+ *
+ * Must be called before the taskpool is started, that is, before it is first
+ * added to a context with parsec_context_add_taskpool(). Once started, a taskpool
+ * can no longer be configured, for good: not while it runs, and not after it
+ * completes or is removed from its context. The call then fails, and nothing is
+ * changed, neither the properties nor the keys kept by the taskpool.
+ *
+ * @param[inout] taskpool the taskpool
+ * @param[in]    config   the configuration, not NULL
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, PARSEC_ERR_NOT_SUPPORTED if the
+ *         taskpool was started, or PARSEC_ERR_OUT_OF_RESOURCE
+ */
+int parsec_taskpool_set_config( parsec_taskpool_t* taskpool, const parsec_config_t* config );
+
+/**
+ * @brief Obtain the configuration of a taskpool
+ *
+ * @details
+ * Returns the keys attached with parsec_taskpool_set_config() (none if there
+ * were none, even when the context has keys the taskpool takes values from).
+ * As for parsec_context_get_config(), no key is copied, modifying
+ * the handle never changes the taskpool, and the handle can outlive it.
+ *
+ * @param[in]  taskpool the taskpool
+ * @param[out] config   the configuration, to release with parsec_config_free()
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM, or PARSEC_ERR_OUT_OF_RESOURCE
+ */
+int parsec_taskpool_get_config( parsec_taskpool_t* taskpool, parsec_config_t** config );
+
+/**
  * @brief Human-readable print function for tasks
  *
  * @details
@@ -791,6 +947,13 @@ char* parsec_snprintf_assignments(char* str, size_t size,
 /**  @} */
 
 END_C_DECLS
+
+#if defined(__cplusplus)
+static inline parsec_context_t* parsec_init( int* pargc, char** pargv[], parsec_config_t* config )
+{
+    return parsec_init_config(pargc, pargv, config);
+}
+#endif  /* defined(__cplusplus) */
 
 /* Temporary support for deprecated features. */
 #include "parsec/deprecated.h"

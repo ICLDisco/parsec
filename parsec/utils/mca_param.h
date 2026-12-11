@@ -55,6 +55,7 @@
 #if defined(PARSEC_HAVE_STDBOOL_H)
 #include <stdbool.h>
 #endif  /* defined(PARSEC_HAVE_STDBOOL_H) */
+#include <stdint.h>
 #include "parsec/class/list.h"
 
 #include "parsec/constants.h"
@@ -71,6 +72,8 @@ typedef enum {
     PARSEC_MCA_PARAM_TYPE_SIZET,
     /** The parameter is of type string. */
     PARSEC_MCA_PARAM_TYPE_STRING,
+    /** The parameter is of type intptr_t: an integer as wide as a pointer, like an opaque handle. */
+    PARSEC_MCA_PARAM_TYPE_INTPTRT,
 
     /** Maximum parameter type. */
     PARSEC_MCA_PARAM_TYPE_MAX
@@ -269,6 +272,29 @@ PARSEC_DECLSPEC int parsec_mca_param_recache_files(void);
                                 size_t *current_value);
 
 /**
+ * Register an intptr_t MCA parameter that is not associated with a
+ * component.
+ *
+ * An intptr_t is the type of the values that are as wide as a pointer, and
+ * that the runtime treats as opaque, like the handle of a communicator. The
+ * value is written as an integer, in decimal or, with a leading 0x, in
+ * hexadecimal, wherever a parameter can be set (the environment, a file,
+ * --mca).
+ *
+ * The arguments and the return value are the ones of
+ * parsec_mca_param_reg_int_name(), with an intptr_t default and current value.
+ * Use parsec_mca_param_lookup_intptr() to retrieve the value afterwards.
+ */
+ PARSEC_DECLSPEC int
+ parsec_mca_param_reg_intptr_name(const char *type,
+                                 const char *param_name,
+                                 const char *help_msg,
+                                 bool internal,
+                                 bool read_only,
+                                 intptr_t default_value,
+                                 intptr_t *current_value);
+
+/**
  * Register a string MCA parameter that is not associated with a
  * component.
  *
@@ -393,6 +419,11 @@ PARSEC_DECLSPEC int parsec_mca_param_lookup_int(int index, int *value);
 PARSEC_DECLSPEC int parsec_mca_param_lookup_sizet(int index, size_t *value);
 
 /**
+ * Look up an intptr_t MCA parameter, like parsec_mca_param_lookup_sizet().
+ */
+PARSEC_DECLSPEC int parsec_mca_param_lookup_intptr(int index, intptr_t *value);
+
+/**
  * Look up a string MCA parameter.
  *
  * @param index Index previous returned from
@@ -479,6 +510,12 @@ PARSEC_DECLSPEC int parsec_mca_param_set_int(int index, int value);
 PARSEC_DECLSPEC int parsec_mca_param_set_sizet(int index, size_t value);
 
 /**
+ * Set an intptr_t value on the MCA parameter indicated by index, like
+ * parsec_mca_param_set_sizet().
+ */
+PARSEC_DECLSPEC int parsec_mca_param_set_intptr(int index, intptr_t value);
+
+/**
  * Sets an "override" value for an string MCA parameter.
  *
  * @param index [in] Index of MCA parameter to set
@@ -553,6 +590,41 @@ PARSEC_DECLSPEC int
 parsec_mca_param_find(const char *type,
                      const char *component,
                      const char *param);
+
+/**
+ * Find the index of an MCA parameter based on its full name.
+ *
+ * @param full_name [in] The name of the parameter as a user knows it, that
+ * is "type_component_param" (the name the environment variable carries after
+ * its prefix).
+ * @param type [out] The type of the parameter (can be NULL).
+ *
+ * @retval index The (non negative) index of the parameter.
+ * @retval PARSEC_ERR_NOT_FOUND No parameter is registered under that name.
+ * @retval PARSEC_ERR_NOT_SUPPORTED The MCA parameters are not initialized, so
+ * nothing can be said about any name.
+ * @retval PARSEC_ERR_BAD_PARAM The name is NULL.
+ *
+ * Only the parameters registered at the time of the call are found. This
+ * function does not take any lock, like parsec_mca_param_find().
+ */
+PARSEC_DECLSPEC int
+parsec_mca_param_find_full_name(const char *full_name,
+                                parsec_mca_param_type_t *type);
+
+/**
+ * Number of slots of the registry of MCA parameters.
+ *
+ * The slots are handed out one after the other, so the index of a parameter
+ * is always smaller than this number, and the indices are packed: an array of
+ * this size, indexed by the index of a parameter, has a place for each of the
+ * parameters registered at the time of the call. The slot of a parameter that
+ * is deregistered is not reused (the other indices do not move), and
+ * registering a name again returns the index it already has.
+ *
+ * @return The number of slots, 0 if the MCA parameters are not initialized.
+ */
+PARSEC_DECLSPEC int parsec_mca_param_count(void);
 
 /**
  * Find an MCA parameter (in an env array) that is not associated with a

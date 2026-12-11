@@ -14,6 +14,17 @@ parsec_tests_context_init(int nb_cores, int required_thread,
                           parsec_context_t **parsec,
                           int *rank, int *world)
 {
+    return parsec_tests_context_init_config(nb_cores, required_thread, pargc, pargv,
+                                            NULL, parsec, rank, world);
+}
+
+int
+parsec_tests_context_init_config(int nb_cores, int required_thread,
+                                 int *pargc, char ***pargv,
+                                 const parsec_config_t *config,
+                                 parsec_context_t **parsec,
+                                 int *rank, int *world)
+{
     int rc;
 
     if( NULL == parsec ) {
@@ -25,7 +36,26 @@ parsec_tests_context_init(int nb_cores, int required_thread,
      * This keeps the tests independent from the selected communication backend:
      * MPI builds discover them from MPI, UCX builds discover them from PMIx.
      */
-    *parsec = parsec_init(nb_cores, pargc, pargv);
+    if( NULL == config ) {
+        *parsec = parsec_init(nb_cores, pargc, pargv);
+    } else {
+        parsec_config_t *with_cores = NULL;
+        char cores[32];
+
+        /* The number of cores of the caller wins, as it does for parsec_init() */
+        if( (PARSEC_SUCCESS != parsec_config_dup(config, &with_cores)) ) {
+            return PARSEC_ERROR;
+        }
+        if( nb_cores > 0 ) {
+            snprintf(cores, sizeof(cores), "%d", nb_cores);
+            if( PARSEC_SUCCESS != parsec_config_set(with_cores, "runtime_num_cores", cores) ) {
+                (void)parsec_config_free(&with_cores);
+                return PARSEC_ERROR;
+            }
+        }
+        *parsec = parsec_init(pargc, pargv, with_cores);
+        (void)parsec_config_free(&with_cores);
+    }
     if( NULL == *parsec ) {
         return PARSEC_ERROR;
     }

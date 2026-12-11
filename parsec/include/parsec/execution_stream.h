@@ -168,6 +168,9 @@ struct parsec_context_s {
 
     int32_t nb_vp; /**< number of virtual processes in this physical process */
 
+    struct parsec_config_s *user_config; /**< keys set for this context, shared and never modified */
+    struct parsec_mca_overlay_s *overlay; /**< what these keys give to the MCA parameters, for the context and its taskpools */
+
     parsec_list_t       *taskpool_list;                  /**< list of dtd taskpools registered with this context */
     parsec_hash_table_t  dtd_arena_datatypes_hash_table; /**< Hash table that stores the arena datatypes used by DTD */
     int                  dtd_arena_datatypes_next_id;    /**< Next ID to use for the next Arena Datatype by DTD */

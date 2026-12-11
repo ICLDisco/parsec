@@ -90,6 +90,7 @@ int main(int argc, char *argv[])
     struct timeval tstart, tend;
     size_t msg_size = 8*1024;
     double t, bw;
+    parsec_config_t *config = NULL;
 
     while ((ch = getopt(argc, argv, "c:g:G:l:f:m:n:s:v")) != -1) {
         switch (ch) {
@@ -125,6 +126,11 @@ int main(int argc, char *argv[])
         argc -= use_opt;
     }
     argv[argc] = NULL;
+    /* What differs from the defaults is a key of the configuration of this context */
+    if( PARSEC_SUCCESS != parsec_config_create(&config) ) {
+        fprintf(stderr, "Cannot create the configuration\n");
+        exit(EXIT_FAILURE);
+    }
 #if defined(DISTRIBUTED)
     {
         int provided;
@@ -134,8 +140,7 @@ int main(int argc, char *argv[])
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     {
-        extern char **environ;
-        char *value;
+        char value[32];
         if (-1 == gpu_mask) {
             /* Give each process of this node its own nb_gpus devices. */
             MPI_Comm local_comm;
@@ -149,10 +154,11 @@ int main(int argc, char *argv[])
                 gpu_mask |= 1U << (local_rank * nb_gpus + i);
             }
         }
-        asprintf(&value, "%d", gpu_mask);
-        parsec_setenv_mca_param("device_cuda_mask", value, &environ);
-        free(value);
-        value = NULL;
+        snprintf(value, sizeof(value), "%d", gpu_mask);
+        if( PARSEC_SUCCESS != parsec_config_set(config, "device_cuda_mask", value) ) {
+            fprintf(stderr, "Cannot set device_cuda_mask\n");
+            exit(EXIT_FAILURE);
+        }
     }
 #endif
 #endif /* DISTRIBUTED */
@@ -160,7 +166,17 @@ int main(int argc, char *argv[])
         printf("Running %d tests of %d steps RTT with %d fragments of size %zu\n",
                nb_runs, loops, frags, msg_size);
     }
-    parsec = parsec_init(cores, &argc, &argv);
+    if( cores > 0 ) {
+        char value[32];
+        snprintf(value, sizeof(value), "%d", cores);
+        (void)parsec_config_set(config, "runtime_num_cores", value);
+    }
+    parsec = parsec_init(&argc, &argv, config);
+    (void)parsec_config_free(&config);
+    if( NULL == parsec ) {
+        fprintf(stderr, "Cannot initialize PaRSEC\n");
+        exit(EXIT_FAILURE);
+    }
 
     /* can the test run? */
     nb_gpus = parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA);

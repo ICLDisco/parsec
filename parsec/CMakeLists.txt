@@ -37,6 +37,8 @@ set(BASE_SOURCES
   utils/installdirs.c
   utils/keyval_parse.c
   utils/mca_param.c
+  utils/kv_config.c
+  utils/mca_overlay.c
   utils/mca_param_cmd_line.c
   utils/mca_parse_paramfile.c
   utils/os_path.c
@@ -345,6 +347,7 @@ install(FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/utils/output.h
         ${CMAKE_CURRENT_SOURCE_DIR}/utils/debug.h
         ${CMAKE_CURRENT_SOURCE_DIR}/utils/mca_param.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/utils/kv_config.h
         DESTINATION ${PARSEC_INSTALL_INCLUDEDIR}/parsec/utils)
 install(FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/class/parsec_object.h

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <inttypes.h>
 #ifdef PARSEC_HAVE_UNISTD_H
 #include <unistd.h>
 #endif
@@ -277,6 +278,32 @@ int parsec_mca_param_reg_sizet_name(const char *type,
 }
 
 /*
+ * Register an intptr_t MCA parameter that is not associated with a
+ * component
+ */
+int parsec_mca_param_reg_intptr_name(const char *type,
+                                    const char *param_name,
+                                    const char *help_msg,
+                                    bool internal,
+                                    bool read_only,
+                                    intptr_t default_value,
+                                    intptr_t *current_value)
+{
+    int ret;
+    parsec_mca_param_storage_t storage;
+    parsec_mca_param_storage_t lookup;
+
+    storage.intptrval = default_value;
+    ret = param_register(type, NULL, param_name, help_msg,
+                         PARSEC_MCA_PARAM_TYPE_INTPTRT, internal, read_only,
+                         &storage, NULL, NULL, &lookup);
+    if (ret >= 0 && NULL != current_value) {
+        *current_value = lookup.intptrval;
+    }
+    return ret;
+}
+
+/*
  * Register a string MCA parameter that is not associated with a
  * component
  */
@@ -348,6 +375,20 @@ int parsec_mca_param_lookup_sizet(int index, size_t *value)
 
 
 /*
+ * Look up an intptr_t MCA parameter.
+ */
+int parsec_mca_param_lookup_intptr(int index, intptr_t *value)
+{
+  parsec_mca_param_storage_t storage;
+
+  if (param_lookup(index, &storage, NULL, NULL)) {
+    *value = storage.intptrval;
+    return PARSEC_SUCCESS;
+  }
+  return PARSEC_ERROR;
+}
+
+/*
  * Set an integer parameter
  */
 int parsec_mca_param_set_int(int index, int value)
@@ -374,6 +415,19 @@ int parsec_mca_param_set_sizet(int index, size_t value)
 }
 
 /*
+ * Set an intptr_t parameter
+ */
+int parsec_mca_param_set_intptr(int index, intptr_t value)
+{
+    parsec_mca_param_storage_t storage;
+
+    parsec_mca_param_unset(index);
+    storage.intptrval = value;
+    param_set_override(index, &storage, PARSEC_MCA_PARAM_TYPE_INTPTRT);
+    return PARSEC_SUCCESS;
+}
+
+/*
  * Deregister a parameter
  */
 int parsec_mca_param_deregister(int index)
@@ -384,8 +438,8 @@ int parsec_mca_param_deregister(int index)
     /* Lookup the index and see if the index and parameter are valid */
     size = parsec_value_array_get_size(&mca_params);
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
-    if (index < 0 || ((size_t) index) > size ||
-        PARSEC_MCA_PARAM_TYPE_MAX >= array[index].mbp_type) {
+    if (index < 0 || ((size_t) index) >= size ||
+        PARSEC_MCA_PARAM_TYPE_MAX <= array[index].mbp_type) {
         return PARSEC_ERROR;
     }
 
@@ -459,7 +513,7 @@ int parsec_mca_param_unset(int index)
 
     len = parsec_value_array_get_size(&mca_params);
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
-    if (index < 0 || ((size_t) index) > len ||
+    if (index < 0 || ((size_t) index) >= len ||
         PARSEC_MCA_PARAM_TYPE_MAX <= array[index].mbp_type) {
         return PARSEC_ERROR;
     }
@@ -514,6 +568,10 @@ int parsec_mca_param_find(const char *type_name, const char *component_name,
   size = parsec_value_array_get_size(&mca_params);
   array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
   for (i = 0; i < size; ++i) {
+    /* a deregistered parameter keeps its slot, with an out of range type */
+    if (PARSEC_MCA_PARAM_TYPE_MAX <= array[i].mbp_type) {
+      continue;
+    }
     if (((NULL == type_name && NULL == array[i].mbp_type_name) ||
          (NULL != type_name && NULL != array[i].mbp_type_name &&
           (0 == strcmp(type_name, array[i].mbp_type_name)))) &&
@@ -532,6 +590,49 @@ int parsec_mca_param_find(const char *type_name, const char *component_name,
   return PARSEC_ERROR;
 }
 
+/*
+ * Find the index of an MCA parameter based on its full name.
+ */
+int parsec_mca_param_find_full_name(const char *full_name, parsec_mca_param_type_t *type)
+{
+    size_t i, size;
+    parsec_mca_param_t *array;
+
+    if (!initialized) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    if (NULL == full_name) {
+        return PARSEC_ERR_BAD_PARAM;
+    }
+
+    size = parsec_value_array_get_size(&mca_params);
+    array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
+    for (i = 0; i < size; ++i) {
+        /* a deregistered parameter keeps its slot, with an out of range type */
+        if (PARSEC_MCA_PARAM_TYPE_MAX <= array[i].mbp_type) {
+            continue;
+        }
+        if ((NULL != array[i].mbp_full_name) && (0 == strcmp(full_name, array[i].mbp_full_name))) {
+            if (NULL != type) {
+                *type = array[i].mbp_type;
+            }
+            return (int)i;
+        }
+    }
+    return PARSEC_ERR_NOT_FOUND;
+}
+
+/*
+ * Number of slots of the registry.
+ */
+int parsec_mca_param_count(void)
+{
+    if (!initialized) {
+        return 0;
+    }
+    return (int)parsec_value_array_get_size(&mca_params);
+}
+
 
 int parsec_mca_param_set_internal(int index, bool internal)
 {
@@ -545,15 +646,17 @@ int parsec_mca_param_set_internal(int index, bool internal)
     }
 
     len = parsec_value_array_get_size(&mca_params);
-    if (((size_t) index) > len) {
+    if (((size_t) index) >= len) {
         return PARSEC_ERROR;
     }
 
-    /* We have a valid entry (remember that we never delete MCA
-       parameters, so if the index is >0 and <len, it must be good),
-       so save the internal flag */
+    /* We have a valid entry (a deregistered parameter keeps its
+       slot, hence the check below), so save the internal flag */
 
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
+    if (PARSEC_MCA_PARAM_TYPE_MAX <= array[index].mbp_type) {
+        return PARSEC_ERROR;  /* deregistered */
+    }
     array[index].mbp_internal = internal;
 
     /* All done */
@@ -683,8 +786,8 @@ int parsec_mca_param_build_env(char ***env, int *num_env, bool internal)
     len = parsec_value_array_get_size(&mca_params);
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
     for (i = 0; i < len; ++i) {
-        /* Don't output read-only values */
-        if (array[i].mbp_read_only) {
+        /* Don't output read-only values, nor the deregistered ones */
+        if (array[i].mbp_read_only || (PARSEC_MCA_PARAM_TYPE_MAX <= array[i].mbp_type)) {
             continue;
         }
 
@@ -701,6 +804,14 @@ int parsec_mca_param_build_env(char ***env, int *num_env, bool internal)
                 } else if (PARSEC_MCA_PARAM_TYPE_SIZET == array[i].mbp_type) {
                     rc = asprintf(&str, "%s=%lu", array[i].mbp_env_var_name,
                                   (unsigned long)storage.sizetval);
+                    if (-1 == rc) {
+                        return PARSEC_ERR_OUT_OF_RESOURCE;
+                    }
+                    parsec_argv_append(num_env, env, str);
+                    free(str);
+                } else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == array[i].mbp_type) {
+                    rc = asprintf(&str, "%s=%" PRIdPTR, array[i].mbp_env_var_name,
+                                  storage.intptrval);
                     if (-1 == rc) {
                         return PARSEC_ERR_OUT_OF_RESOURCE;
                     }
@@ -1113,6 +1224,10 @@ static int param_register(const char *type_name,
     len = parsec_value_array_get_size(&mca_params);
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
     for (i = 0; i < len; ++i) {
+        /* a deregistered parameter keeps its slot, but is not a candidate */
+        if (PARSEC_MCA_PARAM_TYPE_MAX <= array[i].mbp_type) {
+            continue;
+        }
         if (0 == strcmp(param.mbp_full_name, array[i].mbp_full_name)) {
 
             /* We found an entry with the same param name.  Check to
@@ -1153,6 +1268,26 @@ static int param_register(const char *type_name,
                 if (NULL != override_value) {
                     array[i].mbp_override_value.sizetval =
                         param.mbp_override_value.sizetval;
+                    array[i].mbp_override_value_set = true;
+                }
+            }
+
+            /* Both are INTPTR_T */
+
+            else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == array[i].mbp_type &&
+                     PARSEC_MCA_PARAM_TYPE_INTPTRT == param.mbp_type) {
+                if (NULL != default_value) {
+                    array[i].mbp_default_value.intptrval =
+                        param.mbp_default_value.intptrval;
+                }
+                if (NULL != file_value) {
+                    array[i].mbp_file_value.intptrval =
+                        param.mbp_file_value.intptrval;
+                    array[i].mbp_file_value_set = true;
+                }
+                if (NULL != override_value) {
+                    array[i].mbp_override_value.intptrval =
+                        param.mbp_override_value.intptrval;
                     array[i].mbp_override_value_set = true;
                 }
             }
@@ -1271,7 +1406,7 @@ static int syn_register(int index_orig, const char *syn_type_name,
 
     /* Sanity check index param */
     len = parsec_value_array_get_size(&mca_params);
-    if (index_orig < 0 || ((size_t) index_orig) > len) {
+    if (index_orig < 0 || ((size_t) index_orig) >= len) {
         return PARSEC_ERR_BAD_PARAM;
     }
 
@@ -1395,15 +1530,20 @@ static bool param_set_override(size_t index,
         return false;
     }
     size = parsec_value_array_get_size(&mca_params);
-    if (index > size) {
+    if (index >= size) {
         return false;
     }
 
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
+    if (PARSEC_MCA_PARAM_TYPE_MAX <= array[index].mbp_type) {
+        return false;  /* deregistered */
+    }
     if (PARSEC_MCA_PARAM_TYPE_INT == type) {
         array[index].mbp_override_value.intval = storage->intval;
     } else if (PARSEC_MCA_PARAM_TYPE_SIZET == type) {
         array[index].mbp_override_value.sizetval = storage->sizetval;
+    } else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == type) {
+        array[index].mbp_override_value.intptrval = storage->intptrval;
     } else if (PARSEC_MCA_PARAM_TYPE_STRING == type) {
         if (NULL != storage->stringval) {
             array[index].mbp_override_value.stringval =
@@ -1434,7 +1574,7 @@ static parsec_mca_param_type_t param_type_from_index (size_t index)
         return PARSEC_MCA_PARAM_ERROR;
     }
     size = parsec_value_array_get_size(&mca_params);
-    if (index > size) {
+    if (index >= size) {
         return PARSEC_MCA_PARAM_ERROR;
     }
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
@@ -1466,7 +1606,7 @@ static bool param_lookup(size_t index, parsec_mca_param_storage_t *storage,
         return false;
     }
     size = parsec_value_array_get_size(&mca_params);
-    if (index > size) {
+    if (index >= size) {
         return false;
     }
     array = PARSEC_VALUE_ARRAY_GET_BASE(&mca_params, parsec_mca_param_t);
@@ -1475,6 +1615,7 @@ static bool param_lookup(size_t index, parsec_mca_param_storage_t *storage,
 
     if (PARSEC_MCA_PARAM_TYPE_INT != array[index].mbp_type &&
         PARSEC_MCA_PARAM_TYPE_SIZET != array[index].mbp_type &&
+        PARSEC_MCA_PARAM_TYPE_INTPTRT != array[index].mbp_type &&
         PARSEC_MCA_PARAM_TYPE_STRING != array[index].mbp_type) {
         return false;
     }
@@ -1563,6 +1704,8 @@ static bool lookup_override(parsec_mca_param_t *param,
             storage->intval = param->mbp_override_value.intval;
         } else if (PARSEC_MCA_PARAM_TYPE_SIZET == param->mbp_type) {
             storage->sizetval = param->mbp_override_value.sizetval;
+        } else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == param->mbp_type) {
+            storage->intptrval = param->mbp_override_value.intptrval;
         } else if (PARSEC_MCA_PARAM_TYPE_STRING == param->mbp_type) {
             storage->stringval = strdup(param->mbp_override_value.stringval);
         }
@@ -1627,6 +1770,8 @@ static bool lookup_env(parsec_mca_param_t *param,
             storage->intval = (int)strtol(env,(char**)NULL,0);
         } else if (PARSEC_MCA_PARAM_TYPE_SIZET == param->mbp_type) {
             storage->sizetval = (size_t)strtoll(env,(char**)NULL,0);
+        } else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == param->mbp_type) {
+            storage->intptrval = (intptr_t)strtoll(env,(char**)NULL,0);
         } else if (PARSEC_MCA_PARAM_TYPE_STRING == param->mbp_type) {
             storage->stringval = strdup(env);
         }
@@ -1725,6 +1870,13 @@ static bool lookup_file(parsec_mca_param_t *param,
                 } else {
                     param->mbp_file_value.sizetval = 0;
                 }
+            } else if (PARSEC_MCA_PARAM_TYPE_INTPTRT == param->mbp_type) {
+                if (NULL != fv->mbpfv_value) {
+                    param->mbp_file_value.intptrval =
+                        (intptr_t)strtoll(fv->mbpfv_value,(char**)NULL,0);
+                } else {
+                    param->mbp_file_value.intptrval = 0;
+                }
             } else {
                 param->mbp_file_value.stringval = fv->mbpfv_value;
                 fv->mbpfv_value = NULL;
@@ -1783,6 +1935,10 @@ static bool set(parsec_mca_param_type_t type,
 
     case PARSEC_MCA_PARAM_TYPE_SIZET:
         dest->sizetval = src->sizetval;
+        break;
+
+    case PARSEC_MCA_PARAM_TYPE_INTPTRT:
+        dest->intptrval = src->intptrval;
         break;
 
     case PARSEC_MCA_PARAM_TYPE_STRING:
@@ -1884,13 +2040,9 @@ static void param_destructor(parsec_mca_param_t *p)
         PARSEC_OBJ_RELEASE(p->mbp_synonyms);
     }
 
-    /* mark this parameter as invalid */
-    p->mbp_type = PARSEC_MCA_PARAM_TYPE_MAX;
-
-#if defined(PARSEC_DEBUG_PARANOID)
-    /* Cheap trick to reset everything to NULL */
+    /* Mark this parameter as invalid, and leave no pointer to what was freed: a deregistered
+     * parameter keeps its slot, which the lookups still go through. */
     param_constructor(p);
-#endif
 }
 
 

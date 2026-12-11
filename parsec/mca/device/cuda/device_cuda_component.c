@@ -139,9 +139,12 @@ static int device_cuda_component_register(void)
     parsec_device_cuda_enabled_index = parsec_mca_param_reg_int_name("device_cuda", "enabled",
                                                    "The number of CUDA device to enable for the next PaRSEC context (-1 for all available)",
                                                    false, false, -1, &parsec_device_cuda_enabled);
-    (void)parsec_mca_param_reg_int_name("device_cuda", "mask",
+    const int mask_index = parsec_mca_param_reg_int_name("device_cuda", "mask",
                                         "The bitwise mask of CUDA devices to be enabled (default all)",
                                         false, false, 0xffffffff, &cuda_mask);
+    /* The configuration of the context that is being created can give both */
+    (void)parsec_mca_device_lookup_int(parsec_device_cuda_enabled_index, &parsec_device_cuda_enabled);
+    (void)parsec_mca_device_lookup_int(mask_index, &cuda_mask);
      (void)parsec_mca_param_reg_int_name("device_cuda", "nvlink_mask",
                                         "What devices are allowed to use NVLINK if available (default all)",
                                         false, false, 0xffffffff, &parsec_cuda_nvlink_mask);

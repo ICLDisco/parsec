@@ -372,7 +372,7 @@ int parsec_set_scheduler( parsec_context_t *parsec )
     mca_base_component_t *new_component = NULL;
 
     assert(NULL == parsec_current_scheduler);
-    scheds = mca_components_open_bytype( "sched" );
+    scheds = mca_components_open_bytype_in( parsec->overlay, "sched" );
     mca_components_query(scheds,
                          &new_scheduler,
                          &new_component);
@@ -1105,6 +1105,10 @@ int parsec_context_add_taskpool( parsec_context_t* context, parsec_taskpool_t* t
     }
 
     tp->context = context;  /* save the context */
+    /* From here on the taskpool is started: on_enqueue and the startup hook below create its
+     * state and its tasks. Close for good what can only be chosen before. */
+    tp->flags |= PARSEC_TASKPOOL_FLAG_STARTED;
+    parsec_taskpool_resolve_config(tp, context);  /* what its keys, and the ones of the context, give */
 
     PARSEC_PINS_TASKPOOL_INIT(tp);  /* PINS taskpool initialization */
 
