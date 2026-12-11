@@ -37,6 +37,7 @@ parsec_addtest_executable(C dtd_test_task_class_release SOURCES dtd_test_task_cl
 parsec_addtest_executable(C dtd_test_tp_enqueue_dequeue SOURCES dtd_test_tp_enqueue_dequeue.c)
 parsec_addtest_executable(C dtd_test_interleave_actions SOURCES dtd_test_interleave_actions.c)
 parsec_addtest_executable(C dtd_bench_arg_passing SOURCES dtd_bench_arg_passing.c)
+target_link_libraries(dtd_bench_arg_passing PRIVATE m)
 parsec_addtest_executable(C dtd_test_task_class_decl SOURCES dtd_test_task_class_decl.c)
 
 # Declarations that PARSEC_DTD_DECLARE_TASK_CLASS must refuse at compile time.
