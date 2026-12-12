@@ -1732,17 +1732,16 @@ parsec_dtd_tile_find(parsec_data_collection_t *dc, uint64_t key)
 
 /* **************************************************************************** */
 /**
- * This function releases tile from tile hash table and pushes them back in
- * tile mempool
+ * Give back a reference on a tile, and push the tile back in the tile mempool
+ * if it was the last one.
  *
- * Here we at first we try to remove the tile from the tile hash table,
- * if we are successful we push the tile back in the tile mempool.
- * This function is called for each flow of a task, after the task is
- * completed.
+ * A tile is referenced by its owner, from its creation to its flush, and by
+ * every local task that has it in a flow, from its insertion to the release of
+ * the task. The tile is gone when all of them are, whichever comes last, so a
+ * task that completes after the tile was flushed still finds it. The
+ * reference count of an object that sits in a mempool is 1, hence the last
+ * reference is the one that takes it from 2.
  *
- * @param[in,out]   tp
- *                      Pointer to DTD taskpool, the tile hash table
- *                      is attached to this taskpool
  * @param[in]       tile
  *                      Tile to be released
  *
@@ -1881,6 +1880,9 @@ parsec_dtd_tile_of(parsec_data_collection_t *dc, parsec_data_key_t key)
         }
 
         SET_LAST_ACCESSOR(tile);
+        /* The reference of the owner of the tile, given back by the flush (see
+         * parsec_dtd_tile_release()) */
+        parsec_dtd_tile_retain(tile);
         parsec_dtd_tile_insert(tile->key, tile, dc);
     }
     assert(tile->flushed == NOT_FLUSHED);
@@ -1924,6 +1926,8 @@ parsec_dtd_tile_t *parsec_dtd_tile_new(parsec_taskpool_t *tp, int rank)
     parsec_dtd_tile_atomic_write_init(&tile->atomic_write);
     tile->data_copy = NULL;
 
+    /* The reference of the owner of the tile, given back by the flush */
+    parsec_dtd_tile_retain(tile);
     parsec_dtd_tile_insert(tile->key, tile, &dtd_tp->new_tile_dc);
 
     parsec_data_t *data = tile->dc->data_of_key(tile->dc, tile->key);
@@ -2487,10 +2491,9 @@ parsec_dtd_release_local_task(parsec_dtd_task_t *this_task)
                     parsec_dtd_release_data_copy(this_task->super.data[current_flow].data_in);
                 }
             }
-            if( PARSEC_DTD_FLUSH_TC_ID == this_task->super.task_class->task_class_id ) {
-                assert(current_flow == 0);
-                parsec_dtd_tile_release(tile);
-            }
+            /* The task is done with the tile, and with its copy, released above:
+             * the copy goes before the tile, which may take the data with it. */
+            parsec_dtd_tile_release(tile);
         }
         assert(this_task->super.super.super.obj_reference_count == 1);
         parsec_thread_mempool_free(this_task->mempool_owner, this_task);
@@ -2537,13 +2540,6 @@ parsec_dtd_remote_task_release(parsec_dtd_task_t *this_task)
                 if( NULL != this_task->super.data[current_flow].data_out ) {
                     parsec_dtd_release_data_copy(this_task->super.data[current_flow].data_out);
                 }
-            }
-
-            parsec_dtd_tile_t *tile = (FLOW_OF(this_task, current_flow))->tile;
-            if( tile == NULL) continue;
-            if( PARSEC_DTD_FLUSH_TC_ID == this_task->super.task_class->task_class_id ) {
-                assert(current_flow == 0);
-                parsec_dtd_tile_release(tile);
             }
         }
         assert(this_task->super.super.super.obj_reference_count == 1);
@@ -3430,8 +3426,14 @@ parsec_dtd_set_params_of_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *t
         this_task->super.data[*flow_index].source_repo = NULL;
 
         parsec_dtd_flow_info_t *flow = FLOW_OF(this_task, *flow_index);
-        /* Saving tile pointer for each flow in a task */
+        /* Saving tile pointer for each flow in a task. A local task uses the tile until it is
+         * released, whatever happens to the tile in the meantime (a flush, which only drops the
+         * reference of the owner): it holds it, see parsec_dtd_tile_release(). A remote task is
+         * a placeholder that runs nothing here. */
         flow->tile = tile;
+        if( (NULL != tile) && parsec_dtd_task_is_local(this_task) ) {
+            parsec_dtd_tile_retain(tile);
+        }
         flow->flags = 0;
         flow->arena_index = -1;
         flow->op_type = tile_op_type;
