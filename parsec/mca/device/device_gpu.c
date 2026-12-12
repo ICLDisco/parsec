@@ -2717,6 +2717,20 @@ parsec_device_data_is_untouched_new( const parsec_data_pair_t* task_data )
 }
 
 /**
+ * Whether a transfer is filling @p copy: it is marked under transfer and holds no
+ * value yet (parsec_data_start_transfer_ownership_to_copy() invalidates the
+ * destination). A copy that is marked while it holds its value is the source
+ * of a write-back to the host: it can be read meanwhile, and is no reason to
+ * wait for the input stream.
+ */
+static inline int
+parsec_device_copy_is_being_filled(const parsec_data_copy_t *copy)
+{
+    return (PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status) &&
+           (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state);
+}
+
+/**
  * If the most current version of the data is not yet available on the GPU memory
  * decide whether a transfer is needed, and if so mark this flow's bit in
  * *transfer_mask. The caller is responsible for issuing the actual gpu_task->stage_in
@@ -2753,7 +2767,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
     }
     if( gpu_elem == candidate ) {  /* data already located in the right place */
         if( candidate->device_index == gpu_device->super.device_index ) {
-            int wait_on_input_stream = (PARSEC_DATA_STATUS_UNDER_TRANSFER == candidate->data_transfer_status);
+            int wait_on_input_stream = parsec_device_copy_is_being_filled(candidate);
 
             /* Being on the right device is not enough when the copy holds no
              * value: this device took its memory away at some point and the
