@@ -464,6 +464,27 @@ void
 parsec_dtd_tile_retain( parsec_dtd_tile_t *tile );
 
 /**
+ * Give back one reference on an object that lives in a mempool, where an idle
+ * object has a reference count of 1. Returns 1 if it was the last reference
+ * somebody holds, and the caller can take the object down.
+ *
+ * Whoever takes the object down reads what the other holders wrote to it before
+ * they let go. The reference counts are relaxed atomics, on the platforms with a
+ * weak memory model that is not enough to order the two: publish before giving
+ * the reference back, and look after having seen the last one.
+ */
+static inline int
+parsec_dtd_drop_reference( parsec_object_t *object )
+{
+    parsec_atomic_wmb();
+    if( 2 == parsec_atomic_fetch_dec_int32(&object->obj_reference_count) ) {
+        parsec_atomic_rmb();
+        return 1;
+    }
+    return 0;
+}
+
+/**
  * Register the MCA parameters of the DTD interface (dtd_window_size and the
  * others). parsec_init() does it, so the parameters are known before the first
  * DTD taskpool exists, for instance to the keys of a configuration. It can be

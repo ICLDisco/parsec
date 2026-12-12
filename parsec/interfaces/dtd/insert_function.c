@@ -1751,7 +1751,7 @@ void
 parsec_dtd_tile_release(parsec_dtd_tile_t *tile)
 {
     assert(tile->super.super.obj_reference_count > 1);
-    if( 2 == parsec_atomic_fetch_dec_int32(&tile->super.super.obj_reference_count)) {
+    if( parsec_dtd_drop_reference(&tile->super.super) ) {
         assert(tile->flushed == FLUSHED);
         if(tile->dc->data_of_key == parsec_dtd_tile_new_dc_data_of_key) {
             // This is a tile_new, we need to collect everything that it points to.
@@ -2479,7 +2479,7 @@ parsec_dtd_release_local_task(parsec_dtd_task_t *this_task)
 {
     parsec_object_t *object = (parsec_object_t *)this_task;
     assert(this_task->super.super.super.obj_reference_count > 1);
-    if( 2 == parsec_atomic_fetch_dec_int32(&object->obj_reference_count)) {
+    if( parsec_dtd_drop_reference(object) ) {
         int current_flow;
         for( current_flow = 0; current_flow < this_task->super.task_class->nb_flows; current_flow++ ) {
             parsec_dtd_tile_t *tile = (FLOW_OF(this_task, current_flow))->tile;
@@ -2533,7 +2533,7 @@ parsec_dtd_remote_task_release(parsec_dtd_task_t *this_task)
 {
     parsec_object_t *object = (parsec_object_t *)this_task;
     assert(object->obj_reference_count > 1);
-    if( 2 == parsec_atomic_fetch_dec_int32(&object->obj_reference_count)) {
+    if( parsec_dtd_drop_reference(object) ) {
         int current_flow;
         for( current_flow = 0; current_flow < this_task->super.task_class->nb_flows; current_flow++ ) {
             if( !((FLOW_OF(this_task, current_flow))->op_type & PARSEC_DONT_TRACK)) {
