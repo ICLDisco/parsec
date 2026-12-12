@@ -1,0 +1,146 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A flow that reads and writes data that a task creates:
+ *
+ *   RW A <- (k >= 0) ? NEW : descA(0, k)
+ *
+ * NEW is only accepted on a flow that writes, and does not read, unless it is
+ * one of the branches of a condition. The condition here always holds, so the
+ * data is allocated by the runtime and no copy of it holds a value yet: the
+ * host copy has version 0 and is invalid. A GPU task that reads and writes such
+ * a flow has nothing to transfer in, and must not look for another source of a
+ * value that does not exist.
+ *
+ * CHECK, on the host, receives what PRODUCE wrote on the device. The result is
+ * the exit code, and without a CUDA device the test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cuda_runtime.h>
+
+#define TILE_NB 64
+
+/* Tiles CHECK found wrong */
+static volatile int check_wrong = 0;
+
+%}
+
+descA [type = "parsec_matrix_block_cyclic_t*"]
+
+PRODUCE(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+RW A <- (k >= 0) ? NEW : descA(0, k)
+     -> A CHECK(k)
+
+BODY [type=CUDA]
+{
+    cudaError_t status = cudaMemsetAsync(A, k + 1,
+                                         (size_t)descA->super.bsiz * sizeof(double),
+                                         parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+CHECK(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+READ A <- A PRODUCE(k)
+
+BODY
+{
+    const unsigned char *tile = (const unsigned char*)A;
+    for(size_t i = 0; i < (size_t)descA->super.bsiz * sizeof(double); i++) {
+        if( tile[i] != (unsigned char)(k + 1) ) {
+            __atomic_fetch_add(&check_wrong, 1, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+}
+END
+
+extern "C" %{
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_gpu_rw_new_taskpool_t *taskpool;
+    int rank = 0, world = 1, nb_tiles = 8, rc, errors = 0;
+
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, nb_tiles * TILE_NB,
+                                    0, 0, TILE_NB, nb_tiles * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz * sizeof(double));
+    assert(NULL != descA.mat);
+    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles *
+                         (size_t)descA.super.bsiz * sizeof(double));
+    parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu-rw-new");
+
+    taskpool = parsec_gpu_rw_new_new(&descA);
+    assert(NULL != taskpool);
+    parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_gpu_rw_new_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_NB);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    if( 0 != check_wrong ) {
+        fprintf(stderr, "TEST FAILED: %d of %d tiles did not hold what the GPU task wrote\n", check_wrong, nb_tiles);
+        errors++;
+    }
+
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_rw_new_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

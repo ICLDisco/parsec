@@ -36,6 +36,24 @@ set_tests_properties(dsl/ptg/ptgpp/output_NEW dsl/ptg/ptgpp/output_NEW_true dsl/
   )
 
 #
+# Test that NEW on a flow that also reads is reported, and that it stops the
+# compiler: the message is checked by the first test, the exit code by the second.
+#
+parsec_addtest_cmd(dsl/ptg/ptgpp/rw_new
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/rw_new.jdf -o rw_new -f rw_new)
+set_tests_properties(dsl/ptg/ptgpp/rw_new
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  PASS_REGULAR_EXPRESSION "Incorrect dependency \\(CTL or READ\\) in a WRITE-only flow")
+
+parsec_addtest_cmd(dsl/ptg/ptgpp/rw_new:exit
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/rw_new.jdf -o rw_new_exit -f rw_new_exit)
+set_tests_properties(dsl/ptg/ptgpp/rw_new:exit
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  WILL_FAIL TRUE)
+
+#
 # Test that AUTO is only accepted where it makes sense: as the type of an
 # input dependency from another task, on a READ flow, alone
 #

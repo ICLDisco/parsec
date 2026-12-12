@@ -86,6 +86,28 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(gpu_empty_evict PRIVATE "gpu_empty_evict.jdf")
   target_link_libraries(gpu_empty_evict PRIVATE tests_runtime_common)
 
+  # The output of a GPU task that is pushed to the host stays the copy on the device
+  parsec_addtest_executable(C gpu_output_copy)
+  target_include_directories(gpu_output_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_output_copy PRIVATE "gpu_output_copy.jdf")
+  target_link_libraries(gpu_output_copy PRIVATE tests_runtime_common)
+
+  # A flow that reads and writes data the runtime creates: RW <- NEW
+  parsec_addtest_executable(C gpu_rw_new)
+  target_include_directories(gpu_rw_new PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_rw_new PRIVATE "gpu_rw_new.jdf")
+  target_link_libraries(gpu_rw_new PRIVATE tests_runtime_common)
+
+  # A GPU output written back to another tile, with a multithreaded MPI. Without
+  # MPI the runtime does not write the output of a task to another tile at all
+  # (see jdf_generate_code_complete_hook), so there is nothing to test.
+  if(PARSEC_HAVE_MPI)
+    parsec_addtest_executable(C gpu_writeback_other)
+    target_include_directories(gpu_writeback_other PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_sources(gpu_writeback_other PRIVATE "gpu_writeback_other.jdf")
+    target_link_libraries(gpu_writeback_other PRIVATE tests_runtime_common)
+  endif(PARSEC_HAVE_MPI)
+
   # Testing for communications to and from GPU
   parsec_addtest_executable(C cuda_rtt SOURCES rtt_main.c)
   target_include_directories(cuda_rtt PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)

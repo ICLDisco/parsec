@@ -467,6 +467,11 @@ int main(int argc, char *argv[])
 #endif  /* defined(PARSEC_HAVE_RECENT_LEX) */
 
     rc = jdf_sanity_checks( JDF_COMPILER_GLOBAL_ARGS.wmask );
+    /* A negative value is a fatal error, already reported by the check that
+     * found it: the code generated from such a description cannot be trusted. */
+    if( rc < 0 ) {
+        return 1;
+    }
     if( (JDF_COMPILER_GLOBAL_ARGS.wmask & JDF_WARNINGS_ARE_ERROR) &&
         (rc != 0) ) {
         return 1;
