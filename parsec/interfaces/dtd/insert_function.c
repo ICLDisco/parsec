@@ -71,7 +71,8 @@ static int parsec_dtd_debug_verbose = -1;
 
 static int parsec_dtd_profile_verbose = 0;
 
-static parsec_dc_key_t parsec_dtd_dc_id = 0;
+/* Taskpools can be created by several threads at once (e.g. from a task) */
+static volatile int64_t parsec_dtd_dc_id = 0;
 int32_t __parsec_dtd_is_initialized = 0; /**< Indicates init of dtd environment is completed */
 
 int parsec_dtd_window_size             = 8000;   /**< Default window size */
@@ -1817,7 +1818,7 @@ dtd_data_collection_init(parsec_data_collection_t *dc, int tile_hash_size)
                            dtd_hash_table_bits(tile_hash_size),
                            DTD_key_fns,
                            dc->tile_h_table);
-    parsec_dc_register_id(dc, parsec_dtd_dc_id++);
+    parsec_dc_register_id(dc, (parsec_dc_key_t)parsec_atomic_fetch_inc_int64(&parsec_dtd_dc_id));
 }
 
 void
