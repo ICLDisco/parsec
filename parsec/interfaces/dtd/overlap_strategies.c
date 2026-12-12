@@ -203,6 +203,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
              */
             if(current_task == current_desc) {
                 if( releasing && parsec_dtd_task_is_local(current_desc) ) {
+                    parsec_atomic_rmb();
                     current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_in = output;
                     current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_out = output;
                     parsec_dtd_retain_data_copy(output);
@@ -271,6 +272,11 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
             data.local.src_datatype = data.local.dst_datatype = PARSEC_DATATYPE_NULL;
             data.local.src_count = data.local.dst_count = data.local.src_displ = data.local.dst_displ = 0;
 
+            /* The successor is published as 'flow_index, then task' (see
+             * parsec_dtd_set_descendant()): read the task first and the flow index
+             * after a barrier, or a weakly ordered CPU can pair the successor with
+             * the flow index its slot was initialized with (UINT8_MAX). */
+            parsec_atomic_rmb();
             desc_flow_index = (DESC_OF(current_task, current_dep))->flow_index;
             desc_op_type = (FLOW_OF(current_desc, desc_flow_index)->op_type & PARSEC_GET_OP_TYPE);
 
@@ -297,6 +303,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                   look_for_next:
                     nextinline = (DESC_OF(current_desc, desc_flow_index))->task;
                     if( NULL != nextinline ) {
+                        parsec_atomic_rmb();
                         desc_flow_index =  (DESC_OF(current_desc, desc_flow_index))->flow_index;
                         desc_op_type    = (FLOW_OF(nextinline, desc_flow_index)->op_type & PARSEC_GET_OP_TYPE);
                         get_out = 0;  /* We have a successor, keep going */
