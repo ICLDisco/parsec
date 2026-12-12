@@ -1697,6 +1697,14 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     PARSEC_DEBUG_VERBOSE(2, parsec_gpu_output_stream,
                                          "GPU[%d:%s]: Cycle detected on allocating memory for %s",
                                          gpu_device->super.device_index, gpu_device->super.name, task_name);
+                    if( 0 != lru_gpu_elem->readers ) {
+                        /* A task is using this copy, possibly the one we are
+                         * reserving for, which gave it a reader when it found the
+                         * copy already on the device. Giving the reader back files
+                         * the copy again once it is the last: it is not ours to
+                         * push back as well, or it would be on the list twice. */
+                        goto find_another_data;
+                    }
                     temp_loc[i] = lru_gpu_elem;  /* save it such that it gets pushed back into the LRU */
                     goto release_temp_and_return;
                 }
