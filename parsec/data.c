@@ -605,8 +605,11 @@ parsec_data_create( parsec_data_t **holder,
         parsec_data_copy_attach(data, data_copy, 0);
 
         if( !parsec_atomic_cas_ptr(holder, NULL, data) ) {
+            /* Somebody else was faster: drop everything that was created, the
+             * data included, and use theirs. */
             parsec_data_copy_detach(data, data_copy, 0);
             PARSEC_DATA_COPY_RELEASE(data_copy);
+            PARSEC_OBJ_RELEASE(data);
             data = *holder;
         }
     } else {
