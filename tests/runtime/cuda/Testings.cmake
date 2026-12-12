@@ -104,6 +104,19 @@ if(PARSEC_HAVE_CUDA)
       set_tests_properties(runtime/cuda/${_name}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     endif()
   endforeach()
+  if(TARGET gpu_reshape)
+    # Reshaping a value that only a device holds needs the communication
+    # engine to read device memory. With MPI the producer's value is also
+    # written to the host and every chain passes. Without MPI the engine
+    # cannot read it, and the run must stop in parsec_fatal() rather than hand
+    # the consumers data they did not ask for. The regular expression makes
+    # ctest ignore the exit code of parsec_fatal(); a signal still fails the test.
+    parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1)
+    if(NOT MPI_C_FOUND)
+      set_tests_properties(runtime/cuda/gpu_reshape:gpu PROPERTIES
+                           PASS_REGULAR_EXPRESSION "Reshaping data that lives only on a device is not supported")
+    endif()
+  endif()
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/ptg_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)

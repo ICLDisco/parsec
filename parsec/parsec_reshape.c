@@ -51,13 +51,16 @@ void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
  * or the host mirror when the device holds the value in memory the engine
  * cannot read.
  *
- * Moving data held only by a device is not supported. When no copy holds the
- * value where the engine can read it, a warning is printed, nothing is read,
- * and the destination is zeroed so that it holds a defined value; the call
- * still returns success, so that the dependency completes.
+ * Moving data held only by a device is not supported (see #920): reading it
+ * would take a transfer that must not block the calling thread, which can be
+ * the communication thread, and telling whether the two layouts are the same
+ * so that the source could be handed over as is would take a comparison of
+ * datatypes that is not worth its cost. When no copy holds the value where the
+ * engine can read it, this is fatal: continuing would run the successors on
+ * data that is not the one they depend on.
  *
- * @return 0 when the data was moved or the warning was issued, otherwise the
- *         error of the communication engine (the layouts do not match).
+ * @return 0 when the data was moved, otherwise the error of the communication
+ *         engine (the layouts do not match).
  */
 int parsec_reshape_copy(parsec_execution_stream_t *es,
                         parsec_data_copy_t *dst,
@@ -69,15 +72,11 @@ int parsec_reshape_copy(parsec_execution_stream_t *es,
     int rc;
 
     if( NULL == source ) {
-        parsec_warning("Reshape: version %u of data %p is held only by device %d (copy %p), "
-                       "where the communication engine cannot read it. Reshaping data that lives only on a "
-                       "device is not supported: the reshaped copy %p is set to zero",
-                       src->version, (void*)src->original, (int)src->device_index, (void*)src, (void*)dst);
-        void *bytes = PARSEC_DATA_COPY_GET_PTR(dst);
-        if( (NULL != dst->original) && (NULL != bytes) ) {
-            memset(bytes, 0, dst->original->span);
-        }
-        return 0;
+        parsec_fatal("Reshape: version %u of data %p is held only by device %d (copy %p), "
+                     "where the communication engine cannot read it, and no host copy holds it. "
+                     "Reshaping data that lives only on a device is not supported (see #920)",
+                     src->version, (void*)src->original, (int)src->device_index, (void*)src);
+        return PARSEC_ERR_NOT_SUPPORTED;  /* parsec_fatal() does not return */
     }
     if( source != src ) {
         parsec_dep_description_retarget(&described, src, source);

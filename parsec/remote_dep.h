@@ -159,8 +159,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... );
 /**
  * Move the data of @p src into @p dst (a host copy) through the layouts of
  * @p layout, with the communication engine. Data held only by a device cannot
- * be read by the engine: this warns and zeroes @p dst instead (see the
- * definition).
+ * be read by the engine: this is fatal (see the definition).
  */
 int parsec_reshape_copy(struct parsec_execution_stream_s *es,
                         struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,

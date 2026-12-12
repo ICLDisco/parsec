@@ -30,12 +30,13 @@ extern "C" %{
  *   chain GH: producer on the device, consumer on the host
  *   chain HG: producer on the host,   consumer on the device
  *
- * This test is built but not registered with ctest. Reshaping a value that
- * only a device holds is not supported: the communication engine of a process
- * without MPI cannot read device memory, so the runtime warns and hands the
- * consumer a zeroed copy, and chain GG reads wrong data in that configuration.
+ * Reshaping a value that only a device holds is not supported: the
+ * communication engine of a process without MPI cannot read device memory.
  * With MPI the producer's value is also written to the host, and every chain
- * passes. Run it by hand: it is the check for the day this is supported.
+ * passes. Without MPI chain GG stops in parsec_fatal(), and the ctest entry
+ * expects that message: handing the consumers a copy that is not the value
+ * they depend on is worse than stopping. When reshape learns to move data
+ * between devices, that entry becomes a plain pass.
  */
 
 #include "parsec/parsec_config.h"
