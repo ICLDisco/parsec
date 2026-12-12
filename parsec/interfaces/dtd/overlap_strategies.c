@@ -186,6 +186,24 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                 continue;
             }
 
+            /* A task that writes a tile stays the one the next task using the tile is
+             * handed the data by, until that one shows up and takes its place: when a
+             * successor is inserted after this task completed, what it produced is
+             * forwarded from here, however long ago. If that is a copy a device
+             * elected for it (not the one the task came with), nothing but the
+             * device lists points at it, and once its readers are done the device is
+             * free to reclaim it. Keep it for as long as the task lives, which is
+             * what takes the task out of that role.
+             */
+            if( releasing && parsec_dtd_task_is_local(current_task) &&
+                (PARSEC_INOUT == op_type_on_current_flow || PARSEC_OUTPUT == op_type_on_current_flow) &&
+                !(FLOW_OF(current_task, current_dep)->flags & DATA_OUT_HELD) &&
+                NULL != current_task->super.data[current_dep].data_out &&
+                current_task->super.data[current_dep].data_out != current_task->super.data[current_dep].data_in ) {
+                FLOW_OF(current_task, current_dep)->flags |= DATA_OUT_HELD;
+                parsec_dtd_retain_data_copy(current_task->super.data[current_dep].data_out);
+            }
+
             if(action_mask & PARSEC_ACTION_RELEASE_LOCAL_DEPS) {
                 /* Both unordered access types retained a reader below: give it back */
                 if( PARSEC_INPUT == op_type_on_current_flow ||
@@ -276,6 +294,20 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
 
             int get_out = 0, tmp_desc_flow_index, release_parent = 0;
             parsec_dtd_task_t *nextinline = current_desc;
+            /* The successors are activated one after the other, and the first ones
+             * can run, complete and let go of their references on the data while the
+             * next ones are still being handed it. This task keeps no reference on
+             * the copy it passes on (a copy elected on a device is only reachable
+             * through the data and the device lists), so once the successors that
+             * were served first are done, the device is free to reclaim the copy
+             * under the feet of the others. Hold it until all of them have a
+             * reference of their own.
+             */
+            parsec_data_copy_t *forwarded_copy = NULL;
+            if( (action_mask & PARSEC_ACTION_RELEASE_LOCAL_DEPS) && (NULL != data.data) ) {
+                forwarded_copy = data.data;
+                PARSEC_DATA_COPY_RETAIN(forwarded_copy);
+            }
 
             do {
                 tmp_desc_flow_index = desc_flow_index;
@@ -375,6 +407,10 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                     }
                 }
             } while (0 == get_out);
+
+            if( NULL != forwarded_copy ) {
+                PARSEC_DATA_COPY_RELEASE(forwarded_copy);
+            }
 
 #if defined(DISTRIBUTED)
             if( (action_mask & PARSEC_ACTION_COMPLETE_LOCAL_TASK) && (NULL != arg->remote_deps) ) {

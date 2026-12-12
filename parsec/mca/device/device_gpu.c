@@ -230,11 +230,46 @@ parsec_gpu_unregister_writer(parsec_gpu_task_t *gpu_task, uint32_t flow_index, p
     return 1 == parsec_atomic_fetch_dec_int32(&copy->writers);
 }
 
+/* Keep the copy bound to a flow alive until the task is completed. Taking it
+ * twice is a no-op, so that a pop that is retried does not count twice. */
+static inline void
+parsec_device_flow_hold_data_out(parsec_gpu_task_t *gpu_task, uint32_t flow_index)
+{
+    parsec_data_copy_t *copy = gpu_task->ec->data[flow_index].data_out;
+
+    if( (NULL == copy) || (0 != (gpu_task->data_out_held & (1U << flow_index))) )
+        return;
+    gpu_task->data_out_held |= (1U << flow_index);
+    gpu_task->flow_info[flow_index].held_out = copy;
+    PARSEC_DATA_COPY_RETAIN(copy);
+}
+
+/* Let go of everything the task was holding. */
+static inline void
+parsec_device_task_drop_held_data_out(parsec_gpu_task_t *gpu_task)
+{
+    while( 0 != gpu_task->data_out_held ) {
+        uint32_t flow_index = (uint32_t)__builtin_ctz(gpu_task->data_out_held);
+        parsec_data_copy_t *copy = gpu_task->flow_info[flow_index].held_out;
+
+        gpu_task->data_out_held &= ~(1U << flow_index);
+        gpu_task->flow_info[flow_index].held_out = NULL;
+        PARSEC_DATA_COPY_RELEASE(copy);
+    }
+}
+
+static void parsec_device_task_t_destructor(parsec_gpu_task_t *gpu_task)
+{
+    if( (0 != gpu_task->data_out_held) && (NULL != gpu_task->flow_info) )
+        parsec_device_task_drop_held_data_out(gpu_task);
+}
+
 static void parsec_device_task_t_constructor(parsec_gpu_task_t *gpu_task)
 {
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_INVALID; /* need to be set later */
     gpu_task->pushout = 0;
     gpu_task->data_out_readers = 0;
+    gpu_task->data_out_held = 0;
     gpu_task->data_out_writers = 0;
     gpu_task->last_status = 0;
     gpu_task->submit = NULL;
@@ -256,7 +291,7 @@ static void parsec_device_task_t_constructor(parsec_gpu_task_t *gpu_task)
     gpu_task->priority = -1; // priority is inherited from the task
 }
 PARSEC_OBJ_CLASS_INSTANCE(parsec_gpu_task_t, parsec_list_item_t,
-                          parsec_device_task_t_constructor, NULL);
+                          parsec_device_task_t_constructor, parsec_device_task_t_destructor);
 
 static void parsec_device_dsl_task_t_constructor(parsec_gpu_dsl_task_t *gpu_dsl_task)
 {
@@ -5895,6 +5930,10 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
         assert( this_task->data[i].data_in == NULL || original == this_task->data[i].data_in->original );
 
         parsec_atomic_lock(&original->lock);
+        /* The reader goes back here, and with it the device is free to reclaim
+         * the copy, but the task is not completed yet: its successors are handed
+         * the copy only when it is. Keep it alive until then. */
+        parsec_device_flow_hold_data_out(gpu_task, i);
         /* The task stops using this copy here, whichever way it was accessing
          * it. A copy it only wrote to is nobody's to take back before this
          * point either. */
@@ -6390,7 +6429,15 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
         }
 
         if( !is_write ) {
-            /* A read-only flow leaves nothing behind for us to put back */
+            /* A read-only flow leaves nothing behind for us to put back, but
+             * it must not leave the device copy behind as the task's output
+             * either. The task is going to complete somewhere else, and its
+             * successors are handed whatever data_out names, without the task
+             * holding a reference on it: the device copy went back to the LRU
+             * above, where it is reclaimed, or superseded by a write on the
+             * host, long before they get to it. Hand them the host copy, as
+             * for a flow that is written. */
+            this_task->data[i].data_out = cpu_copy;
             parsec_atomic_unlock(&original->lock);
             continue;
         }
@@ -7257,6 +7304,8 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
         } else {
             parsec_device_kernel_epilog( gpu_device, iter );
             __parsec_complete_execution( es, iter->ec );
+            /* The successors have their own reference by now. */
+            parsec_device_task_drop_held_data_out(iter);
             /* A completion callback may have run a nested scheduling loop,
              * which lets the stream hold decrements again. */
             parsec_taskpool_nb_tasks_stop_deferring(es);
