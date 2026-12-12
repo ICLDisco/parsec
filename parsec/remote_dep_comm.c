@@ -675,32 +675,14 @@ static int remote_dep_inline_reshape(parsec_execution_stream_t *es,
                                      const parsec_dep_type_description_t *layout,
                                      parsec_data_copy_t *src)
 {
-    parsec_dep_type_description_t described = *layout;
-    parsec_data_copy_t *source;
     int rc;
 
     if( pin_dst && !parsec_device_data_copy_try_pin_reader(dst) ) {
         return PARSEC_ERR_OUT_OF_RESOURCE;  /* an accelerator is writing back to it */
     }
-
-    source = parsec_device_data_copy_pin_value(src);
-    if( NULL == source ) {
-        /* parsec_fatal() does not return, nothing was pinned for the source */
-        if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
-        parsec_fatal("Data copy %p holds version %u of data %p, which is no longer readable "
-                     "on any device: the local copy has nothing to read.",
-                     src, src->version, src->original);
-        return PARSEC_ERR_NOT_FOUND;
-    }
-    if( source != src ) {
-        parsec_dep_description_retarget(&described, src, source);
-    }
-
-    rc = parsec_ce.reshape(&parsec_ce, es,
-                           dst, described.dst_displ, described.dst_datatype, described.dst_count,
-                           source, described.src_displ, described.src_datatype, described.src_count);
-
-    parsec_device_data_copy_unpin_reader(source);
+    /* The source is held and read by the reshape, which looks for the copy that
+     * holds its value where the engine can read it. */
+    rc = parsec_reshape_copy(es, dst, src, layout);
     if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
     return rc;
 }
@@ -875,9 +857,9 @@ reshape_copy_allocate(parsec_dep_type_description_t* data)
      * reclaimed. */
     if( pinned ) parsec_device_data_copy_unpin_reader(dc);
 
-    parsec_data_start_transfer_ownership_to_copy(dc->original,
-                                                 0,
-                                                 PARSEC_FLOW_ACCESS_RW);
+    /* The copy is the valid one from the start, so that a consumer that runs
+     * on an accelerator stages it in from the host once it is published. */
+    parsec_data_transfer_ownership_to_copy(dc->original, 0, PARSEC_FLOW_ACCESS_WRITE);
     return dc;
 }
 
@@ -957,7 +939,13 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
                              reshape_data, type_id_dst, task_string, future);
 
         /* Nobody else sees reshape_data before the future is set */
-        remote_dep_inline_reshape(es, reshape_data, 0, dt->local, dt->data);
+        if( 0 != remote_dep_inline_reshape(es, reshape_data, 0, dt->local, dt->data) ) {
+            parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
+        }
+        /* A reshaped copy holds the value of its source in another layout, so it
+         * is the same version of it. It lives in a data of its own, so its
+         * version is only ever compared with the other copies of that data. */
+        reshape_data->version = dt->data->version;
 
         parsec_future_set(future, reshape_data);
 
@@ -2082,40 +2070,18 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
                          (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.destination) + cmd->memcpy.layout.dst_displ, cmd->memcpy.layout.dst_datatype,
                          cmd->memcpy.layout.dst_count);
 
-    /* Both copies are read and written directly here, so hold them for the
-     * duration rather than for the lifetime of the command. The source is read
-     * for the value it holds, so the host mirror stands in for a copy whose
-     * memory the device took back; the destination is where the result has to
-     * land, and nothing can stand in for that.
-     */
-    parsec_data_copy_t *source = parsec_device_data_copy_pin_value(cmd->memcpy.source);
+    /* The destination is written directly here, so hold it for the duration
+     * rather than for the lifetime of the command. It is a host copy, which
+     * pinning waits for rather than refuses; a device copy would need to be held
+     * differently, its memory being free to go away under the write. The source
+     * is held and read by the reshape, which looks for the copy that holds its
+     * value where the engine can read it. */
     int pinned_dst = parsec_device_data_copy_pin_reader(cmd->memcpy.destination);
-    int pinned_src = (NULL != source);
-
-    /* Every destination handed here is a host copy, and pinning one waits
-     * rather than refuses. A device copy would need to be held differently,
-     * its memory being free to go away under the write. */
     assert(pinned_dst);
 
-    if( !pinned_src ) {
-        parsec_fatal("Data copy %p holds version %u of data %p, which is no longer readable "
-                     "on any device: the local copy has nothing to read.",
-                     cmd->memcpy.source, cmd->memcpy.source->version, cmd->memcpy.source->original);
-        source = cmd->memcpy.source;
-    } else if( source != cmd->memcpy.source ) {
-        PARSEC_DATA_COPY_RETAIN(source);
-        parsec_dep_description_retarget(&cmd->memcpy.layout, cmd->memcpy.source, source);
-    }
-
-    int rc = parsec_ce.reshape(&parsec_ce, es,
-                               cmd->memcpy.destination, cmd->memcpy.layout.dst_displ, cmd->memcpy.layout.dst_datatype, cmd->memcpy.layout.dst_count,
-                               source, cmd->memcpy.layout.src_displ, cmd->memcpy.layout.src_datatype, cmd->memcpy.layout.src_count);
+    int rc = parsec_reshape_copy(es, cmd->memcpy.destination, cmd->memcpy.source, &cmd->memcpy.layout);
 
     if( pinned_dst ) parsec_device_data_copy_unpin_reader(cmd->memcpy.destination);
-    if( pinned_src ) {
-        parsec_device_data_copy_unpin_reader(source);
-        if( source != cmd->memcpy.source ) PARSEC_DATA_COPY_RELEASE(source);
-    }
 
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
@@ -2155,6 +2121,11 @@ static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
 
     int rc = remote_dep_nothread_memcpy(es, item);
     assert(PARSEC_SUCCESS == rc);
+
+    /* A reshaped copy holds the value of its source in another layout, so it
+     * is the same version of it. It lives in a data of its own, so its
+     * version is only ever compared with the other copies of that data. */
+    cmd->memcpy.destination->version = item->cmd.memcpy_reshape.dt->data->version;
 
     parsec_future_set(item->cmd.memcpy_reshape.future, cmd->memcpy.destination);
 

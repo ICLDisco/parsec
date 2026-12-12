@@ -113,6 +113,12 @@ if(PARSEC_HAVE_CUDA)
     target_link_libraries(gpu_writeback_other PRIVATE tests_runtime_common)
   endif(PARSEC_HAVE_MPI)
 
+  # A reshape of data that sits on an accelerator
+  parsec_addtest_executable(C gpu_reshape)
+  target_include_directories(gpu_reshape PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_reshape PRIVATE "gpu_reshape.jdf")
+  target_link_libraries(gpu_reshape PRIVATE tests_runtime_common)
+
   # Testing for communications to and from GPU
   parsec_addtest_executable(C cuda_rtt SOURCES rtt_main.c)
   target_include_directories(cuda_rtt PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
