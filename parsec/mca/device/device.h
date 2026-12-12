@@ -289,6 +289,16 @@ int  parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy);
 int parsec_device_copy_needs_writeback( const parsec_device_module_t *reader, const parsec_data_copy_t *copy );
 
 /**
+ * Find a copy of the value of @p copy that @p reader reaches faster: its own,
+ * then an accelerator it reads directly, then the host. A candidate holds the
+ * same version, has memory, and is neither empty nor being written into.
+ *
+ * @return NULL if @p copy is the closest already (or is not known to its data),
+ *         else the copy, with a reference taken for the caller.
+ */
+parsec_data_copy_t *parsec_device_closest_copy( const parsec_device_module_t *reader, parsec_data_copy_t *copy );
+
+/**
  * Ask the device holding @p copy to write it back to its host mirror. The
  * request is carried out asynchronously, by the manager of that device: the
  * caller keeps polling parsec_device_copy_needs_writeback() until the host

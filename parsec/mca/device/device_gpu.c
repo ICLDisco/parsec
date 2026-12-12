@@ -1742,6 +1742,18 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
                     goto find_another_data;
                 }
+                /* The references were counted before the data was locked, and a
+                 * successor inserted late (DTD) takes one under that lock: look
+                 * again, now that nobody can. Freeing a copy just handed over
+                 * would leave it without memory or data. A placeholder is meant
+                 * to be referenced, and is left alone. */
+                if( !keep_as_placeholder && (lru_gpu_elem->super.super.obj_reference_count > 1) ) {
+                    assert(0 != (lru_gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) );
+                    parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+                    gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
+                    parsec_atomic_unlock( &oldmaster->lock );
+                    goto find_another_data;
+                }
                 for( j = 0; j < i; j++ ) {
                     if( NULL == this_task->data[j].data_in ) continue;
                     if( this_task->data[j].data_in->original == oldmaster ) {
@@ -3932,6 +3944,58 @@ parsec_device_copy_needs_writeback( const parsec_device_module_t *reader, const 
     return PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state;
 }
 
+/* Distance from @p reader to @p copy for reading @p version: lower is closer,
+ * negative (no device has a negative id) if it cannot serve it. The lock of the
+ * data must be held. */
+static int
+parsec_device_copy_distance( const parsec_device_module_t *reader, const parsec_data_copy_t *copy, uint32_t version )
+{
+    if( (NULL == copy) || (NULL == copy->device_private) || (copy->version != version) ||
+        (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ||
+        (PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status) ) {
+        return -1;
+    }
+    if( copy->device_index == reader->device_index ) return 0;
+    if( !PARSEC_DEV_IS_GPU(reader->type) ) {
+        return (0 == copy->device_index) ? 0 : -1;
+    }
+    if( 0 == copy->device_index ) return 2;  /* host to device */
+    if( (reader->type == parsec_mca_device_get(copy->device_index)->type) &&
+        (((const parsec_device_gpu_module_t*)reader)->peer_access_mask & (1 << copy->device_index)) ) {
+        return 1;  /* device to device */
+    }
+    return -1;
+}
+
+parsec_data_copy_t *
+parsec_device_closest_copy( const parsec_device_module_t *reader, parsec_data_copy_t *copy )
+{
+    parsec_data_t *original = copy->original;
+    parsec_data_copy_t *closest = NULL;
+    int closest_distance;
+
+    if( (NULL == original) || ((uint32_t)copy->device_index >= parsec_nb_devices) ) return NULL;
+
+    parsec_atomic_lock(&original->lock);
+    /* Only a copy its data knows has siblings */
+    if( original->device_copies[copy->device_index] == copy ) {
+        closest_distance = parsec_device_copy_distance(reader, copy, copy->version);
+        for( uint32_t device = 0; (0 != closest_distance) && (device < parsec_nb_devices); device++ ) {
+            parsec_data_copy_t *candidate = original->device_copies[device];
+            int distance;
+            if( (candidate == copy) || (NULL == candidate) || (NULL == parsec_mca_device_get(device)) ) continue;
+            distance = parsec_device_copy_distance(reader, candidate, copy->version);
+            if( (distance >= 0) && ((closest_distance < 0) || (distance < closest_distance)) ) {
+                closest_distance = distance;
+                closest = candidate;
+            }
+        }
+        if( NULL != closest ) PARSEC_DATA_COPY_RETAIN(closest);
+    }
+    parsec_atomic_unlock(&original->lock);
+    return closest;
+}
+
 static parsec_task_class_t parsec_device_writeback_request_tc = {
     .name = "WRITEBACK REQUEST",
     .nb_flows = 0,
@@ -3943,6 +4007,7 @@ static parsec_task_class_t parsec_device_writeback_request_tc = {
  * is what the command carries around and what is freed with the command. */
 typedef struct {
     parsec_task_t                 task;
+    parsec_taskpool_t            *asker_taskpool;   /* of the running task that asked; the request has none */
     int                           has_host_layout;  /* @p host_layout tells how to make the host copy */
     parsec_dep_data_description_t host_layout;
 } parsec_device_writeback_request_t;
@@ -4010,6 +4075,7 @@ parsec_device_request_writeback( parsec_execution_stream_t *es, parsec_data_copy
     gpu_task->ec->priority = INT32_MAX;
     gpu_task->priority = INT32_MAX;
     gpu_task->nb_flows = 0;
+    request->asker_taskpool = (NULL != reader) ? reader->taskpool : NULL;
     request->has_host_layout = has_host_layout;
     if( has_host_layout ) request->host_layout = host_layout;
     /* The request names the copy, and holds it until the manager is done. */
@@ -6645,15 +6711,17 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
      * the taskpool of the task in hand, which that live task keeps from ending,
      * so publishing here runs no completion callback.
      *
-     * The task in hand is always a task of a DSL: the DSL hooks are the only
-     * callers. The commands the device queues for itself (prefetch, D2D
+     * The task in hand is a DSL task, or the running task that asked for a
+     * write-back (the request carries its taskpool). The commands the device queues for itself (prefetch, D2D
      * transfer complete, release of a copy) never enter here, go straight to
      * the pending queue, and are not counted by the termination detector, as
      * they hold data copies and not a taskpool. The manager completes none of
      * them through __parsec_complete_execution(), so none makes a decrement. */
     assert( NULL == es->nb_tasks_deferred_tp ||
             (NULL != gpu_task && NULL != gpu_task->ec &&
-             gpu_task->ec->taskpool == es->nb_tasks_deferred_tp) );
+             (((PARSEC_GPU_TASK_TYPE_WRITEBACK == gpu_task->task_type)
+               ? ((parsec_device_writeback_request_t*)gpu_task->ec)->asker_taskpool
+               : gpu_task->ec->taskpool) == es->nb_tasks_deferred_tp)) );
     parsec_taskpool_nb_tasks_stop_deferring(es);
 
     PARSEC_DEBUG_VERBOSE(5, parsec_gpu_output_stream, "GPU[%d:%s]: Entering GPU management",

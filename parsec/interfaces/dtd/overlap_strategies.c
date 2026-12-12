@@ -133,6 +133,8 @@ release_ownership_of_data(parsec_dtd_task_t *current_task, int flow_index)
  * @param[in]   action_mask,ontask_arg
  * @param[in]   ontask
  *                  Function pointer to function that activates successor
+ * @param[in]   handed
+ *                  The copy handed to the successors instead of data_out, if not NULL.
  *
  ******************************************************************************/
 void
@@ -140,7 +142,8 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                                const parsec_task_t *this_task,
                                uint32_t action_mask,
                                parsec_ontask_function_t *ontask,
-                               void *ontask_arg )
+                               void *ontask_arg,
+                               parsec_data_copy_t *handed )
 {
     parsec_dtd_task_t *current_task = (parsec_dtd_task_t *)this_task;
     int current_dep;
@@ -172,6 +175,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
             current_desc = (DESC_OF(current_task, current_dep))->task;
             op_type_on_current_flow = (FLOW_OF(current_task, current_dep)->op_type & PARSEC_GET_OP_TYPE);
             tile = FLOW_OF(current_task, current_dep)->tile;
+            parsec_data_copy_t *output = (NULL != handed) ? handed : current_task->super.data[current_dep].data_out;
 
             if( NULL == tile ) {
                 continue;
@@ -199,9 +203,9 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
              */
             if(current_task == current_desc) {
                 if( releasing && parsec_dtd_task_is_local(current_desc) ) {
-                    current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_in = current_task->super.data[current_dep].data_out;
-                    current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_out = current_task->super.data[current_dep].data_out;
-                    parsec_dtd_retain_data_copy(current_task->super.data[current_dep].data_out);
+                    current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_in = output;
+                    current_desc->super.data[(DESC_OF(current_task, current_dep))->flow_index].data_out = output;
+                    parsec_dtd_retain_data_copy(output);
                 }
                 continue;
             }
@@ -251,7 +255,7 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
 #endif
 
             /* setting data */
-            data.data   = current_task->super.data[current_dep].data_out;
+            data.data   = output;
             adt = parsec_dtd_get_arena_datatype(this_task->taskpool->context,
                                                 FLOW_OF(current_task, current_dep)->arena_index);
             if( NULL != adt ) {
@@ -281,9 +285,9 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                 if(action_mask & PARSEC_ACTION_RELEASE_LOCAL_DEPS) {
                     if(parsec_dtd_task_is_local(current_desc)) {
                        /* printf("[iterate_sucessors] %s -> %s, data_in = %p, data_out = %p\n", current_task->super.task_class->name, current_desc->super.task_class->name, current_desc->super.data[desc_flow_index].data_in, current_task->super.data[current_dep].data_out); */
-                       current_desc->super.data[desc_flow_index].data_in = current_task->super.data[current_dep].data_out;
+                       current_desc->super.data[desc_flow_index].data_in = output;
                         /* We retain local, remote data for each successor */
-                        parsec_dtd_retain_data_copy(current_task->super.data[current_dep].data_out);
+                        parsec_dtd_retain_data_copy(output);
                     }
                 }
 

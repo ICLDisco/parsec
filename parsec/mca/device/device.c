@@ -110,6 +110,7 @@ parsec_data_copy_t *parsec_device_data_copy_pin_value(parsec_data_copy_t *copy)
     return parsec_device_data_copy_pin_reader(copy) ? copy : NULL;
 }
 int parsec_device_copy_needs_writeback(const parsec_device_module_t *reader, const parsec_data_copy_t *copy) { (void)reader; (void)copy; return 0; }
+parsec_data_copy_t *parsec_device_closest_copy(const parsec_device_module_t *reader, parsec_data_copy_t *copy) { (void)reader; (void)copy; return NULL; }
 int parsec_device_request_writeback(parsec_execution_stream_t *es, parsec_data_copy_t *copy, const parsec_task_t *reader, int reader_flow) { (void)es; (void)copy; (void)reader; (void)reader_flow; return PARSEC_SUCCESS; }
 int parsec_device_copy_out_of_reach_of_comm(const parsec_data_copy_t *copy) { (void)copy; return 0; }
 int parsec_device_request_writeback_notify(parsec_execution_stream_t *es, parsec_data_copy_t *copy, const parsec_task_t *reader, int reader_flow, parsec_device_writeback_callback_t *callback, void *cookie) { (void)es; (void)copy; (void)reader; (void)reader_flow; (void)callback; (void)cookie; return 1; }

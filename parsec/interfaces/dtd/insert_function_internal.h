@@ -378,7 +378,8 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t * es,
                                const parsec_task_t * this_task,
                                uint32_t action_mask,
                                parsec_ontask_function_t * ontask,
-                               void *ontask_arg );
+                               void *ontask_arg,
+                               parsec_data_copy_t *handed );
 
 /* Function to remove tile from hash_table
  */
