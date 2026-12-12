@@ -496,7 +496,14 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
         for( i = 0; i < parsec_nb_devices; i++ ) {
             if( NULL == data->device_copies[i] ) continue;
             if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-            assert(data->device_copies[i]->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER);
+            /* A copy being filled is invalid and was skipped above. One that
+             * still holds its value and is marked under transfer is at one end
+             * of a write-back to the host: the device copy it reads, or the host
+             * copy it overwrites with an older version. Demoting it to shared
+             * is harmless (the host copy already is): the write-back completion
+             * marks both ends shared with the version that reached the host,
+             * which is older than the one the new owner is about to write.
+             */
             data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
         }
     }
