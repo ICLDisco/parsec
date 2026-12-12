@@ -100,6 +100,23 @@ const parsec_termdet_module_t parsec_termdet_local_module = {
 #define PARSEC_TERMDET_LOCAL_BUSY        ((void*)(0x2))
 #define PARSEC_TERMDET_LOCAL_TERMINATING ((void*)(0x3))
 
+/* Termination is detected by whoever observes both 'the counters are zero' and
+ * 'the taskpool is BUSY'. The counters and the monitor are different memory
+ * locations, and the atomics are relaxed: without a full fence between the
+ * update of the counters and the read of the monitor here, and between the
+ * update of the monitor and the read of the counters in taskpool_ready(), each
+ * side can miss the other's store (store buffering on weakly ordered CPUs). The
+ * last counter update is then not seen as the termination, and nobody ever
+ * detects it.
+ *
+ * Whoever has just brought the counters to zero asks this, and not the monitor
+ * directly. */
+static inline int parsec_termdet_local_fenced_is_busy(parsec_taskpool_t *tp)
+{
+    parsec_mfence();
+    return PARSEC_TERMDET_LOCAL_BUSY == tp->tdm.monitor;
+}
+
 static void parsec_termdet_local_monitor_taskpool(parsec_taskpool_t *tp,
                                                   parsec_termdet_termination_detected_function_t cb)
 {
@@ -180,6 +197,8 @@ static int parsec_termdet_local_taskpool_ready(parsec_taskpool_t *tp)
     PARSEC_OBJ_RETAIN(tp);
     parsec_atomic_wmb();
     parsec_atomic_cas_ptr(&tp->tdm.monitor, PARSEC_TERMDET_LOCAL_NOT_READY, PARSEC_TERMDET_LOCAL_BUSY);
+    /* Pairs with the fence in parsec_termdet_local_fenced_is_busy() */
+    parsec_mfence();
     PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p READY", tp);
     if( tp->nb_pending_actions == 0) {
         /* It's possible another thread sees nb_pending_actions == 0 and BUSY before me, so call the callback
@@ -209,7 +228,7 @@ static int32_t parsec_termdet_local_taskpool_set_nb_tasks(parsec_taskpool_t *tp,
             nbpa = parsec_atomic_fetch_dec_int32(&tp->nb_pending_actions) - 1;
             PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p  NB_PA %d -> %d", tp, nbpa+1, nbpa);
         }
-        if( tp->tdm.monitor == PARSEC_TERMDET_LOCAL_BUSY && nbpa == 0 ) {
+        if( 0 == nbpa && parsec_termdet_local_fenced_is_busy(tp) ) {
             PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p nbpa == 0", tp);
             if( parsec_atomic_cas_ptr(&tp->tdm.monitor, PARSEC_TERMDET_LOCAL_BUSY, PARSEC_TERMDET_LOCAL_TERMINATING) ) {
                 parsec_termdet_local_termination_detected(tp);
@@ -227,7 +246,7 @@ static int32_t parsec_termdet_local_taskpool_set_runtime_actions(parsec_taskpool
     do {
         ov = tp->nb_pending_actions;
     } while(!parsec_atomic_cas_int32(&tp->nb_pending_actions, ov, v));
-    if( tp->tdm.monitor == PARSEC_TERMDET_LOCAL_BUSY && v == 0 ) {
+    if( 0 == v && parsec_termdet_local_fenced_is_busy(tp) ) {
         if( parsec_atomic_cas_ptr(&tp->tdm.monitor, PARSEC_TERMDET_LOCAL_BUSY, PARSEC_TERMDET_LOCAL_TERMINATING) ) {
             parsec_termdet_local_termination_detected(tp);
         }
@@ -252,7 +271,7 @@ static int32_t parsec_termdet_local_taskpool_addto_nb_tasks(parsec_taskpool_t *t
         assert(nbpa >= 0);
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-LOCAL:\tTASKPOOL %p  NB_PA %d -> %d", tp, nbpa+1, nbpa);
     }
-    if( tp->tdm.monitor == PARSEC_TERMDET_LOCAL_BUSY && nbpa == 0 ) {
+    if( 0 == nbpa && parsec_termdet_local_fenced_is_busy(tp) ) {
         if( parsec_atomic_cas_ptr(&tp->tdm.monitor, PARSEC_TERMDET_LOCAL_BUSY, PARSEC_TERMDET_LOCAL_TERMINATING) ) {
             parsec_termdet_local_termination_detected(tp);
        }
@@ -269,7 +288,7 @@ static int32_t parsec_termdet_local_taskpool_addto_runtime_actions(parsec_taskpo
         return tp->nb_pending_actions;
     ov = parsec_atomic_fetch_add_int32(&tp->nb_pending_actions, v);
     assert(ov+v >= 0);
-    if( tp->tdm.monitor == PARSEC_TERMDET_LOCAL_BUSY && ov+v == 0 ) {
+    if( 0 == ov+v && parsec_termdet_local_fenced_is_busy(tp) ) {
         if( parsec_atomic_cas_ptr(&tp->tdm.monitor, PARSEC_TERMDET_LOCAL_BUSY, PARSEC_TERMDET_LOCAL_TERMINATING) ) {
             parsec_termdet_local_termination_detected(tp);
         }

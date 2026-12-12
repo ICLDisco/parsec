@@ -2117,11 +2117,11 @@ parsec_dtd_not_sent_to_rank(parsec_dtd_task_t *this_task, int flow_index, int ds
                      this_task->super.taskpool->context->nb_nodes, dst_rank);
     }
 
-    if( !(rank_sent_to[array_index] & rank_mask) ) {
-        rank_sent_to[array_index] |= rank_mask;
-        return 1;
-    }
-    return 0;
+    /* The completion of a task and the insertion of a successor of a task that
+     * is already done can come here at the same time, from different threads: the
+     * rank must be claimed atomically, or both of them send the activation. */
+    return 0 == (rank_mask & (uint32_t)parsec_atomic_fetch_or_int32((volatile int32_t *)&rank_sent_to[array_index],
+                                                                     (int32_t)rank_mask));
 }
 
 /* **************************************************************************** */
