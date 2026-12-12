@@ -252,7 +252,7 @@ parsec_insert_dtd_flush_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *ti
  */
 int
 parsec_dtd_insert_flush_task(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int task_rank,
-                             int priority, bool is_first_flush_task)
+                             int priority)
 {
     parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
 
@@ -272,12 +272,10 @@ parsec_dtd_insert_flush_task(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int
          * it has and one to indicate when we have executed the task */
         (void)parsec_atomic_fetch_add_int32(&object->obj_reference_count, 2);
     } else {
-        (void)parsec_atomic_fetch_inc_int32(&object->obj_reference_count);
-        if (is_first_flush_task) {
-            /* add another reference to prevent a release of the task
-             * as the last_writer, it will be released once the dependency is released */
-            parsec_dtd_remote_task_retain(this_task);
-        }
+        /* The reference of the last writer of the tile. The task that replaces it releases it, or the end of
+         * parsec_dtd_insert_flush_task_pair() if there is none. Where a local task depends on this one, the
+         * dependency holds a reference of its own until the data arrives. */
+        parsec_dtd_remote_task_retain(this_task);
     }
 
     parsec_insert_dtd_flush_task(this_task, tile);
@@ -310,22 +308,57 @@ parsec_dtd_insert_flush_task_pair(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile
          * been used, so it is in the same state as a
          * flush would result in.
          */
+        parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
+        const int my_rank = tp->context->my_rank;
+        const bool need_pair = (last_writer.task->rank != tile->rank);
+
+        if( my_rank != tile->rank && my_rank != last_writer.task->rank ) {
+            /* This rank is neither the last writer of the tile, nor its owner: the data does not move
+             * through it, and it has nothing to wait for. A flush task here would only be a placeholder that
+             * becomes the last writer of the tile for good, and holds it (and the data it points to) forever.
+             * Do not create it. Ranks agree on the identifier of the tasks by counting them, so
+             * account for the ones that are not created.
+             *
+             * The tasks of this rank that use the tile may not be done, and they do not need the flush
+             * task for it to wait for them: each of them holds the tile until it is released. */
+            for( int i = 0; i < (need_pair ? 2 : 1); i++ )
+                (void)parsec_atomic_fetch_inc_int32(&dtd_tp->task_id);
+
+            /* The flush is the end of the story for the tile: it releases the last writer, as the flush task would have. */
+            parsec_dtd_last_user_lock(&(tile->last_user));
+            READ_FROM_TILE(last_writer, tile->last_writer);
+            tile->last_writer.task = NULL;
+            parsec_dtd_last_user_unlock(&(tile->last_user));
+            if( parsec_dtd_task_is_remote(last_writer.task) ) {
+                parsec_dtd_remote_task_release(last_writer.task);
+            }
+            return 1;
+        }
 
         /* We at first insert a task in the rank of the last_writer of the tile
          * to clean up the last_writer.
          */
-        if(last_writer.task->rank != tile->rank) {
+        if( need_pair ) {
             /* We only need a pair if these ranks are not same */
-            parsec_dtd_tile_retain(tile);
-            parsec_dtd_insert_flush_task(tp, tile, last_writer.task->rank, 0, true);
+            parsec_dtd_insert_flush_task(tp, tile, last_writer.task->rank, 0);
         }
-
 
         /* We insert a second task in the rank of the original owner of the tile
          * this task will be used to receive the data.
          */
-        parsec_dtd_tile_retain(tile);
-        parsec_dtd_insert_flush_task(tp, tile, tile->rank, 0, false);
+        parsec_dtd_insert_flush_task(tp, tile, tile->rank, 0);
+
+        /* The flush is the end of the story for the tile: no task will replace its last writer, and
+         * the reference the last writer holds as such is released here, where it is a remote task. */
+        parsec_dtd_last_user_lock(&(tile->last_user));
+        READ_FROM_TILE(last_writer, tile->last_writer);
+        if( parsec_dtd_task_is_remote(last_writer.task) ) {
+            tile->last_writer.task = NULL;
+        }
+        parsec_dtd_last_user_unlock(&(tile->last_user));
+        if( parsec_dtd_task_is_remote(last_writer.task) ) {
+            parsec_dtd_remote_task_release(last_writer.task);
+        }
     }
 
     return 1;
@@ -342,7 +375,6 @@ static inline void
 parsec_internal_dtd_data_flush(parsec_dtd_tile_t *tile, parsec_taskpool_t *tp)
 {
     assert(tile->flushed == NOT_FLUSHED);
-    parsec_dtd_tile_retain(tile);
 
     /* The flush bypasses parsec_insert_dtd_task and takes its source from tile->last_writer, which the
      * tasks of a run never become: close the run first. */
@@ -352,6 +384,8 @@ parsec_internal_dtd_data_flush(parsec_dtd_tile_t *tile, parsec_taskpool_t *tp)
 
     tile->flushed = FLUSHED;
     parsec_dtd_tile_remove( tile->dc, tile->key );
+    /* Give back the reference of the owner. The tile stays as long as a task holds it: the flush tasks
+     * that were inserted, and the tasks inserted before them that are not done. */
     parsec_dtd_tile_release( tile );
 }
 
