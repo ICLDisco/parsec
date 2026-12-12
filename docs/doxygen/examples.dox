@@ -21,3 +21,7 @@
 /** @brief This example shows how to solve the Read After Write Problem using Control Flow
  * @example Ex07_RAW_CTL.jdf
  */
+/** @brief Describing the data of a dependency with a shape
+ * This example shows what the shape of a dependency can describe: a reshape, a part of a tile, a receive sized by what arrives (AUTO or an application arena) and a displacement.
+ * @example Ex08_Shape.jdf
+ */

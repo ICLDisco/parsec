@@ -17,6 +17,8 @@ is written in the properties of the dependency, in one block of C code:
 
 The block runs where the runtime needs the description, and sets the fields of
 `spec`. What it leaves out takes the default of the runtime, described below.
+The [examples of shapes](@ref ptg_shape_examples) go through what a shape can
+describe, case by case.
 
 The two sides of a shape
 ------------------------

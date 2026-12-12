@@ -24,6 +24,8 @@ if( TARGET parsec-ptgpp )
   target_ptg_sources(ex06 PRIVATE "Ex06_RAW.jdf")
   parsec_addexample(C ex07)
   target_ptg_sources(ex07 PRIVATE "Ex07_RAW_CTL.jdf")
+  parsec_addexample(C ex08)
+  target_ptg_sources(ex08 PRIVATE "Ex08_Shape.jdf")
 endif( TARGET parsec-ptgpp )
 
 add_subdirectory(interfaces/dtd)
