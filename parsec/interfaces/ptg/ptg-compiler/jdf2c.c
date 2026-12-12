@@ -5130,86 +5130,233 @@ jdf_generate_arena_string_from_datatype(string_arena_t *sa,
 }
 
 /*
- * [type = AUTO]: the receive is sized after the incoming payload, from the
- * runtime arena of buffers sized at runtime, as elements of the layout (bytes
- * by default). The datatype and the count come from the dependency context
- * (parsec_dep_auto_datatype / parsec_dep_auto_count).
+ * The description of a dependency is built in a parsec_dep_spec_t: one
+ * parsec_dep_type_spec_t for the side that holds the data (type_remote, or
+ * type_data for a data collection) and one for the side of the task (type).
+ * The code generated here sets the fields the dependency writes and the mask
+ * of those; parsec_dep_type_apply() completes the others with the runtime
+ * defaults and stores the result in the description.
  */
+#define JDF_DEP_SPEC "__parsec_dep_spec"
+
+/* the arena of the type, the default arena if the type is undefined */
+#define JDF_SPEC_ARENA_ALWAYS         0x01
+/* the arena of the type, only if the type or the layout is written */
+#define JDF_SPEC_ARENA_IF_DEFINED     0x02
+/* an undefined type is the datatype of the default arena, not the runtime default */
+#define JDF_SPEC_OPAQUE_IF_UNDEFINED  0x04
+/* the type alone decides whether the datatype is undefined, a layout does not */
+#define JDF_SPEC_TYPE_ONLY            0x08
+
 static void
-jdf_generate_auto_remote_datatype(jdf_datatransfer_type_t datatype, expr_info_t *info,
-                                  string_arena_t *sa_arena, string_arena_t *sa_type,
-                                  string_arena_t *sa_count, string_arena_t *sa_displ)
+jdf_generate_spec_declare(string_arena_t *sa, const char *spaces)
 {
-    const char *ctx = (NULL != info->dep_ctx) ? info->dep_ctx : "&parsec_dep_context_none";
-    char *layout = (NULL == datatype.layout) ? strdup("parsec_datatype_int8_t")
-                                             : strdup(dump_expr((void**)datatype.layout, info));
-    string_arena_add_string(sa_arena, "PARSEC_ARENA_AUTO");
-    string_arena_add_string(sa_type, "parsec_dep_auto_datatype(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_count, "parsec_dep_auto_count(%s, %s)", ctx, layout);
-    string_arena_add_string(sa_displ, "0");
-    free(layout);
+    string_arena_add_string(sa, "%sparsec_dep_spec_t " JDF_DEP_SPEC " = { .data = { .set = 0 }, .task = { .set = 0 } };\n",
+                            spaces);
 }
 
 static void
-jdf_generate_code_fillup_datatypes(string_arena_t * sa_tmp_arena,     string_arena_t * sa_arena,
-                                   string_arena_t * sa_tmp_type_src,  string_arena_t * sa_type_src,
-                                   string_arena_t * sa_tmp_displ_src, string_arena_t * sa_displ_src,
-                                   string_arena_t * sa_tmp_count_src, string_arena_t * sa_count_src,
-                                   string_arena_t * sa_tmp_type_dst,
-                                   string_arena_t * sa_tmp_displ_dst,
-                                   string_arena_t * sa_tmp_count_dst,
-                                   string_arena_t * sa_out,
-                                   char * access, char * target, int dump_all)
+jdf_generate_spec_set(string_arena_t *sa, const char *spaces, const char *side, unsigned fields)
 {
-    /* Prepare the memory layout of the output dependency. */
-    if( dump_all || (sa_arena == NULL) || strcmp(string_arena_get_string(sa_tmp_arena), string_arena_get_string(sa_arena))) {
-        /* The type might change (possibly from undefined), so let's output */
-        if(sa_arena != NULL){
-            string_arena_init(sa_arena);
-            string_arena_add_string(sa_arena, "%s", string_arena_get_string(sa_tmp_arena));
-        }
-        string_arena_add_string(sa_out, "    data%s%s.arena  = %s;\n", access, target, string_arena_get_string(sa_tmp_arena));
-        /* As we change the arena force the reset of the layout */
-        if(sa_type_src != NULL){
-            string_arena_init(sa_type_src);
-        }
+    string_arena_t *sa_mask = string_arena_new(128);
+    if( fields & 0x1 ) string_arena_add_string(sa_mask, "%sPARSEC_DEP_TYPE_ARENA", strlen(string_arena_get_string(sa_mask)) ? " | " : "");
+    if( fields & 0x2 ) string_arena_add_string(sa_mask, "%sPARSEC_DEP_TYPE_DATATYPE", strlen(string_arena_get_string(sa_mask)) ? " | " : "");
+    if( fields & 0x4 ) string_arena_add_string(sa_mask, "%sPARSEC_DEP_TYPE_COUNT", strlen(string_arena_get_string(sa_mask)) ? " | " : "");
+    if( fields & 0x8 ) string_arena_add_string(sa_mask, "%sPARSEC_DEP_TYPE_DISPL", strlen(string_arena_get_string(sa_mask)) ? " | " : "");
+    string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.set = %s;\n", spaces, side,
+                            strlen(string_arena_get_string(sa_mask)) ? string_arena_get_string(sa_mask) : "0");
+    string_arena_free(sa_mask);
+}
+
+/* The fields of one side of the spec that the properties of a dependency write */
+static void
+jdf_generate_type_spec(string_arena_t *sa, const char *spaces, const char *side,
+                       jdf_datatransfer_type_t datatype, int flags, expr_info_t *info)
+{
+    string_arena_t *sa_adt = string_arena_new(64);
+    int type_undefined = (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype));
+    int undefined = type_undefined && ((flags & JDF_SPEC_TYPE_ONLY) || (NULL == datatype.layout));
+    unsigned fields = 0;
+
+    jdf_generate_arena_string_from_datatype_ctx(sa_adt, datatype, info->dep_ctx);
+
+    if( (flags & JDF_SPEC_ARENA_ALWAYS) || ((flags & JDF_SPEC_ARENA_IF_DEFINED) && !undefined) ) {
+        string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.arena = %s->arena;\n",
+                                spaces, side, string_arena_get_string(sa_adt));
+        fields |= 0x1;
     }
-    if( dump_all || (sa_type_src == NULL) || strcmp(string_arena_get_string(sa_tmp_type_src), string_arena_get_string(sa_type_src))) {
-        /* Same thing: the memory layout may change at anytime */
-        if(sa_type_src != NULL){
-            string_arena_init(sa_type_src);
-            string_arena_add_string(sa_type_src, "%s", string_arena_get_string(sa_tmp_type_src));
+    if( !undefined || (flags & JDF_SPEC_OPAQUE_IF_UNDEFINED) ) {
+        if( NULL == datatype.layout ) {
+            string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.datatype = %s->opaque_dtt;\n",
+                                    spaces, side, string_arena_get_string(sa_adt));
+        } else {
+            string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.datatype = %s;\n",
+                                    spaces, side, dump_expr((void**)datatype.layout, info));
         }
-        string_arena_add_string(sa_out, "    data%s%s.src_datatype = %s;\n"
-                                        "    data%s%s.dst_datatype = %s;\n",
-                                        access, target, string_arena_get_string(sa_tmp_type_src),
-                                        access, target, (sa_tmp_type_dst == NULL) ? string_arena_get_string(sa_tmp_type_src) :
-                                                            string_arena_get_string(sa_tmp_type_dst));
+        fields |= 0x2;
     }
-    if( dump_all || ( sa_count_src == NULL ) || strcmp(string_arena_get_string(sa_tmp_count_src), string_arena_get_string(sa_count_src))) {
-        /* Same thing: the number of transmitted elements may change at anytime */
-        if( sa_count_src != NULL ){
-            string_arena_init(sa_count_src);
-            string_arena_add_string(sa_count_src, "%s", string_arena_get_string(sa_tmp_count_src));
-        }
-        string_arena_add_string(sa_out, "    data%s%s.src_count  = %s;\n"
-                                        "    data%s%s.dst_count  = %s;\n",
-                                        access, target, string_arena_get_string(sa_tmp_count_src),
-                                        access, target, (sa_tmp_count_dst == NULL) ? string_arena_get_string(sa_tmp_count_src) :
-                                                            string_arena_get_string(sa_tmp_count_dst));
+    if( datatype.has_count ) {
+        string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.count = %s;\n",
+                                spaces, side, dump_expr((void**)datatype.count, info));
+        fields |= 0x4;
     }
-    if( dump_all || ( sa_displ_src == NULL) || strcmp(string_arena_get_string(sa_tmp_displ_src), string_arena_get_string(sa_displ_src))) {
-        /* Same thing: the displacement may change at anytime */
-        if( sa_displ_src != NULL){
-            string_arena_init(sa_displ_src);
-            string_arena_add_string(sa_displ_src, "%s", string_arena_get_string(sa_tmp_displ_src));
-        }
-        string_arena_add_string(sa_out, "    data%s%s.src_displ    = %s;\n"
-                                        "    data%s%s.dst_displ    = %s;\n",
-                                        access, target, string_arena_get_string(sa_tmp_displ_src),
-                                        access, target, (sa_tmp_displ_dst == NULL) ? string_arena_get_string(sa_tmp_displ_src) :
-                                                            string_arena_get_string(sa_tmp_displ_dst));
+    if( datatype.has_displ ) {
+        string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.displ = %s;\n",
+                                spaces, side, dump_expr((void**)datatype.displ, info));
+        fields |= 0x8;
     }
+    jdf_generate_spec_set(sa, spaces, side, fields);
+    string_arena_free(sa_adt);
+}
+
+/* A control carries nothing: no arena, no datatype, a count of 0 */
+static void
+jdf_generate_control_spec(string_arena_t *sa, const char *spaces, const char *side)
+{
+    string_arena_add_string(sa, "%s" JDF_DEP_SPEC ".%s.count = 0;  /* Control: always empty */\n", spaces, side);
+    jdf_generate_spec_set(sa, spaces, side, 0x4);
+}
+
+/* Store one side of the spec as what is on the wire */
+static void
+jdf_generate_wire_apply(string_arena_t *sa, const char *spaces, const char *wire,
+                        const char *side, const char *policy, const char *copy)
+{
+    string_arena_add_string(sa, "%sparsec_dep_wire_apply(%s, &" JDF_DEP_SPEC ".%s, %s, %s);\n",
+                            spaces, wire, side, policy, copy);
+}
+
+/* The shape of the dependency describes its data: run it to fill the spec */
+static void
+jdf_generate_shape_call(string_arena_t *sa, const char *spaces, const jdf_dep_t *dl, const expr_info_t *info)
+{
+    assert( NULL != dl->shape );
+    string_arena_add_string(sa, "%s%s(__parsec_tp, %s, this_task, %s, &" JDF_DEP_SPEC ");\n",
+                            spaces, dl->shape->jdf_c_code.fname, info->assignments,
+                            (NULL != info->dep_ctx) ? info->dep_ctx : "&parsec_dep_context_none");
+}
+
+/* The sides of the spec that a site of the generated code uses */
+#define JDF_SHAPE_TASK_SIDE  0x1
+#define JDF_SHAPE_DATA_SIDE  0x2
+
+/* The shape of a dependency may receive the data with AUTO (PARSEC_ARENA_AUTO): in a
+ * buffer sized after the incoming payload, handed to the task as received. That is only valid on
+ * the data side of an input dependency from another task, on a READ flow: there is no incoming
+ * payload anywhere else, and a task that writes the buffer could need more than it holds. The
+ * shape is C code that can reach AUTO in many ways (a function, a macro, the fields of the
+ * spec by hand), so the compiler cannot tell: the sites where AUTO is not valid check what the
+ * shape did, and name the dependency when it is AUTO.
+ * The sides are the ones the site uses, why says what is wrong with AUTO there. */
+static void
+jdf_generate_auto_check(string_arena_t *sa, const char *spaces, const jdf_dataflow_t *flow,
+                        const jdf_dep_t *dl, unsigned sides, const char *why)
+{
+    const char *side_name[2] = { "task", "data" };
+    string_arena_t *cond = string_arena_new(128);
+
+    if( 0 == sides ) {
+        string_arena_free(cond);
+        return;
+    }
+    for(int side = 0; side < 2; side++) {
+        if( !(sides & (1U << side)) ) continue;
+        string_arena_add_string(cond, "%s((" JDF_DEP_SPEC ".%s.set & PARSEC_DEP_TYPE_ARENA) && (PARSEC_ARENA_AUTO == " JDF_DEP_SPEC ".%s.arena))",
+                                (0 == strlen(string_arena_get_string(cond))) ? "" : " || ",
+                                side_name[side], side_name[side]);
+    }
+    string_arena_add_string(sa, "%sif( PARSEC_UNLIKELY(%s) ) {\n"
+                                "%s  parsec_fatal(\"%s, line %d: the shape of dependency %d of flow %s of task class %s receives"
+                                " the data with AUTO (PARSEC_ARENA_AUTO), which is %s\");\n"
+                                "%s}\n",
+                            spaces, string_arena_get_string(cond),
+                            spaces, jdf_basename, dl->shape->jdf_c_code.lineno, dl->dep_index, flow->varname,
+                            dl->shape->jdf_c_code.function_context->fname, why,
+                            spaces);
+    string_arena_free(cond);
+}
+
+/* Is it an input from another task (not from a data collection, NEW or NULL)? Its receive
+ * knows the size of what comes in. */
+static int
+jdf_dep_is_task_input(const jdf_dep_t *dl)
+{
+    return (dl->dep_flags & JDF_DEP_FLOW_IN) &&
+           (NULL != dl->guard->calltrue->var) &&
+           ((NULL == dl->guard->callfalse) || (NULL != dl->guard->callfalse->var));
+}
+
+/* The receive of an input from another task, whose shape leaves out what the runtime knows
+ * from what comes in (parsec_dep_wire_receive): the arena of the taskpool, the datatype, the
+ * count. The name of the dependency is for the receive that cannot work out its count. */
+static void
+jdf_generate_wire_receive(string_arena_t *sa, const char *spaces, const jdf_dataflow_t *flow,
+                          const jdf_dep_t *dl)
+{
+    string_arena_add_string(sa, "%sparsec_dep_wire_receive(&data->wire, &" JDF_DEP_SPEC ".data, PARSEC_%s_DEFAULT_ADT,"
+                                " &__parsec_dep_ctx,\n"
+                                "%s                         \"%s, line %d: task class %s, flow %s, dependency %d\");\n",
+                            spaces, jdf_basename,
+                            spaces, jdf_basename, dl->shape->jdf_c_code.lineno,
+                            dl->shape->jdf_c_code.function_context->fname, flow->varname, dl->dep_index);
+}
+
+/* Why AUTO is not valid on the data side of the receive of an input dependency, NULL if it is */
+static const char *
+jdf_auto_receive_refusal(const jdf_dataflow_t *flow, const jdf_dep_t *dl)
+{
+    if( !(dl->dep_flags & JDF_DEP_FLOW_IN) ) {
+        return "only valid on an input dependency (the receiver sizes the reception)";
+    }
+    if( !jdf_dep_is_task_input(dl) ) {
+        return "only valid on a dependency from another task, not from a data collection, NEW or NULL";
+    }
+    if( flow->flow_flags & JDF_FLOW_TYPE_WRITE ) {
+        return "only valid on a READ flow: the received buffer holds the incoming data and no more";
+    }
+    return NULL;
+}
+
+/* A new data, whose arena, datatype and count are the ones the shape of the dependency
+ * gives to the task. There is no copy yet: what it does not give is a datatype of none,
+ * and a count of 1. */
+static void
+jdf_generate_shape_new_copy(const char *spaces, const jdf_dataflow_t *flow,
+                            const jdf_dep_t *dl, const expr_info_t *info)
+{
+    string_arena_t *sa = string_arena_new(256);
+
+    jdf_generate_spec_declare(sa, spaces);
+    jdf_generate_shape_call(sa, spaces, dl, info);
+    jdf_generate_auto_check(sa, spaces, flow, dl, JDF_SHAPE_TASK_SIDE, "only valid on a dependency from another task, not from a data collection, NEW or NULL");
+    coutput("%s{\n"
+            "%s",
+            spaces, string_arena_get_string(sa));
+    coutput("%s  if( NULL == " JDF_DEP_SPEC ".task.arena ) {\n"
+            "%s    parsec_fatal(\"The shape of a new data must set the arena of the task side\");\n"
+            "%s  }\n"
+            "%s  chunk = parsec_arena_get_new_flow_copy(" JDF_DEP_SPEC ".task.arena,\n"
+            "%s                                         (" JDF_DEP_SPEC ".task.set & PARSEC_DEP_TYPE_COUNT) ? " JDF_DEP_SPEC ".task.count : 1,\n"
+            "%s                                         target_device,\n"
+            "%s                                         (" JDF_DEP_SPEC ".task.set & PARSEC_DEP_TYPE_DATATYPE) ? " JDF_DEP_SPEC ".task.datatype : PARSEC_DATATYPE_NULL,\n"
+            "%s                                         this_task->task_class->name, \"%s\");\n"
+            "%s}\n",
+            spaces, spaces, spaces, spaces, spaces, spaces, spaces, spaces, flow->varname, spaces);
+    string_arena_free(sa);
+}
+
+/* Store the spec into a description: from is the source triple, to the destination one */
+static void
+jdf_generate_spec_apply(string_arena_t *sa, const char *spaces, const char *description,
+                        const char *from_side, const char *from_default, const char *from_copy,
+                        const char *to_side, const char *to_default, const char *to_copy)
+{
+    string_arena_add_string(sa, "%sparsec_dep_type_apply(%s,\n"
+                                "%s                      &" JDF_DEP_SPEC ".%s, %s, %s,\n"
+                                "%s                      &" JDF_DEP_SPEC ".%s, %s, %s);\n",
+                            spaces, description,
+                            spaces, from_side, from_default, from_copy,
+                            spaces, to_side, to_default, to_copy);
 }
 
 /* After fulfilling the reshaping set up by the predecessor, we may need to
@@ -5225,29 +5372,13 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
                                           const jdf_dep_t *dl,
                                           const char *spaces)
 {
-    (void)jdf; (void)f; (void)flow;
+    (void)jdf; (void)f;
     string_arena_t *sa, *sa2;
     expr_info_t info = EMPTY_EXPR_INFO;
     string_arena_t *sa_datatype;
-    string_arena_t *sa_tmp_arena;
-    string_arena_t *sa_type_src;
-    string_arena_t *sa_tmp_type_src, *sa_tmp_displ_src, *sa_tmp_count_src;
-
-    string_arena_t *sa_type_dst;
-    string_arena_t *sa_tmp_type_dst, *sa_tmp_displ_dst, *sa_tmp_count_dst;
+    char indent[128];
 
     sa_datatype = string_arena_new(64);
-
-    sa_type_src = string_arena_new(64);
-    sa_type_dst = string_arena_new(64);
-
-    sa_tmp_arena = string_arena_new(64);
-    sa_tmp_type_src = string_arena_new(64);
-    sa_tmp_displ_src = string_arena_new(64);
-    sa_tmp_count_src = string_arena_new(64);
-    sa_tmp_type_dst = string_arena_new(64);
-    sa_tmp_displ_dst = string_arena_new(64);
-    sa_tmp_count_dst = string_arena_new(64);
 
     sa = string_arena_new(64);
     sa2 = string_arena_new(64);
@@ -5258,16 +5389,7 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
     info.assignments = "&this_task->locals";
 
     string_arena_init(sa_datatype);
-
-    string_arena_init(sa_type_src);
-    string_arena_init(sa_type_dst);
-    string_arena_init(sa_tmp_arena);
-    string_arena_init(sa_tmp_type_src);
-    string_arena_init(sa_tmp_displ_src);
-    string_arena_init(sa_tmp_count_src);
-    string_arena_init(sa_tmp_type_dst);
-    string_arena_init(sa_tmp_displ_dst);
-    string_arena_init(sa_tmp_count_dst);
+    snprintf(indent, sizeof(indent), "%s      ", spaces);
 
     jdf_datatransfer_type_t reshape_dtt_dst, reshape_dtt_src;
 
@@ -5296,64 +5418,37 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
     reshape_dtt_dst = dl->datatype_local;
     reshape_dtt_src = dl->datatype_data;
 
-    if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst))
-            &&(DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) )){
-        /* Don't do reshape*/
-        string_arena_add_string(sa_tmp_arena, "NULL");
-        string_arena_add_string(sa_tmp_type_src, "PARSEC_DATATYPE_NULL");
-        string_arena_add_string(sa_tmp_type_dst, "PARSEC_DATATYPE_NULL");
-        string_arena_add_string(sa_tmp_displ_src, "0");
-        string_arena_add_string(sa_tmp_count_src, "1");
-        string_arena_add_string(sa_tmp_displ_dst, "0");
-        string_arena_add_string(sa_tmp_count_dst, "1");
-    }else{
-        /* packing */
-        if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src)) /* undefined type on dependency */
-                && (NULL == reshape_dtt_src.layout) ){ /* User didn't specify a custom layout*/
-            string_arena_add_string(sa_tmp_displ_src, "0");
-            string_arena_add_string(sa_tmp_count_src, "1");
-            string_arena_add_string(sa_tmp_type_src, "data.data->dtt");
-        }else{
-            jdf_generate_arena_string_from_datatype(sa_type_src, reshape_dtt_src);
-            if( NULL == reshape_dtt_src.layout ){ /* User didn't specify a custom layout*/
-                string_arena_add_string(sa_tmp_type_src, "%s->opaque_dtt", string_arena_get_string(sa_type_src));
-            }else{
-                string_arena_add_string(sa_tmp_type_src, "%s", dump_expr((void**)reshape_dtt_src.layout, &info));
-            }
-            assert( reshape_dtt_src.count != NULL );
-            string_arena_add_string(sa_tmp_displ_src, "%s", dump_expr((void**)reshape_dtt_src.displ, &info));
-            string_arena_add_string(sa_tmp_count_src, "%s", dump_expr((void**)reshape_dtt_src.count, &info));
-        }
+    string_arena_add_string(sa_datatype, "%s    {\n", spaces);
+    jdf_generate_spec_declare(sa_datatype, indent);
 
-        /* unpacking */
+    if( NULL != dl->shape ) {
+        /* The shape sets what it wants of both sides: the layout in the data collection
+         * is data, the one the task is handed task. What it leaves out is not reshaped. */
+        jdf_generate_shape_call(sa_datatype, indent, dl, &info);
+        jdf_generate_auto_check(sa_datatype, indent, flow, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                "only valid on a dependency from another task, not from a data collection, NEW or NULL");
+    } else if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst))
+            &&(DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) )){
+        /* Don't do reshape: nothing is set, the sides default to no datatype and no arena */
+    }else{
+        /* packing: an undefined type_data is the datatype of the data */
+        assert( reshape_dtt_src.count != NULL );
+        jdf_generate_type_spec(sa_datatype, indent, "data", reshape_dtt_src, 0, &info);
+
+        /* unpacking: an undefined type is the type_data too */
         if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst)) /* undefined type on dependency */
                 && (NULL == reshape_dtt_dst.layout) ){ /* User didn't specify a custom layout*/
             reshape_dtt_dst = reshape_dtt_src;/* we use the type_data too*/
         }
-        jdf_generate_arena_string_from_datatype(sa_type_dst, reshape_dtt_dst);
-
-        string_arena_add_string(sa_tmp_arena, "%s->arena", string_arena_get_string(sa_type_dst));
-
-        if( NULL == reshape_dtt_dst.layout ){ /* User didn't specify a custom layout*/
-            string_arena_add_string(sa_tmp_type_dst, "%s->opaque_dtt", string_arena_get_string(sa_type_dst));
-        }else{
-            string_arena_add_string(sa_tmp_type_dst, "%s", dump_expr((void**)reshape_dtt_dst.layout, &info));
-        }
         assert( reshape_dtt_dst.count != NULL );
-        string_arena_add_string(sa_tmp_displ_dst, "%s", dump_expr((void**)reshape_dtt_dst.displ, &info));
-        string_arena_add_string(sa_tmp_count_dst, "%s", dump_expr((void**)reshape_dtt_dst.count, &info));
+        jdf_generate_type_spec(sa_datatype, indent, "task", reshape_dtt_dst,
+                               JDF_SPEC_ARENA_ALWAYS | JDF_SPEC_OPAQUE_IF_UNDEFINED, &info);
     }
-
-    jdf_generate_code_fillup_datatypes(sa_tmp_arena,     NULL,
-                                       sa_tmp_type_src,  NULL,
-                                       sa_tmp_displ_src, NULL,
-                                       sa_tmp_count_src, NULL,
-                                       sa_tmp_type_dst,
-                                       sa_tmp_displ_dst,
-                                       sa_tmp_count_dst,
-                                       sa_datatype,
-                                       ".", "local", 1);
-    coutput("%s    %s", spaces, string_arena_get_string(sa_datatype));
+    jdf_generate_spec_apply(sa_datatype, indent, "&data.local",
+                            "data", "PARSEC_DEP_DEFAULT_COPY", "data.data",
+                            "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+    string_arena_add_string(sa_datatype, "%s    }\n", spaces);
+    coutput("%s", string_arena_get_string(sa_datatype));
 
     /*INLINE RESHAPING WHEN READING FROM MATRIX NEW COPY EACH THREAD*/
     coutput("%s    data.data_future   = NULL;\n", spaces);
@@ -5368,15 +5463,6 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
     string_arena_free(sa2);
 
     string_arena_free(sa_datatype);
-    string_arena_free(sa_type_src);
-    string_arena_free(sa_type_dst);
-    string_arena_free(sa_tmp_arena);
-    string_arena_free(sa_tmp_type_src);
-    string_arena_free(sa_tmp_displ_src);
-    string_arena_free(sa_tmp_count_src);
-    string_arena_free(sa_tmp_type_dst);
-    string_arena_free(sa_tmp_displ_dst);
-    string_arena_free(sa_tmp_count_dst);
 }
 
 /* After fulfilling the reshaping set up by the predecessor, we may need to
@@ -5391,29 +5477,13 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
                                          const jdf_function_entry_t* f, const jdf_dataflow_t *flow,
                                          const jdf_dep_t *dl, const char *spaces)
 {
-    (void)jdf; (void)f; (void)flow;
+    (void)jdf; (void)f;
     string_arena_t *sa, *sa2;
     expr_info_t info = EMPTY_EXPR_INFO;
     string_arena_t *sa_datatype;
-    string_arena_t *sa_tmp_arena;
-    string_arena_t *sa_type_src;
-    string_arena_t *sa_tmp_type_src, *sa_tmp_displ_src, *sa_tmp_count_src;
-
-    string_arena_t *sa_type_dst;
-    string_arena_t *sa_tmp_type_dst, *sa_tmp_displ_dst, *sa_tmp_count_dst;
+    char indent[128];
 
     sa_datatype = string_arena_new(64);
-
-    sa_type_src = string_arena_new(64);
-    sa_type_dst = string_arena_new(64);
-
-    sa_tmp_arena = string_arena_new(64);
-    sa_tmp_type_src = string_arena_new(64);
-    sa_tmp_displ_src = string_arena_new(64);
-    sa_tmp_count_src = string_arena_new(64);
-    sa_tmp_type_dst = string_arena_new(64);
-    sa_tmp_displ_dst = string_arena_new(64);
-    sa_tmp_count_dst = string_arena_new(64);
 
     sa = string_arena_new(64);
     sa2 = string_arena_new(64);
@@ -5424,18 +5494,7 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
     info.assignments = "&this_task->locals";
 
     string_arena_init(sa_datatype);
-
-    string_arena_init(sa_type_src);
-    string_arena_init(sa_type_dst);
-    string_arena_init(sa_tmp_arena);
-    string_arena_init(sa_tmp_type_src);
-    string_arena_init(sa_tmp_displ_src);
-    string_arena_init(sa_tmp_count_src);
-    string_arena_init(sa_tmp_type_dst);
-    string_arena_init(sa_tmp_displ_dst);
-    string_arena_init(sa_tmp_count_dst);
-
-    jdf_datatransfer_type_t reshape_dtt_dst, reshape_dtt_src;
+    snprintf(indent, sizeof(indent), "%s      ", spaces);
 
     /* Reshaping input dependency from another task
      * Format: type = XX   type_remote = ... -> pack XX unpack XX
@@ -5445,63 +5504,25 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
             spaces);
 
     /* Source and dst datatypes are [type] */
-    reshape_dtt_dst = reshape_dtt_src = dl->datatype_local;
-
-    jdf_generate_arena_string_from_datatype(sa_type_dst, reshape_dtt_dst);
-    jdf_generate_arena_string_from_datatype(sa_type_src, reshape_dtt_src);
-
-    assert( reshape_dtt_dst.count != NULL );
-    assert( reshape_dtt_src.count != NULL );
+    assert( dl->datatype_local.count != NULL );
 
     /* If we don't have a reshaping type, we want to consume the default
      * reshaping of the future. We mark that with NULL and MPI_DATYPE_NULL.
-     * Otherwise, we use SRC and DST dt.
+     * Otherwise, we use SRC and DST dt, and the arena of the type.
      * */
-
-    if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst)) /* undefined type on dependency */
-            && (NULL == reshape_dtt_dst.layout) ){ /* User didn't specify a custom layout*/
-        string_arena_add_string(sa_tmp_arena, "NULL");
-    }else{/* Custom type on dependency -> using deptype arena*/
-        string_arena_add_string(sa_tmp_arena, "%s->arena", string_arena_get_string(sa_type_dst));
+    string_arena_add_string(sa_datatype, "%s    {\n", spaces);
+    jdf_generate_spec_declare(sa_datatype, indent);
+    if( NULL != dl->shape ) {
+        jdf_generate_shape_call(sa_datatype, indent, dl, &info);
+        jdf_generate_auto_check(sa_datatype, indent, flow, dl, JDF_SHAPE_TASK_SIDE, "only valid on the data side of the spec: the task side is what the task is handed, not what is received");
+    } else {
+        jdf_generate_type_spec(sa_datatype, indent, "task", dl->datatype_local, JDF_SPEC_ARENA_IF_DEFINED, &info);
     }
-
-    if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src)) /* undefined type on dependency */
-            && (NULL == reshape_dtt_src.layout) ){ /* User didn't specify a custom layout*/
-        string_arena_add_string(sa_tmp_type_src, "PARSEC_DATATYPE_NULL");
-    }else{
-        if( NULL == reshape_dtt_src.layout ){ /* User didn't specify a custom layout*/
-            string_arena_add_string(sa_tmp_type_src, "%s->opaque_dtt", string_arena_get_string(sa_type_src));
-        }else{
-            string_arena_add_string(sa_tmp_type_src, "%s", dump_expr((void**)reshape_dtt_src.layout, &info));
-        }
-    }
-
-    if( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst)) /* undefined type on dependency */
-            && (NULL == reshape_dtt_dst.layout) ){ /* User didn't specify a custom layout*/
-        string_arena_add_string(sa_tmp_type_dst, "PARSEC_DATATYPE_NULL");
-    }else{
-        if( NULL == reshape_dtt_dst.layout ){ /* User didn't specify a custom layout*/
-            string_arena_add_string(sa_tmp_type_dst, "%s->opaque_dtt", string_arena_get_string(sa_type_dst));
-        }else{
-            string_arena_add_string(sa_tmp_type_dst, "%s", dump_expr((void**)reshape_dtt_dst.layout, &info));
-        }
-    }
-
-    string_arena_add_string(sa_tmp_displ_src, "%s", dump_expr((void**)reshape_dtt_src.displ, &info));
-    string_arena_add_string(sa_tmp_count_src, "%s", dump_expr((void**)reshape_dtt_src.count, &info));
-    string_arena_add_string(sa_tmp_displ_dst, "%s", dump_expr((void**)reshape_dtt_dst.displ, &info));
-    string_arena_add_string(sa_tmp_count_dst, "%s", dump_expr((void**)reshape_dtt_dst.count, &info));
-
-    jdf_generate_code_fillup_datatypes(sa_tmp_arena,     NULL,
-                                       sa_tmp_type_src,  NULL,
-                                       sa_tmp_displ_src, NULL,
-                                       sa_tmp_count_src, NULL,
-                                       sa_tmp_type_dst,
-                                       sa_tmp_displ_dst,
-                                       sa_tmp_count_dst,
-                                       sa_datatype,
-                                       ".", "local", 1);
-    coutput("%s    %s", spaces, string_arena_get_string(sa_datatype));
+    jdf_generate_spec_apply(sa_datatype, indent, "&data.local",
+                            "task", "PARSEC_DEP_DEFAULT_NONE", "NULL",
+                            "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+    string_arena_add_string(sa_datatype, "%s    }\n", spaces);
+    coutput("%s", string_arena_get_string(sa_datatype));
 
     coutput("%s    if( (ret = parsec_get_copy_reshape_from_dep(es, this_task->taskpool, (parsec_task_t *)this_task, %d, reshape_repo, reshape_entry_key, &data, &chunk)) < 0){\n"
             "%s        return ret;\n"
@@ -5514,15 +5535,6 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
     string_arena_free(sa2);
 
     string_arena_free(sa_datatype);
-    string_arena_free(sa_type_src);
-    string_arena_free(sa_type_dst);
-    string_arena_free(sa_tmp_arena);
-    string_arena_free(sa_tmp_type_src);
-    string_arena_free(sa_tmp_displ_src);
-    string_arena_free(sa_tmp_count_src);
-    string_arena_free(sa_tmp_type_dst);
-    string_arena_free(sa_tmp_displ_dst);
-    string_arena_free(sa_tmp_count_dst);
 }
 
 static void
@@ -5719,21 +5731,25 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                 info.suffix = "";
                 info.assignments = "    &this_task->locals";
 
-                /* New datacopy type must be specified on the [type].
-                 */
-                assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dl->datatype_remote))
-                        && (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dl->datatype_data)));
+                if( NULL != dl->shape ) {
+                    jdf_generate_shape_new_copy(spaces, flow, dl, &info);
+                } else {
+                    /* New datacopy type must be specified on the [type].
+                     */
+                    assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dl->datatype_remote))
+                            && (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dl->datatype_data)));
 
-                jdf_generate_arena_string_from_datatype(sa, dl->datatype_local);
-                assert( dl->datatype_local.count != NULL );
-                string_arena_add_string(sa2, "%s", dump_expr((void**)dl->datatype_local.count, &info));
+                    jdf_generate_arena_string_from_datatype(sa, dl->datatype_local);
+                    assert( dl->datatype_local.count != NULL );
+                    string_arena_add_string(sa2, "%s", dump_expr((void**)dl->datatype_local.count, &info));
 
-                coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s->opaque_dtt,\n"
-                        "%s                                           this_task->task_class->name, \"%s\");\n"
-                        "%s    chunk->original->owner_device = target_device;\n"
+                    coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s->opaque_dtt,\n"
+                            "%s                                           this_task->task_class->name, \"%s\");\n",
+                            spaces, string_arena_get_string(sa), string_arena_get_string(sa2), string_arena_get_string(sa),
+                            spaces, flow->varname);
+                }
+                coutput("%s    chunk->original->owner_device = target_device;\n"
                         "%s    this_task->data._f_%s.data_out = chunk;\n",
-                        spaces, string_arena_get_string(sa), string_arena_get_string(sa2), string_arena_get_string(sa),
-                        spaces, flow->varname,
                         spaces,
                         spaces, flow->varname);
 
@@ -5830,14 +5846,16 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
      */
     jdf_datatransfer_type_t dtt = dl->datatype_local;
 
-    jdf_generate_arena_string_from_datatype(sa_arena, dtt);
-    if( NULL == dtt.layout ){ /* User didn't specify a custom layout*/
-        string_arena_add_string(sa_datatype, "%s->opaque_dtt", string_arena_get_string(sa_arena));
-    }else{
-        string_arena_add_string(sa_datatype, "%s", dump_expr((void**)dtt.layout, &info));
+    if( NULL == dl->shape ) {
+        jdf_generate_arena_string_from_datatype(sa_arena, dtt);
+        if( NULL == dtt.layout ){ /* User didn't specify a custom layout*/
+            string_arena_add_string(sa_datatype, "%s->opaque_dtt", string_arena_get_string(sa_arena));
+        }else{
+            string_arena_add_string(sa_datatype, "%s", dump_expr((void**)dtt.layout, &info));
+        }
+        assert( dtt.count != NULL );
+        string_arena_add_string(sa_count, "%s", dump_expr((void**)dtt.count, &info));
     }
-    assert( dtt.count != NULL );
-    string_arena_add_string(sa_count, "%s", dump_expr((void**)dtt.count, &info));
 
     coutput("%s  /* Flow %s [%d] dependency [%d] pure output data  */\n",
              spaces, flow->varname, flow->flow_index, dl->dep_index);
@@ -5847,11 +5865,15 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
              spaces, flow->varname,
              spaces);
 
-    coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s,\n"
-            "%s                                           this_task->task_class->name, \"%s\");\n"
-            "%s    chunk->original->owner_device = target_device;\n",
-            spaces, string_arena_get_string(sa_arena), string_arena_get_string(sa_count), string_arena_get_string(sa_datatype),
-            spaces, flow->varname,
+    if( NULL != dl->shape ) {
+        jdf_generate_shape_new_copy(spaces, flow, dl, &info);
+    } else {
+        coutput("%s    chunk = parsec_arena_get_new_flow_copy(%s->arena, %s, target_device, %s,\n"
+                "%s                                           this_task->task_class->name, \"%s\");\n",
+                spaces, string_arena_get_string(sa_arena), string_arena_get_string(sa_count), string_arena_get_string(sa_datatype),
+                spaces, flow->varname);
+    }
+    coutput("%s    chunk->original->owner_device = target_device;\n",
             spaces);
     coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
             "%s  }\n",
@@ -6036,35 +6058,25 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
 static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                                                const jdf_function_entry_t *f,
                                                const jdf_call_t *call,
-                                               jdf_datatransfer_type_t datatype_local,
-                                               jdf_datatransfer_type_t datatype_remote,
-                                               jdf_datatransfer_type_t datatype_data,
+                                               const jdf_dep_t *dl,
                                                const char *spaces,
                                                const jdf_dataflow_t *flow)
 {
     string_arena_t *sa, *sa2;
-    string_arena_t *sa_arena, *sa_tmp_type_src, *sa_tmp_type_dst;
-    string_arena_t *sa_type_src, *sa_displ_src, *sa_count_src;
-    string_arena_t *sa_type_dst, *sa_displ_dst, *sa_count_dst;
+    string_arena_t *sa_spec;
+    char indent[128];
 
     expr_info_t info = EMPTY_EXPR_INFO;
 
+    const jdf_datatransfer_type_t datatype_local  = dl->datatype_local;
+    const jdf_datatransfer_type_t datatype_remote = dl->datatype_remote;
+    const jdf_datatransfer_type_t datatype_data   = dl->datatype_data;
+
     (void)jdf;
-    (void)datatype_local;
-    (void)datatype_remote;
 
     sa = string_arena_new(64);
     sa2 = string_arena_new(64);
-
-    sa_tmp_type_src = string_arena_new(64);
-    sa_tmp_type_dst = string_arena_new(64);
-    sa_arena = string_arena_new(64);
-    sa_type_src = string_arena_new(64);
-    sa_displ_src = string_arena_new(64);
-    sa_count_src = string_arena_new(64);
-    sa_type_dst = string_arena_new(64);
-    sa_displ_dst = string_arena_new(64);
-    sa_count_dst = string_arena_new(64);
+    sa_spec = string_arena_new(64);
 
     if( call->var == NULL ) {
         info.sa = sa2;
@@ -6075,15 +6087,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
         UTIL_DUMP_LIST(sa, call->parameters, next,
                        dump_expr, (void*)&info, "", "", ", ", "");
 
-        string_arena_init(sa_arena);
-        string_arena_init(sa_tmp_type_src);
-        string_arena_init(sa_tmp_type_dst);
-        string_arena_init(sa_type_src);
-        string_arena_init(sa_displ_src);
-        string_arena_init(sa_count_src);
-        string_arena_init(sa_type_dst);
-        string_arena_init(sa_displ_dst);
-        string_arena_init(sa_count_dst);
+        snprintf(indent, sizeof(indent), "%s      ", spaces);
 
         /* Writing to matrix: allowing inline reshaping:
          *
@@ -6099,66 +6103,37 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
          *   (4) If undef(type) && undef(type_data)
          *           Pack A A.type, Unpack descA(m,n).type on descA(m,n)
          */
-        assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype_remote)) );
+        jdf_generate_spec_declare(sa_spec, indent);
+        if( NULL != dl->shape ) {
+            /* The shape describes the data the task writes (task) and the tile it is written to (data) */
+            jdf_generate_shape_call(sa_spec, indent, dl, &info);
+            jdf_generate_auto_check(sa_spec, indent, flow, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                    "only valid on an input dependency (the receiver sizes the reception)");
+        } else {
+            assert( (DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(datatype_remote)) );
 
-        jdf_datatransfer_type_t reshape_dtt_dst, reshape_dtt_src;
-
-        reshape_dtt_src = datatype_local;
-        reshape_dtt_dst = datatype_data;
-
-        string_arena_add_string(sa_arena, "NULL"); /* We don't care about arena when writing back */
-
-        /* Selecting packing type */
-        if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_src) ){/* undefined type_data on dependency */
-            string_arena_add_string(sa_displ_src, "0");
-            string_arena_add_string(sa_count_src, "1");
-            string_arena_add_string(sa_type_src, "data.data->dtt");
-        }else{
-            string_arena_add_string(sa_displ_src, "%s", dump_expr((void**)reshape_dtt_src.displ, &info));
-            string_arena_add_string(sa_count_src, "%s", dump_expr((void**)reshape_dtt_src.count, &info));
-            jdf_generate_arena_string_from_datatype(sa_tmp_type_src, reshape_dtt_src);
-            assert( reshape_dtt_src.count != NULL );
-
-            if( NULL == reshape_dtt_src.layout ){ /* User didn't specify a custom layout*/
-                string_arena_add_string(sa_type_src, "%s->opaque_dtt", string_arena_get_string(sa_tmp_type_src));
-            }else{
-                string_arena_add_string(sa_type_src, "%s", dump_expr((void**)reshape_dtt_src.layout, &info));
-            }
+            /* We don't care about arena when writing back. An undefined type is the
+             * datatype of the data, and an undefined type_data the datatype of the
+             * data collection. */
+            assert( datatype_local.count != NULL );
+            assert( datatype_data.count != NULL );
+            jdf_generate_type_spec(sa_spec, indent, "task", datatype_local, JDF_SPEC_TYPE_ONLY, &info);
+            jdf_generate_type_spec(sa_spec, indent, "data", datatype_data, JDF_SPEC_TYPE_ONLY, &info);
         }
-
-        /* Selecting unpacking type */
-        if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt_dst) ){/* undefined type_data on dependency */
-            string_arena_add_string(sa_displ_dst, "0");
-            string_arena_add_string(sa_count_dst, "1");
-            string_arena_add_string(sa_type_dst, "parsec_data_get_copy(data_t_desc, 0)->dtt");
-        }else{
-
-            string_arena_add_string(sa_displ_dst, "%s", dump_expr((void**)reshape_dtt_dst.displ, &info));
-            string_arena_add_string(sa_count_dst, "%s", dump_expr((void**)reshape_dtt_dst.count, &info));
-            jdf_generate_arena_string_from_datatype(sa_tmp_type_dst, reshape_dtt_dst);
-            assert( reshape_dtt_dst.count != NULL );
-
-            if( NULL == reshape_dtt_dst.layout ){ /* User didn't specify a custom layout*/
-                string_arena_add_string(sa_type_dst, "%s->opaque_dtt", string_arena_get_string(sa_tmp_type_dst));
-            }else{
-                string_arena_add_string(sa_type_dst, "%s", dump_expr((void**)reshape_dtt_dst.layout, &info));
-            }
-        }
+        jdf_generate_spec_apply(sa_spec, indent, "&data.local",
+                                "task", "PARSEC_DEP_DEFAULT_COPY", "data.data",
+                                "data", "PARSEC_DEP_DEFAULT_COPY", "parsec_data_get_copy(data_t_desc, 0)");
 
         coutput("%s  data_t_desc = data_of_%s(%s);\n"
                 "%s  if( (NULL != this_task->data._f_%s.data_out) && (this_task->data._f_%s.data_out->original != data_t_desc) ) {\n"
                 "%s    /* Writing back using remote_type */;\n"
                 "%s    parsec_dep_data_description_t data;\n"
                 "%s    data.data         = this_task->data._f_%s.data_out;\n"
-                "%s    data.local.arena        = %s;\n"
-                "%s    data.local.src_datatype = %s;\n"
-                "%s    data.local.src_count    = %s;\n"
-                "%s    data.local.src_displ    = %s;\n"
-                "%s    data.local.dst_datatype = %s;\n"
-                "%s    data.local.dst_count    = %s;\n"
-                "%s    data.local.dst_displ    = %s;\n"
+                "%s    {\n"
+                "%s"
+                "%s    }\n"
                 "%s    data.data_future  = NULL;\n"
-                "%s    assert( data.local.src_count > 0 );\n"
+                "%s    assert( data.local.from.count > 0 );\n"
                 "%s    parsec_remote_dep_memcpy(es,\n"
                 "%s                            this_task->taskpool,\n"
                 "%s                            parsec_data_get_copy(data_of_%s(%s), 0),\n"
@@ -6169,13 +6144,9 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 spaces,
                 spaces,
                 spaces, flow->varname,
-                spaces, string_arena_get_string(sa_arena),
-                spaces, string_arena_get_string(sa_type_src),
-                spaces, string_arena_get_string(sa_count_src),
-                spaces, string_arena_get_string(sa_displ_src),
-                spaces, string_arena_get_string(sa_type_dst),
-                spaces, string_arena_get_string(sa_count_dst),
-                spaces, string_arena_get_string(sa_displ_dst),
+                spaces,
+                string_arena_get_string(sa_spec),
+                spaces,
                 spaces,
                 spaces,
                 spaces,
@@ -6192,15 +6163,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
 
     string_arena_free(sa);
     string_arena_free(sa2);
-    string_arena_free(sa_arena);
-    string_arena_free(sa_tmp_type_src);
-    string_arena_free(sa_tmp_type_dst);
-    string_arena_free(sa_type_src);
-    string_arena_free(sa_displ_src);
-    string_arena_free(sa_count_src);
-    string_arena_free(sa_type_dst);
-    string_arena_free(sa_displ_dst);
-    string_arena_free(sa_count_dst);
+    string_arena_free(sa_spec);
 }
 
 static void
@@ -6227,14 +6190,14 @@ jdf_generate_code_flow_final_writes(const jdf_t *jdf,
         switch( dl->guard->guard_type ) {
         case JDF_GUARD_UNCONDITIONAL:
             if( dl->guard->calltrue->var == NULL ) {
-                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl->datatype_local, dl->datatype_remote, dl->datatype_data, "", flow );
+                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl, "", flow );
             }
             break;
         case JDF_GUARD_BINARY:
             if( dl->guard->calltrue->var == NULL ) {
                 coutput("  if( %s ) {\n",
                         dump_expr((void**)dl->guard->guard, &info));
-                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl->datatype_local, dl->datatype_remote, dl->datatype_data, "  ", flow );
+                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl, "  ", flow );
                 coutput("  }\n");
             }
             break;
@@ -6242,16 +6205,16 @@ jdf_generate_code_flow_final_writes(const jdf_t *jdf,
             if( dl->guard->calltrue->var == NULL ) {
                 coutput("  if( %s ) {\n",
                         dump_expr((void**)dl->guard->guard, &info));
-                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl->datatype_local, dl->datatype_remote, dl->datatype_data, "  ", flow );
+                jdf_generate_code_call_final_write( jdf, f, dl->guard->calltrue, dl, "  ", flow );
                 if( dl->guard->callfalse->var == NULL ) {
                     coutput("  } else {\n");
-                    jdf_generate_code_call_final_write( jdf, f, dl->guard->callfalse, dl->datatype_local, dl->datatype_remote, dl->datatype_data, "  ", flow );
+                    jdf_generate_code_call_final_write( jdf, f, dl->guard->callfalse, dl, "  ", flow );
                 }
                 coutput("  }\n");
             } else if ( dl->guard->callfalse->var == NULL ) {
                 coutput("  if( !(%s) ) {\n",
                         dump_expr((void**)dl->guard->guard, &info));
-                jdf_generate_code_call_final_write( jdf, f, dl->guard->callfalse, dl->datatype_local, dl->datatype_remote, dl->datatype_data, "  ", flow );
+                jdf_generate_code_call_final_write( jdf, f, dl->guard->callfalse, dl, "  ", flow );
                 coutput("  }\n");
             }
             break;
@@ -6380,18 +6343,8 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
     jdf_dataflow_t *fl;
     jdf_dep_t *dl;
     string_arena_t *sa_coutput    = string_arena_new(1024);
-    string_arena_t *sa_deps       = string_arena_new(1024);
     string_arena_t *sa_datatype   = string_arena_new(1024);
-    string_arena_t *sa_arena      = string_arena_new(256);
-    string_arena_t *sa_tmp_arena  = string_arena_new(256);
-    string_arena_t *sa_count      = string_arena_new(256);
-    string_arena_t *sa_tmp_count  = string_arena_new(256);
-    string_arena_t *sa_displ      = string_arena_new(256);
-    string_arena_t *sa_tmp_displ  = string_arena_new(256);
-    string_arena_t *sa_type       = string_arena_new(256);
-    string_arena_t *sa_tmp_type   = string_arena_new(256);
     string_arena_t *sa_cond       = string_arena_new(256);
-    string_arena_t *sa_temp       = string_arena_new(256);
 
     int last_datatype_idx, continue_dependencies, type, skip_condition, generate_exit_label = 0;
     uint32_t current_mask = 0;
@@ -6426,10 +6379,10 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
             UTIL_DUMP_LIST(sa, f->locals, next,
                            dump_local_assignments, &ai, "", "  ", "\n", "\n"));
 
-    coutput("  data->local.arena = data->remote.arena = NULL;\n"
-            "  data->local.src_datatype  = data->local.dst_datatype = PARSEC_DATATYPE_NULL;\n"
-            "  data->local.src_count     = data->local.dst_count = 0;\n"
-            "  data->local.src_displ     = data->local.dst_displ = 0;\n"
+    coutput("  data->local.arena = data->wire.arena = NULL;\n"
+            "  data->local.from.datatype  = data->local.to.datatype = PARSEC_DATATYPE_NULL;\n"
+            "  data->local.from.count     = data->local.to.count = 0;\n"
+            "  data->local.from.displ     = data->local.to.displ = 0;\n"
             "  data->data_future  = NULL;\n");
     /* First time we generate the IN flows and then we do a second pass and generate the rest of the flows */
     type = JDF_DEP_FLOW_IN;
@@ -6450,12 +6403,7 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
 
         last_datatype_idx = -1;
         continue_dependencies = 1;
-        string_arena_init(sa_deps);
         string_arena_init(sa_datatype);
-        string_arena_init(sa_arena);
-        string_arena_init(sa_count);
-        string_arena_init(sa_displ);
-        string_arena_init(sa_type);
         string_arena_init(sa_cond);
 
         for(dl = fl->deps; NULL != dl; dl = dl->next) {
@@ -6467,37 +6415,27 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                 /************************************/
                 /* REMOTE DATATYPE USED FOR RECV    */
                 /************************************/
-                string_arena_init(sa_tmp_arena);
-                string_arena_init(sa_tmp_type);
-                string_arena_init(sa_temp);
-                string_arena_init(sa_tmp_count);
-                string_arena_init(sa_tmp_displ);
-                if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                    jdf_generate_auto_remote_datatype(dl->datatype_remote, &info,
-                                                      sa_tmp_arena, sa_tmp_type,
-                                                      sa_tmp_count, sa_tmp_displ);
-                } else {
-                    jdf_generate_arena_string_from_datatype_ctx(sa_temp, dl->datatype_remote, info.dep_ctx);
-                    string_arena_add_string(sa_tmp_arena, " %s->arena ", string_arena_get_string(sa_temp));
-
-                    if( NULL == dl->datatype_remote.layout ) { /* no specific layout */
-                        string_arena_add_string(sa_tmp_type, "%s->opaque_dtt", string_arena_get_string(sa_temp));
-                    } else {
-                        string_arena_add_string(sa_tmp_type, "%s", dump_expr((void**)dl->datatype_remote.layout, &info));
+                string_arena_add_string(sa_datatype, "    {\n");
+                jdf_generate_spec_declare(sa_datatype, "      ");
+                if( NULL != dl->shape ) {
+                    const char *refusal = jdf_auto_receive_refusal(fl, dl);
+                    jdf_generate_shape_call(sa_datatype, "      ", dl, &info);
+                    if( NULL != refusal ) {
+                        jdf_generate_auto_check(sa_datatype, "      ", fl, dl, JDF_SHAPE_DATA_SIDE, refusal);
                     }
-                    string_arena_add_string(sa_tmp_count, "%s", dump_expr((void**)dl->datatype_remote.count, &info));
-                    string_arena_add_string(sa_tmp_displ, "%s", dump_expr((void**)dl->datatype_remote.displ, &info));
+                } else {
+                    jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
+                                           JDF_SPEC_ARENA_ALWAYS | JDF_SPEC_OPAQUE_IF_UNDEFINED, &info);
                 }
-
-                jdf_generate_code_fillup_datatypes(sa_tmp_arena,    sa_arena,
-                                                   sa_tmp_type,     sa_type,
-                                                   sa_tmp_displ,    sa_displ,
-                                                   sa_tmp_count,    sa_count,
-                                                   NULL,
-                                                   NULL,
-                                                   NULL,
-                                                   sa_datatype,
-                                                   "->", "remote", 1);
+                if( (NULL != dl->shape) && jdf_dep_is_task_input(dl) ) {
+                    /* The receive of an input from another task: what the shape leaves out
+                     * is left to the runtime, which knows what comes in */
+                    jdf_generate_wire_receive(sa_datatype, "      ", fl, dl);
+                } else {
+                    jdf_generate_wire_apply(sa_datatype, "      ", "&data->wire",
+                                            "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+                }
+                string_arena_add_string(sa_datatype, "    }\n");
 
                 last_datatype_idx = dl->dep_datatype_index;
             }
@@ -6552,9 +6490,9 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
         coutput(" no_mask_match:\n");
 
     coutput("  data->data                             = NULL;\n"
-            "  data->remote.src_datatype = data->remote.dst_datatype = PARSEC_DATATYPE_NULL;\n"
-            "  data->remote.src_count    = data->remote.dst_count = 0;\n"
-            "  data->remote.src_displ    = data->remote.dst_displ = 0;\n"
+            "  data->wire.forward.datatype = data->wire.layout.datatype = PARSEC_DATATYPE_NULL;\n"
+            "  data->wire.forward.count    = data->wire.layout.count = 0;\n"
+            "  data->wire.forward.displ    = data->wire.layout.displ = 0;\n"
             "  data->data_future  = NULL;\n"
             "  (*flow_mask) = 0;  /* nothing left */\n"
             "%s"
@@ -6564,19 +6502,9 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
     string_arena_free(sa);
     string_arena_free(sa2);
-    string_arena_free(sa_displ);
     string_arena_free(sa_coutput);
     string_arena_free(sa_datatype);
     string_arena_free(sa_cond);
-    string_arena_free(sa_type);
-    string_arena_free(sa_deps);
-    string_arena_free(sa_arena);
-    string_arena_free(sa_tmp_arena);
-    string_arena_free(sa_count);
-    string_arena_free(sa_tmp_count);
-    string_arena_free(sa_tmp_displ);
-    string_arena_free(sa_tmp_type);
-    string_arena_free(sa_temp);
 }
 
 static void
@@ -7868,17 +7796,8 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
     string_arena_t *sa_deps       = string_arena_new(1024);
     string_arena_t *sa_datatype   = string_arena_new(1024);
 
-    string_arena_t *sa_tmp_arena  = string_arena_new(256);
-    string_arena_t *sa_tmp_count  = string_arena_new(256);
-    string_arena_t *sa_tmp_displ  = string_arena_new(256);
-    string_arena_t *sa_tmp_type   = string_arena_new(256);
     string_arena_t *sa_temp       = string_arena_new(1024);
 
-    string_arena_t *sa_tmp_arena_r  = string_arena_new(256);
-    string_arena_t *sa_tmp_count_r  = string_arena_new(256);
-    string_arena_t *sa_tmp_displ_r  = string_arena_new(256);
-    string_arena_t *sa_tmp_type_r = string_arena_new(256);
-    string_arena_t *sa_temp_r       = string_arena_new(1024);
 
     assignment_info_t ai;
     expr_info_t info = EMPTY_EXPR_INFO;
@@ -7946,55 +7865,33 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             if( JDF_IS_DEP_WRITE_ONLY_INPUT_TYPE(dl) )
                 continue;
 
-            string_arena_init(sa_tmp_arena);
-            string_arena_init(sa_tmp_count);
-            string_arena_init(sa_tmp_type);
-            string_arena_init(sa_tmp_displ);
-
-            string_arena_init(sa_tmp_arena_r);
-            string_arena_init(sa_tmp_count_r);
-            string_arena_init(sa_tmp_type_r);
-            string_arena_init(sa_tmp_displ_r);
-
             string_arena_init(sa_datatype);
+            string_arena_add_string(sa_datatype,"  if (action_mask & (PARSEC_ACTION_RESHAPE_ON_RELEASE | PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE | PARSEC_ACTION_SEND_REMOTE_DEPS)) {\n"
+                                                "    {\n");
+            jdf_generate_spec_declare(sa_datatype, "      ");
+
             /*********************************/
             /* LOCAL DATATYPE FOR RESHAPING */
             /*********************************/
             if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
-                string_arena_add_string(sa_tmp_arena, "NULL");
-                string_arena_add_string(sa_tmp_count, "  /* Control: always empty */ 0");
-                string_arena_add_string(sa_tmp_type, "PARSEC_DATATYPE_NULL");
-                string_arena_add_string(sa_tmp_displ, "0");
+                jdf_generate_control_spec(sa_datatype, "      ", "task");
+            } else if( NULL != dl->shape ) {
+                /* The shape describes both sides: the local type and what is sent. The
+                 * predecessors of an input only look for the ranks, nothing there is received. */
+                jdf_generate_shape_call(sa_datatype, "      ", dl, &info);
+                if( flow_type & JDF_DEP_FLOW_OUT ) {
+                    jdf_generate_auto_check(sa_datatype, "      ", fl, dl, JDF_SHAPE_TASK_SIDE | JDF_SHAPE_DATA_SIDE,
+                                            "only valid on an input dependency (the receiver sizes the reception)");
+                }
             } else {
-
-                jdf_datatransfer_type_t reshape_dtt = dl->datatype_local;
-
-                string_arena_init(sa_temp);
-                jdf_generate_arena_string_from_datatype(sa_temp, reshape_dtt);
-
                 /* Always select the arena from the dependency. There's no relation
                  * between datatype and arena, therefore, there's no possible way to select
-                 * an arena that's more appropriate than that. */
-                /* We need to define the arena, otherwise, this would be considered a CTL flow. */
-                string_arena_add_string(sa_tmp_arena, "%s->arena", string_arena_get_string(sa_temp));
-
-                /* We select the dtt considering [type] on dependency or dtt on datacopy.
-                 */
-                if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(reshape_dtt) /* undefined type on dependency */
-                        && (NULL == reshape_dtt.layout) ){ /* User didn't specify a custom layout*/
-
-                    string_arena_add_string(sa_tmp_type, "PARSEC_DATATYPE_NULL");
-                } else {
-                    if( NULL == reshape_dtt.layout ){ /* User didn't specify a custom layout*/
-                        string_arena_add_string(sa_tmp_type, "%s->opaque_dtt", string_arena_get_string(sa_temp));
-                    } else {
-                        string_arena_add_string(sa_tmp_type, "%s", dump_expr((void**)reshape_dtt.layout, &info));
-                    }
-                }
-
-                assert( reshape_dtt.count != NULL );
-                string_arena_add_string(sa_tmp_count, "%s", dump_expr((void**)reshape_dtt.count, &info));
-                string_arena_add_string(sa_tmp_displ, "%s", dump_expr((void**)reshape_dtt.displ, &info));
+                 * an arena that's more appropriate than that.
+                 * We need to define the arena, otherwise, this would be considered a CTL flow.
+                 * An undefined [type] is no reshaping: no datatype. */
+                assert( dl->datatype_local.count != NULL );
+                jdf_generate_type_spec(sa_datatype, "      ", "task", dl->datatype_local,
+                                       JDF_SPEC_ARENA_ALWAYS, &info);
             }
 
             /* Generate the remote datatype info only during releasing deps of
@@ -8005,72 +7902,34 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             /* REMOTE DATATYPE FOR SENDING */
             /*********************************/
             if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
-                string_arena_add_string(sa_tmp_arena_r, "NULL");
-                string_arena_add_string(sa_tmp_count_r, "  /* Control: always empty */ 0");
-                string_arena_add_string(sa_tmp_type_r, "PARSEC_DATATYPE_NULL");
-                string_arena_add_string(sa_tmp_displ_r, "0");
-            } else if( jdf_datatype_is_auto(dl->datatype_remote) ) {
-                /* Only on input dependencies, i.e. when iterating over the predecessors */
-                jdf_generate_auto_remote_datatype(dl->datatype_remote, &info,
-                                                  sa_tmp_arena_r, sa_tmp_type_r,
-                                                  sa_tmp_count_r, sa_tmp_displ_r);
+                jdf_generate_control_spec(sa_datatype, "      ", "data");
+            } else if( NULL != dl->shape ) {
+                /* Done above */
             } else {
-                string_arena_init(sa_temp);
-                jdf_generate_arena_string_from_datatype(sa_temp, dl->datatype_remote);
-                string_arena_add_string(sa_tmp_arena_r, "%s->arena", string_arena_get_string(sa_temp));
-
-                /* We select the dtt considering [type_remote] on dependency or dtt on datacopy.
-                 */
-                int copy_dtt = 0;
-                if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dl->datatype_remote) /* undefined type on dependency */
-                        && (NULL == dl->datatype_remote.layout) ){ /* User didn't specify a custom layout*/
-                    /* using data dtt or using PARSEC_DATATYPE_NULL if we don't have a data (this is the case
-                     * of iterate_successors -> get_datatype to recv the data; we are running over "fake predecessor task"
-                     * and the goal is to check the successor datatype) */
-                    string_arena_add_string(sa_tmp_type_r, "(data.data != NULL ? data.data->dtt : PARSEC_DATATYPE_NULL )");
-                    copy_dtt = 1;
-                } else {
-                    if( NULL == dl->datatype_remote.layout ){ /* User didn't specify a custom layout*/
-                        string_arena_add_string(sa_tmp_type_r, "%s->opaque_dtt", string_arena_get_string(sa_temp));
-                    } else {
-                        string_arena_add_string(sa_tmp_type_r, "%s", dump_expr((void**)dl->datatype_remote.layout, &info));
-                    }
-                }
+                /* The datatype is the one of [type_remote], or the one of the data copy when
+                 * it is undefined (none if there is no copy: this is the case of
+                 * iterate_successors -> get_datatype to recv the data; we are running over
+                 * "fake predecessor task" and the goal is to check the successor datatype).
+                 * Sent as the copy's own datatype, with the default count, a copy received
+                 * with AUTO holds several elements of it. An explicit count is
+                 * sent as written. */
                 assert( dl->datatype_remote.count != NULL );
-                if( copy_dtt && (NULL == jdf_find_property(dl->guard->properties, "count_remote", NULL)) ) {
-                    /* Sent as the copy's own datatype, with the default count:
-                     * a copy received with [type = AUTO] holds several
-                     * elements of it. An explicit count is sent as written. */
-                    string_arena_add_string(sa_tmp_count_r, "parsec_dep_copy_count(data.data, %s)",
-                                            dump_expr((void**)dl->datatype_remote.count, &info));
-                } else {
-                    string_arena_add_string(sa_tmp_count_r, "%s", dump_expr((void**)dl->datatype_remote.count, &info));
-                }
-                string_arena_add_string(sa_tmp_displ_r, "%s", dump_expr((void**)dl->datatype_remote.displ, &info));
+                jdf_generate_type_spec(sa_datatype, "      ", "data", dl->datatype_remote,
+                                       JDF_SPEC_ARENA_ALWAYS, &info);
             }
 
-            string_arena_add_string(sa_datatype,"  if (action_mask & (PARSEC_ACTION_RESHAPE_ON_RELEASE | PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE | PARSEC_ACTION_SEND_REMOTE_DEPS)) {\n");
-            jdf_generate_code_fillup_datatypes(sa_tmp_arena,    NULL,
-                                               sa_tmp_type,     NULL,
-                                               sa_tmp_displ,    NULL,
-                                               sa_tmp_count,    NULL,
-                                               NULL,
-                                               NULL,
-                                               NULL,
-                                               sa_datatype,
-                                               ".", "local", 0);
-            jdf_generate_code_fillup_datatypes(sa_tmp_arena_r, NULL,
-                                               sa_tmp_type_r,  NULL,
-                                               sa_tmp_displ_r, NULL,
-                                               sa_tmp_count_r, NULL,
-                                               NULL,
-                                               NULL,
-                                               NULL,
-                                               sa_datatype,
-                                               ".", "remote", 0);
-
-            //end if of string_arena_add_string(sa_datatype,"  if (action_mask & (PARSEC_ACTION_RESHAPE_ON_RELEASE | PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE | PARSEC_ACTION_SEND_REMOTE_DEPS)) {\n");
-            string_arena_add_string(sa_datatype,"  }\n");
+            jdf_generate_spec_apply(sa_datatype, "      ", "&data.local",
+                                    "task", "PARSEC_DEP_DEFAULT_NONE", "NULL",
+                                    "task", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+            if( JDF_FLOW_TYPE_CTL & fl->flow_flags ) {
+                jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
+                                        "data", "PARSEC_DEP_DEFAULT_NONE", "NULL");
+            } else {
+                jdf_generate_wire_apply(sa_datatype, "      ", "&data.wire",
+                                        "data", "PARSEC_DEP_DEFAULT_COPY_ALL", "data.data");
+            }
+            string_arena_add_string(sa_datatype, "    }\n"
+                                                 "  }\n");
 
             string_arena_init(sa_ontask);
             string_arena_add_string(sa_ontask,
@@ -8239,17 +8098,8 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
     string_arena_free(sa_coutput);
     string_arena_free(sa_deps);
     string_arena_free(sa_datatype);
-    string_arena_free(sa_tmp_arena);
-    string_arena_free(sa_tmp_count);
-    string_arena_free(sa_tmp_displ);
-    string_arena_free(sa_tmp_type);
     string_arena_free(sa_temp);
 
-    string_arena_free(sa_tmp_arena_r);
-    string_arena_free(sa_tmp_count_r);
-    string_arena_free(sa_tmp_displ_r);
-    string_arena_free(sa_tmp_type_r);
-    string_arena_free(sa_temp_r);
 
 }
 
@@ -8288,7 +8138,16 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
          * description of the dependency, dep_ctx */
         const char *dep_ctx_param = expr->jdf_c_code.dep_context ? ", const parsec_dep_context_t *dep_ctx" : "";
         const char *dep_ctx_void = expr->jdf_c_code.dep_context ? "  (void)dep_ctx;\n" : "";
-        if(expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) {
+        if(expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE) {
+            /* The shape of a dependency fills the spec of the dependency */
+            coutput("static inline void %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task%s, parsec_dep_spec_t *spec)\n"
+                    "{\n"
+                    "  (void)__parsec_tp; (void)this_task; (void)spec;\n"
+                    "%s",
+                    expr->jdf_c_code.fname, jdf_basename,
+                    parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"),
+                    jdf_basename, expr->jdf_c_code.function_context->fname, dep_ctx_param, dep_ctx_void);
+        } else if(expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) {
             coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task%s)\n"
                     "{\n"
                     "  (void)__parsec_tp;\n"
@@ -8338,7 +8197,7 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                 UTIL_DUMP_LIST_FIELD(sa2, expr->jdf_c_code.function_context->locals, next, name,
                                      dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-        if(expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T){
+        if((expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) || (expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE)){
             init_from_data_info_t ai2;
             ai2.sa = sa1;
             ai2.where = "out";
@@ -8666,6 +8525,64 @@ int jdf_force_termdet_dynamic(jdf_t* jdf)
 #endif
 
 /**
+ * A shape names the arena datatypes it uses (PARSEC_<jdf>_<NAME>_ADT, or its
+ * index PARSEC_<jdf>_<NAME>_ADT_IDX) instead of declaring them with [type = NAME]:
+ * declare every one it names, so that the array of arena datatypes of the taskpool
+ * holds it.
+ */
+static void jdf_declare_shape_datatypes(jdf_t *jdf)
+{
+    jdf_function_entry_t *f;
+    jdf_dataflow_t *flow;
+    jdf_dep_t *dep;
+    char *prefix;
+    size_t prefix_len;
+
+    if( -1 == asprintf(&prefix, "PARSEC_%s_", jdf_basename) ) return;
+    prefix_len = strlen(prefix);
+
+    for( f = jdf->functions; NULL != f; f = f->next ) {
+        for( flow = f->dataflow; NULL != flow; flow = flow->next ) {
+            for( dep = flow->deps; NULL != dep; dep = dep->next ) {
+                const char *code, *p;
+                if( NULL == dep->shape ) continue;
+                code = dep->shape->jdf_c_code.code;
+                for( p = code; NULL != (p = strstr(p, prefix)); ) {
+                    const char *name = p + prefix_len, *end = name;
+                    size_t len;
+                    int starts_identifier = (p == code) || !(isalnum((unsigned char)p[-1]) || ('_' == p[-1]));
+                    while( isalnum((unsigned char)*end) || ('_' == *end) ) end++;
+                    p = end;
+                    if( !starts_identifier ) continue;
+                    len = (size_t)(end - name);
+                    if( (len > strlen("_ADT_IDX")) && (0 == strncmp(end - strlen("_ADT_IDX"), "_ADT_IDX", strlen("_ADT_IDX"))) ) {
+                        len -= strlen("_ADT_IDX");
+                    } else if( (len > strlen("_ADT")) && (0 == strncmp(end - strlen("_ADT"), "_ADT", strlen("_ADT"))) ) {
+                        len -= strlen("_ADT");
+                    } else {
+                        continue;
+                    }
+                    {
+                        jdf_name_list_t *g, *prec = NULL;
+                        for( g = jdf->datatypes; NULL != g; prec = g, g = g->next ) {
+                            if( (strlen(g->name) == len) && (0 == strncmp(g->name, name, len)) ) break;
+                        }
+                        if( NULL == g ) {
+                            g = (jdf_name_list_t*)calloc(1, sizeof(jdf_name_list_t));
+                            g->name = strndup(name, len);
+                            g->next = NULL;
+                            if( NULL != prec ) prec->next = g;
+                            else jdf->datatypes = g;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(prefix);
+}
+
+/**
  * Dump the prologue or the epilogue sections as-is, each in the file corresponding to the
  * language it was written in. The language "C" is for the generated C file, and "DPCPP"
  * for the file compiled with the DPC++ compiler.
@@ -8698,6 +8615,7 @@ int jdf2c(const char *output_c, const char *output_h,
     jdf_cfilename = output_c;
     jdf_dpcppfilename = output_dpcpp;
     jdf_basename = _jdf_basename;
+    jdf_declare_shape_datatypes(jdf);
     cfile = NULL;
     hfile = NULL;
     dpcppfile = NULL;

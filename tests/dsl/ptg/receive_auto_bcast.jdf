@@ -4,11 +4,11 @@ extern "C" %{
  */
 
 /**
- * Broadcast data received with [type = AUTO].
+ * Broadcast data received with AUTO.
  *
  * ROOT(k) runs on process k % P and sends nbytes(k) bytes to a consumer on
- * every process: CE(k, r) on the even ones receives them with [type = AUTO],
- * as bytes; CO(k, r) on the odd ones with [type = AUTO] as doubles (-m=0), or
+ * every process: CE(k, r) on the even ones receives them with AUTO,
+ * as bytes; CO(k, r) on the odd ones with AUTO as doubles (-m=0), or
  * with a fixed receive padded to MAX_BYTES (-m=1). The chain and binomial
  * topologies (runtime_comm_coll_bcast) make processes forward what they
  * received to the next ones, whatever their own consumer received it as.
@@ -26,6 +26,7 @@ extern "C" %{
 #include "parsec/data_internal.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 
 static int32_t g_errors = 0;
 static int32_t g_remote = 0;
@@ -96,7 +97,7 @@ remote = %{ return r != k % P; %}
 
 : descA(r, 0)
 
-READ A <- A ROOT(k)  [ type = AUTO ]
+READ A <- A ROOT(k)  [ shape = AUTO ]
 
 BODY
 {
@@ -112,7 +113,7 @@ remote = %{ return r != k % P; %}
 
 : descA(r, 0)
 
-READ A <- (MODE == 0) ? A ROOT(k)  [ type = AUTO  layout = parsec_datatype_double_t ]
+READ A <- (MODE == 0) ? A ROOT(k)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
        <- (MODE != 0) ? A ROOT(k)  [ type_remote = DEFAULT ]
 
 BODY

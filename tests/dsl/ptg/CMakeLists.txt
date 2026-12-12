@@ -49,7 +49,12 @@ parsec_addtest_executable(C receive_ctx)
 target_link_libraries(receive_ctx PRIVATE tests_runtime_common)
 target_ptg_sources(receive_ctx PRIVATE "receive_ctx.jdf")
 
-# [type = AUTO]: receive data whose size is only known at runtime
+# the same, with the dependencies described by shapes
+parsec_addtest_executable(C receive_shape)
+target_link_libraries(receive_shape PRIVATE tests_runtime_common)
+target_ptg_sources(receive_shape PRIVATE "receive_shape.jdf")
+
+# AUTO: receive data whose size is only known at runtime
 parsec_addtest_executable(C receive_auto)
 target_link_libraries(receive_auto PRIVATE tests_runtime_common)
 target_ptg_sources(receive_auto PRIVATE "receive_auto.jdf")
@@ -68,10 +73,25 @@ parsec_addtest_executable(C receive_auto_fwd)
 target_link_libraries(receive_auto_fwd PRIVATE tests_runtime_common)
 target_ptg_sources(receive_auto_fwd PRIVATE "receive_auto_fwd.jdf")
 
+# AUTO data received at a displacement, and forwarded from where it landed
+parsec_addtest_executable(C receive_auto_displ)
+target_link_libraries(receive_auto_displ PRIVATE tests_runtime_common)
+target_ptg_sources(receive_auto_displ PRIVATE "receive_auto_displ.jdf")
+
 # AUTO data broadcast, and forwarded along the broadcast tree
 parsec_addtest_executable(C receive_auto_bcast)
 target_link_libraries(receive_auto_bcast PRIVATE tests_runtime_common)
 target_ptg_sources(receive_auto_bcast PRIVATE "receive_auto_bcast.jdf")
+
+# what the runtime works out of a shape that leaves out what it knows from the incoming data
+parsec_addtest_executable(C receive_defaults)
+target_link_libraries(receive_defaults PRIVATE tests_runtime_common)
+target_ptg_sources(receive_defaults PRIVATE "receive_defaults.jdf")
+
+# AUTO where it is not valid, which the compiler cannot see: the generated code refuses it
+parsec_addtest_executable(C receive_auto_refused)
+target_link_libraries(receive_auto_refused PRIVATE tests_runtime_common)
+target_ptg_sources(receive_auto_refused PRIVATE "receive_auto_refused.jdf")
 
 # one payload to two successors on one process, at different displacements
 parsec_addtest_executable(C receive_displ)

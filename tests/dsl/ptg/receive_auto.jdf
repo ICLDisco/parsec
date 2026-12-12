@@ -4,12 +4,12 @@ extern "C" %{
  */
 
 /**
- * Receive data whose size is only known at runtime with [type = AUTO].
+ * Receive data whose size is only known at runtime with AUTO.
  *
  * SEND(k) sends three payloads whose size changes with k to RECV(k+1):
- *  - A: nbytes(k) bytes, received as bytes ([type = AUTO]);
+ *  - A: nbytes(k) bytes, received as bytes (AUTO);
  *  - B: ndbl(k) doubles, received as doubles
- *       ([type = AUTO layout = parsec_datatype_double_t]);
+ *       (AUTO (layout parsec_datatype_double_t));
  *  - C: nbytes(k) bytes, received as doubles when nbytes(k) is a whole number
  *       of doubles, and as bytes otherwise;
  *  - D: ndbl(k) doubles sent and received as DSTRIDED, a double resized to
@@ -44,6 +44,7 @@ extern "C" %{
 #include "parsec/mca/device/device.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 #include <cuda_runtime.h>
 #endif
@@ -262,8 +263,7 @@ BODY
 {
     /* Runs on the host whatever MOD(k) ran on. When MOD(k) ran on a GPU and
      * the host copy of D had been dropped, the runtime rebuilt one to stage D
-     * out, sized after what RECV(k+1) receives ([type = AUTO
-     * layout = DSTRIDED]): that mirror carries DSTRIDED, and must span
+     * out, sized after what RECV(k+1) receives (AUTO, layout DSTRIDED): that mirror carries DSTRIDED, and must span
      * exactly what the GPU copy held, the MAX_BYTES of the DEFAULT arena D was
      * created from. The host copy D started with carries the datatype of that
      * arena instead, and is not a mirror. */
@@ -293,10 +293,10 @@ ndbl   = %{ return ndbl_of(prev, MAX_BYTES); %}
 
 : descA(k, 0)
 
-READ A <- A SEND(prev)  [ type = AUTO ]
-READ B <- B SEND(prev)  [ type = AUTO  layout = parsec_datatype_double_t ]
-READ C <- C SEND(prev)  [ type = AUTO  layout = parsec_datatype_double_t ]
-READ D <- D MOD(prev)   [ type = AUTO  layout = DSTRIDED ]
+READ A <- A SEND(prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
+READ B <- B SEND(prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
+READ C <- C SEND(prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
+READ D <- D MOD(prev)   [ shape = %{ auto_receive(&spec->data, dep_ctx, DSTRIDED); %} ]
 
 BODY [type=CUDA]
 {

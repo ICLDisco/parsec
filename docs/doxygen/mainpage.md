@@ -31,7 +31,8 @@ PaRSEC exposes a [public API](@ref parsec_public), that feature:
   [DTD model guide](@ref dtd_model) for the application-level workflow.
   - [Parameterized Task Graphs (PTG)](https://bitbucket.org/icldistcomp/parsec/wiki/writejdf), that
   provides an intermediate representation of the DAG of tasks at
-  compile time
+  compile time. See the [shape of a dependency](@ref ptg_dep_shape) for how
+  a dependency describes the data it moves.
   
 - [A runtime system](@ref parsec_public_runtime), to initialize the
 task runtime system, schedule DAGs of Tasks in it, and expose the user

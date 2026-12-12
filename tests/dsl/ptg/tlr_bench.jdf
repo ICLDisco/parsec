@@ -20,7 +20,7 @@ extern "C" %{
  * dependency), so that the receive buffers can be reused.
  *
  * Modes, selected with -m=. The sender ships NB x rank doubles, except in fixed.
- *  - auto:    [type = AUTO layout = double]: the runtime arena of buffers sized
+ *  - auto:    AUTO (layout double): the runtime arena of buffers sized
  *             at runtime, the payload rounded up to a power of two grains.
  *  - ctx:     [type_remote = ELEM layout_remote = double count_remote =
  *             dep_ctx->incoming_bytes / 8]: the application's own arena of one
@@ -68,6 +68,7 @@ extern "C" %{
 #include "parsec/mca/device/device.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 #include <cuda_runtime.h>
 #endif
@@ -270,7 +271,7 @@ rk   = %{ return rank_of(i, prev, NT, RMIN, RANK_HI(RMAX), SEED); %}
 
 : descA(t, 0)
 
-READ U <- (MODE == 0) ? U SEND(i, prev)  [ type = AUTO  layout = parsec_datatype_double_t ]
+READ U <- (MODE == 0) ? U SEND(i, prev)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
        <- (MODE == 4) ? U SEND(i, prev)  [ type_remote = ELEM  layout_remote = parsec_datatype_double_t
                                            count_remote = %{ return (int)(dep_ctx->incoming_bytes / sizeof(double)); %} ]
        <- (MODE == 3) ? U SEND(i, prev)  [ type_remote = DEFAULT  layout_remote = parsec_datatype_double_t

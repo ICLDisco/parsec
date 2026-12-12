@@ -4,17 +4,17 @@ extern "C" %{
  */
 
 /**
- * Forward data received with [type = AUTO] from a READ flow.
+ * Forward data received with AUTO from a READ flow.
  *
  * P(k) sends nbytes(k) bytes to R(k), which runs on the next process and
- * receives them with [type = AUTO]. R forwards its READ data, through output
+ * receives them with AUTO. R forwards its READ data, through output
  * dependencies without a type, back to the process of P:
- *  - Q(k):  [type = AUTO] again; it must get the whole payload, not one
+ *  - Q(k):  AUTO again; it must get the whole payload, not one
  *           element of the datatype R's copy holds it as;
  *  - QP(k): a fixed receive padded to MAX_BYTES. Its layout is written as a
  *           quoted string, which the PTG compiler must take as is;
  * R1(k) receives the same payload the same way, and forwards it alone:
- *  - Q1(k): [type = AUTO], through a dependency that writes count_remote = 1:
+ *  - Q1(k): AUTO, through a dependency that writes count_remote = 1:
  *           an explicit count is sent as written, one element (a byte) of
  *           R1's copy, not the whole payload. (Next to Q, it would get Q's
  *           payload: successors of one flow on one process that agree on
@@ -37,6 +37,7 @@ extern "C" %{
 #include "parsec/mca/device/device.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 #include <cuda_runtime.h>
 #endif
@@ -146,7 +147,7 @@ remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
 
 : descA((k + 1) % NT, 0)
 
-READ A <- A P(k)  [ type = AUTO ]
+READ A <- A P(k)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
        -> A Q(k)
        -> A QP(k)
 
@@ -171,7 +172,7 @@ remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
 
 : descA((k + 1) % NT, 0)
 
-READ A <- A P(k)  [ type = AUTO ]
+READ A <- A P(k)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
        -> A Q1(k)  [ count_remote = 1 ]
 
 BODY [type=CUDA]
@@ -196,7 +197,7 @@ remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
 
 : descA(k, 0)
 
-READ A <- A R(k)  [ type = AUTO ]
+READ A <- A R(k)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
 
 BODY
 {
@@ -227,7 +228,7 @@ remote = %{ return rank_of_k(descA, k) != rank_of_k(descA, (k + 1) % NT); %}
 
 : descA(k, 0)
 
-READ A <- A R1(k)  [ type = AUTO ]
+READ A <- A R1(k)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_int8_t); %} ]
 
 BODY
 {

@@ -13,7 +13,7 @@ extern "C" %{
  * each of them:
  *  - MODE 0: PD reads exactly the doubles sent, PB the same bytes as bytes
  *    (they disagree on the datatype);
- *  - MODE 1: AUTOD reads it with [type = AUTO layout = parsec_datatype_double_t],
+ *  - MODE 1: AUTOD reads it with AUTO (layout parsec_datatype_double_t),
  *    PAD pads it to MAX_BYTES / 8 doubles (same datatype, but an AUTO receive
  *    and a padded one cannot share a copy).
  * The third successor, X, reads the payload described as bytes, a second
@@ -39,6 +39,7 @@ extern "C" %{
 #include "parsec/data_internal.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 #include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
 
 static int32_t g_errors = 0;
 static int32_t g_remote = 0;
@@ -177,7 +178,7 @@ remote = %{ return rank_of_k(descA, k - 1) != rank_of_k(descA, k); %}
 
 : descA(k, 0)
 
-READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ type = AUTO  layout = parsec_datatype_double_t ]
+READ A <- (0 == ORDER) ? A SEND(k-1) : A SENDR(k-1)  [ shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %} ]
 
 BODY
 {

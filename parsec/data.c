@@ -73,6 +73,7 @@ static void parsec_data_construct(parsec_data_t* obj )
     obj->owner_device     = -1;
     obj->preferred_device = -1;
     obj->auto_sized       = 0;
+    obj->auto_displ       = 0;
     obj->key              = 0;
     obj->span             = 0;
     obj->nb_copies        = 0;

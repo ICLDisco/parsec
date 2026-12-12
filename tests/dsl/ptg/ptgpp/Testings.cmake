@@ -54,43 +54,32 @@ set_tests_properties(dsl/ptg/ptgpp/rw_new:exit
   WILL_FAIL TRUE)
 
 #
-# Test that AUTO is only accepted where it makes sense: as the type of an
-# input dependency from another task, on a READ flow, alone
+# Test that the shape of a dependency is a block of C code, and cannot be
+# used together with the keywords it replaces
 #
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_type
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_type.jdf -o auto_type -f auto_type)
-set_tests_properties(dsl/ptg/ptgpp/auto_type
+parsec_addtest_cmd(dsl/ptg/ptgpp/shape_type
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/shape_type.jdf -o shape_type -f shape_type)
+set_tests_properties(dsl/ptg/ptgpp/shape_type
   PROPERTIES
   DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "AUTO is only valid as the type")
+  PASS_REGULAR_EXPRESSION "type cannot be used together with a shape")
 
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_output
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_output.jdf -o auto_output -f auto_output)
-set_tests_properties(dsl/ptg/ptgpp/auto_output
+parsec_addtest_cmd(dsl/ptg/ptgpp/shape_not_code
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/shape_not_code.jdf -o shape_not_code -f shape_not_code)
+set_tests_properties(dsl/ptg/ptgpp/shape_not_code
   PROPERTIES
   DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on an input dependency")
+  PASS_REGULAR_EXPRESSION "shape of a dependency must be a block of C code")
 
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_from_desc
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_from_desc.jdf -o auto_from_desc -f auto_from_desc)
-set_tests_properties(dsl/ptg/ptgpp/auto_from_desc
+#
+# Test that [type = AUTO], replaced by a shape, is rejected
+#
+parsec_addtest_cmd(dsl/ptg/ptgpp/auto_removed
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_removed.jdf -o auto_removed -f auto_removed)
+set_tests_properties(dsl/ptg/ptgpp/auto_removed
   PROPERTIES
   DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on a dependency from another task")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_count
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_count.jdf -o auto_count -f auto_count)
-set_tests_properties(dsl/ptg/ptgpp/auto_count
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "count_remote cannot be specified")
-
-parsec_addtest_cmd(dsl/ptg/ptgpp/auto_rw
-  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/auto_rw.jdf -o auto_rw -f auto_rw)
-set_tests_properties(dsl/ptg/ptgpp/auto_rw
-  PROPERTIES
-  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
-  PASS_REGULAR_EXPRESSION "only valid on a READ flow")
+  PASS_REGULAR_EXPRESSION "no longer supported")
 
 #
 # Test that a NULL cannot be forwarded
