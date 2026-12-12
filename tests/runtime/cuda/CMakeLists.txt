@@ -112,6 +112,11 @@ if(PARSEC_HAVE_CUDA)
     target_ptg_sources(gpu_writeback_other PRIVATE "gpu_writeback_other.jdf")
     target_link_libraries(gpu_writeback_other PRIVATE tests_runtime_common)
   endif(PARSEC_HAVE_MPI)
+  # Tasks whose data is in memory the user allocated on the device must not be counted as oversized
+  parsec_addtest_executable(C user_gpu_copy)
+  target_include_directories(user_gpu_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(user_gpu_copy PRIVATE "user_gpu_copy.jdf")
+  target_link_libraries(user_gpu_copy PRIVATE CUDA::cudart)
 
   # Testing for communications to and from GPU
   parsec_addtest_executable(C cuda_rtt SOURCES rtt_main.c)

@@ -382,7 +382,12 @@ void parsec_data_end_transfer_ownership_to_copy(parsec_data_t* data,
                          device, data, copy, access_mode);
     assert( NULL != copy );
     assert(copy->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER /* this must be set by the caller */);
-    if( PARSEC_FLOW_ACCESS_READ & access_mode ) {
+    /* A copy that already holds the latest, not yet written back, value stays
+     * owned when it is only read: nothing is shared with another copy, so
+     * demoting it would let the device reclaim it as if the host had its value. */
+    if( (PARSEC_FLOW_ACCESS_READ & access_mode)
+     && ((PARSEC_DATA_COHERENCY_OWNED != copy->coherency_state)
+         || (PARSEC_FLOW_ACCESS_WRITE & access_mode)) ) {
         copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
     }
     if( PARSEC_FLOW_ACCESS_WRITE & access_mode ) {
