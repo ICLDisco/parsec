@@ -136,6 +136,9 @@ typedef void (parsec_taskpool_wait_t)( parsec_taskpool_t *tp );
  * through the last "R" flow.
  */
 #define RELEASE_OWNERSHIP_SPECIAL (1<<4)
+/* The task holds a reference on the copy it produced, because it stays the last
+ * writer of its tile with nobody to hand the copy to yet. */
+#define DATA_OUT_HELD (1<<5)
 
 /*
  * Contains info about each flow of a task

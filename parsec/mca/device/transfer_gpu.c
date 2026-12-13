@@ -256,6 +256,22 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
         parsec_atomic_unlock( &gpu_copy->original->lock );
         return PARSEC_GPU_W2R_SKIPPED;
     }
+    /* Writing back a copy the host has caught up with, or moved past, would
+     * put an older value over the host's own. This happens to a copy that was
+     * pushed out, and then superseded by a write on the host, while it waited
+     * on this list. It holds nothing the host lacks, so it goes back to the
+     * list of the copies that can simply be reclaimed. */
+    if( (PARSEC_DATA_COHERENCY_INVALID != gpu_copy->original->device_copies[0]->coherency_state) &&
+        (gpu_copy->version <= gpu_copy->original->device_copies[0]->version) ) {
+        if( PARSEC_DATA_COHERENCY_OWNED == gpu_copy->coherency_state ) {
+            gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+        }
+        parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
+        PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
+        parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, (parsec_list_item_t*)gpu_copy);
+        parsec_atomic_unlock( &gpu_copy->original->lock );
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
     /* Writing back means overwriting the host mirror, and there is only
      * one of those per data. Take it for this write-back, which both
      * asks whether anybody is reading the value it holds and stops

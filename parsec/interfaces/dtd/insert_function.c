@@ -2486,6 +2486,10 @@ parsec_dtd_release_local_task(parsec_dtd_task_t *this_task)
                     (FLOW_OF(this_task, current_flow))->flags |= DATA_RELEASED;
                     parsec_dtd_release_data_copy(this_task->super.data[current_flow].data_in);
                 }
+                if( (FLOW_OF(this_task, current_flow))->flags & DATA_OUT_HELD ) {
+                    (FLOW_OF(this_task, current_flow))->flags &= ~DATA_OUT_HELD;
+                    parsec_dtd_release_data_copy(this_task->super.data[current_flow].data_out);
+                }
             }
             if( PARSEC_DTD_FLUSH_TC_ID == this_task->super.task_class->task_class_id ) {
                 assert(current_flow == 0);

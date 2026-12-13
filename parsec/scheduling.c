@@ -216,9 +216,10 @@ int __parsec_execute( parsec_execution_stream_t* es,
                 /* A copy whose device reclaimed its memory has nothing to read
                  * from, and the mirror it was emptied into is the only place its
                  * value survives. That mirror holds the version the copy still
-                 * claims, so it stands in for it here as any shared copy would. */
-                assert(parsec_data_copy_is_placeholder(copy)
-                    || copy->coherency_state == PARSEC_DATA_COHERENCY_SHARED);
+                 * claims, so it stands in for it here as any shared copy would.
+                 * The state of the device copy says nothing about that: it is
+                 * invalid while its device refills it or empties it, and what
+                 * matters is that the mirror is valid and holds the same version. */
                 if( NULL == copy->original || NULL == copy->original->device_copies[0] ) {
                     char task_str[MAX_TASK_STRLEN];
                     parsec_fatal("Task %s is about to read flow %s on device %d:%s from copy %p, which "
@@ -229,6 +230,7 @@ int __parsec_execute( parsec_execution_stream_t* es,
                                  task->selected_device->device_index, task->selected_device->name,
                                  copy);
                 }
+                assert(PARSEC_DATA_COHERENCY_INVALID != copy->original->device_copies[0]->coherency_state);
                 assert(copy->version == copy->original->device_copies[0]->version);
                 task->data[i].data_in = copy->original->device_copies[0];
                 PARSEC_DATA_COPY_RETAIN(task->data[i].data_in);

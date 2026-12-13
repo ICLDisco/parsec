@@ -175,6 +175,12 @@ static int device_cuda_component_register(void)
     (void)parsec_mca_param_reg_int_name("device_cuda", "again_disable_threshold",
                                         "Number of consecutive AGAIN continuations of a task or batch on an execution stream after which its incarnation is retired for these tasks, if they all have another incarnation to fall back on (0 never retires it)",
                                         false, false, 100000, &parsec_gpu_again_disable_threshold);
+    (void)parsec_mca_param_reg_int_name("device_cuda", "stall_warn_time",
+                                        "Seconds the device manager may go with tasks to run and none completing before it reports what holds the device memory (0 disables the report)",
+                                        false, false, 60, &parsec_gpu_stall_warn_time);
+    (void)parsec_mca_param_reg_int_name("device_cuda", "stall_abort_time",
+                                        "Seconds the device manager may go with tasks to run and none completing before the run is stopped (0 never stops it)",
+                                        false, false, 0, &parsec_gpu_stall_abort_time);
     (void)parsec_mca_param_reg_int_name("device_cuda", "max_streams",
                                         "Maximum number of Streams to use for the GPU engine; 2 streams are used for communication between host and device, so the minimum is 3",
                                         false, false, PARSEC_GPU_MAX_STREAMS, &parsec_cuda_max_streams);
