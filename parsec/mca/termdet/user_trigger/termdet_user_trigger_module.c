@@ -209,6 +209,9 @@ static int parsec_termdet_user_trigger_taskpool_ready(parsec_taskpool_t *tp)
     assert( ((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state == PARSEC_TERMDET_USER_TRIGGER_NOT_READY );
     parsec_atomic_fetch_inc_int32(&tp->nb_pending_actions); // We count 'the tasks' as a pending action
     ((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state = PARSEC_TERMDET_USER_TRIGGER_BUSY;
+    /* Whoever brings the counter to zero later has to see BUSY: pairs with the fence in
+     * parsec_termdet_user_trigger_fenced_is_busy(). The atomics are relaxed. */
+    parsec_mfence();
 
     parsec_list_lock(&parsec_termdet_user_trigger_delayed_messages);
     for(item = PARSEC_LIST_ITERATOR_FIRST(&parsec_termdet_user_trigger_delayed_messages);
@@ -248,6 +251,16 @@ static int32_t parsec_termdet_user_trigger_taskpool_set_nb_tasks(parsec_taskpool
     return tp->nb_tasks;
 }
 
+/* Whoever has just brought the counter to zero asks this, and not the state directly:
+ * the counter and the state are different memory locations, and the atomics are relaxed,
+ * so the state could be read before the update of the counter is seen by others, and
+ * the termination missed. Pairs with the fence of taskpool_ready(). */
+static inline int parsec_termdet_user_trigger_fenced_is_busy(parsec_taskpool_t *tp)
+{
+    parsec_mfence();
+    return ((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state == PARSEC_TERMDET_USER_TRIGGER_BUSY;
+}
+
 static void parsec_termdet_signal_termination(parsec_taskpool_t *tp)
 {
     parsec_termdet_user_trigger_monitor_t *monitor = (parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor;
@@ -284,7 +297,7 @@ static int32_t parsec_termdet_user_trigger_taskpool_set_runtime_actions(parsec_t
         ov = tp->nb_pending_actions;
     } while(!parsec_atomic_cas_int32(&tp->nb_pending_actions, ov, v));
 
-    if( ((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state == PARSEC_TERMDET_USER_TRIGGER_BUSY && v == 0 ) {
+    if( 0 == v && parsec_termdet_user_trigger_fenced_is_busy(tp) ) {
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tnbpa set to 0");
         parsec_termdet_signal_termination(tp);
     }
@@ -305,8 +318,7 @@ static int32_t parsec_termdet_user_trigger_taskpool_addto_runtime_actions(parsec
     if(v == 0)
         return tp->nb_pending_actions;
     ov = parsec_atomic_fetch_add_int32(&tp->nb_pending_actions, v);
-    if( ((parsec_termdet_user_trigger_monitor_t *)tp->tdm.monitor)->state == PARSEC_TERMDET_USER_TRIGGER_BUSY &&
-        ov+v == 0 ) {
+    if( 0 == ov+v && parsec_termdet_user_trigger_fenced_is_busy(tp) ) {
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "TERMDET-USER_TRIGGER:\tnbpa == 0");
         parsec_termdet_signal_termination(tp);
     }
