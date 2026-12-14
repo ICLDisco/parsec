@@ -1,0 +1,20 @@
+/*
+ * Copyright (c) 2026
+ */
+/**
+ * This test checks that the compiler rejects a shape that is not a block
+ * of C code.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  RW A <- A(k)
+       -> A(k)  [ shape = DEFAULT ]
+BODY
+{
+    /* Nothing */
+}
+END

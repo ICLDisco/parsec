@@ -848,6 +848,46 @@ static int jdf_sanity_check_dataflow_unexisting_data(void)
     return rc;
 }
 
+const char *jdf_deprecated_keywords[] = {
+    "type", "type_remote", "type_data",
+    "layout", "layout_remote", "layout_data",
+    "count", "count_remote", "count_data",
+    "displ", "displ_remote", "displ_data",
+    NULL
+};
+
+/**
+ * The keywords that describe the data of a dependency field by field are
+ * deprecated: warn once for each of them, at its first use, saying how many
+ * dependencies use it.
+ */
+static int jdf_sanity_check_deprecated_keywords(void)
+{
+    int first_line[32] = {0}, uses[32] = {0}, rc = 0;
+    jdf_function_entry_t *f;
+    jdf_dataflow_t *flow;
+    jdf_dep_t *dep;
+
+    for(f = current_jdf.functions; f != NULL; f = f->next) {
+        for(flow = f->dataflow; flow != NULL; flow = flow->next) {
+            for(dep = flow->deps; dep != NULL; dep = dep->next) {
+                for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+                    if( !(dep->old_keywords & (1U << i)) ) continue;
+                    if( (0 == uses[i]++) || (JDF_OBJECT_LINENO(dep) < first_line[i]) ) first_line[i] = JDF_OBJECT_LINENO(dep);
+                }
+            }
+        }
+    }
+    for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+        if( 0 == uses[i] ) continue;
+        jdf_warn(first_line[i], "the property %s of a dependency is deprecated (used by %d dependenc%s): describe the data of a"
+                                " dependency with [shape = %%{ ... %%}]\n",
+                 jdf_deprecated_keywords[i], uses[i], (1 == uses[i]) ? "y" : "ies");
+        rc++;
+    }
+    return rc;
+}
+
 static int jdf_sanity_check_control(void)
 {
     jdf_function_entry_t *func;
@@ -1087,6 +1127,9 @@ int jdf_sanity_checks( jdf_warning_mask_t mask )
     }
     /* Check the control validity */
     DO_CHECK( jdf_sanity_check_control() );
+    if( mask & JDF_WARN_DEPRECATED ) {
+        DO_CHECK( jdf_sanity_check_deprecated_keywords() );
+    }
 
 #undef DO_CHECK
 
@@ -1114,11 +1157,11 @@ static int jdf_compare_expr(const jdf_expr_t* ex1, const jdf_expr_t* ex2)
     if( JDF_OP_IS_UNARY(ex1->op) )
     {ret = jdf_compare_expr(ex1->jdf_ua, ex2->jdf_ua); goto print_and_return;}
     if( JDF_OP_IS_BINARY(ex1->op) )
-    {ret = (jdf_compare_expr(ex1->jdf_ba1, ex2->jdf_ba1) &
+    {ret = (jdf_compare_expr(ex1->jdf_ba1, ex2->jdf_ba1) |
             jdf_compare_expr(ex1->jdf_ba2, ex2->jdf_ba2)); goto print_and_return;}
     assert(JDF_OP_IS_TERNARY(ex1->op));
-    ret = (jdf_compare_expr(ex1->jdf_ta1, ex2->jdf_ta1) &
-           jdf_compare_expr(ex1->jdf_ta2, ex2->jdf_ta2) &
+    ret = (jdf_compare_expr(ex1->jdf_ta1, ex2->jdf_ta1) |
+           jdf_compare_expr(ex1->jdf_ta2, ex2->jdf_ta2) |
            jdf_compare_expr(ex1->jdf_ta3, ex2->jdf_ta3));
   print_and_return:
 #if 0
@@ -1161,6 +1204,29 @@ jdf_compare_datatype(const jdf_datatransfer_type_t* src,
     if( jdf_compare_expr(src->count,  dst->count) )  return 1;
     if( jdf_compare_expr(src->displ,  dst->displ) )  return 1;
     return 0;
+}
+
+/**
+ * Do two dependencies describe their local (or remote) data in the same way?
+ * Returns 0 if they do, as jdf_compare_datatype(). A shape is opaque: two
+ * dependencies are alike only if they have the same one, and a dependency with
+ * a shape is never like one without.
+ */
+static int
+jdf_compare_dep_datatype(const jdf_dep_t *src, const jdf_dep_t *dst, int local)
+{
+    if( (NULL != src->shape) || (NULL != dst->shape) ) {
+        return jdf_compare_expr(src->shape, dst->shape);
+    }
+    return local ? jdf_compare_datatype(&src->datatype_local, &dst->datatype_local)
+                 : jdf_compare_datatype(&src->datatype_remote, &dst->datatype_remote);
+}
+
+/* Does the dependency set a local type (or a shape, that can set anything)? */
+static int
+jdf_dep_has_local_type(const jdf_dep_t *dep)
+{
+    return (NULL != dep->shape) || (DEP_UNDEFINED_DATATYPE != jdf_dep_undefined_type(dep->datatype_local));
 }
 
 #define COMPARE_EXPR(TYPE, SA, SET_IF_EQUAL)                            \
@@ -1362,16 +1428,21 @@ static void jdf_reorder_dep_list_by_type(jdf_dataflow_t* flow,
      *         together.
      *         Build two sublists (one for input dependencies and another one for output
      *         dependencies) ordered by local type.
+     *         The input dependencies keep the order they were written in: the first of them
+     *         whose guard holds is the one the task takes, so moving one before another
+     *         changes where the data comes from when their guards overlap. They can share a
+     *         datatype without being next to each other (step 4).
      */
     for( i = 0; i < dep_count; i++ ) {
         dep = dep_array[i];
         if(dep == NULL) continue;
         APPEND(dep);
+        if( dep->dep_flags & JDF_DEP_FLOW_IN ) continue;
         for( j = i+1; j < dep_count; j++ ) {
             sdep = dep_array[j];
             if(sdep == NULL) continue;
             if( !((dep->dep_flags & sdep->dep_flags) & (JDF_DEP_FLOW_IN|JDF_DEP_FLOW_OUT)) ) break;
-            if( jdf_compare_datatype(&dep->datatype_local, &sdep->datatype_local) ) continue;
+            if( jdf_compare_dep_datatype(dep, sdep, 1) ) continue;
             APPEND(sdep);
             dep_array[j] = NULL;
         }
@@ -1390,15 +1461,15 @@ static void jdf_reorder_dep_list_by_type(jdf_dataflow_t* flow,
     }
 
     /* Locate non-typed group and put it at the beginning. */
-    if( (NULL != output_begin) && (DEP_UNDEFINED_DATATYPE != jdf_dep_undefined_type(output_begin->datatype_local))) {
+    if( (NULL != output_begin) && jdf_dep_has_local_type(output_begin) ) {
         dep = output_begin;
         jdf_dep_t *pre_first_default = dep;
         jdf_dep_t *pre_last_default = NULL;
         while(dep != NULL){
-            if( DEP_UNDEFINED_DATATYPE == jdf_dep_undefined_type(dep->datatype_local) ){/* No explicit type on dependency */
+            if( !jdf_dep_has_local_type(dep) ){/* No explicit type on dependency */
                 pre_last_default = dep;
                 while(pre_last_default->next != NULL){
-                    if( DEP_UNDEFINED_DATATYPE != jdf_dep_undefined_type(pre_last_default->next->datatype_local) ){/* Explicit type on dependency */
+                    if( jdf_dep_has_local_type(pre_last_default->next) ){/* Explicit type on dependency */
                         break;
                     }
                     pre_last_default = pre_last_default->next;
@@ -1448,8 +1519,8 @@ static void jdf_reorder_dep_list_by_type(jdf_dataflow_t* flow,
             sdep = dep_array[j];
             if(sdep == NULL) continue;
             if( !((dep->dep_flags & sdep->dep_flags) & (JDF_DEP_FLOW_IN|JDF_DEP_FLOW_OUT)) ) break;
-            if( jdf_compare_datatype(&dep->datatype_local, &sdep->datatype_local) ) continue;
-            if( jdf_compare_datatype(&dep->datatype_remote, &sdep->datatype_remote) ) continue;
+            if( jdf_compare_dep_datatype(dep, sdep, 1) ) continue;
+            if( jdf_compare_dep_datatype(dep, sdep, 0) ) continue;
             COPY_INDEX(sdep, dep);
         }
         UPDATE_INDEX(dep);

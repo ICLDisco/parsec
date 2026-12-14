@@ -215,9 +215,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
         expr->jdf_type = PARSEC_RETURN_TYPE_ARENA_DATATYPE_T;
     }
 
-    if( jdf_datatype_expr_is_auto(expr) ) {
-        /* [type = AUTO] names no arena datatype */
-    } else if( (JDF_STRING == expr->op) || (JDF_VAR == expr->op) ) {
+    if( (JDF_STRING == expr->op) || (JDF_VAR == expr->op) ) {
         /* Special case: [type = SOMETHING] -> define the PARSEC_ARENA_SOMETHING arena index */
         for(prec = NULL, g = current_jdf.datatypes; g != NULL; g = g->next) {
             if( 0 == strcmp(expr->jdf_var, g->name) ) {
@@ -248,6 +246,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
      * The number of types to transfer.
      */
     expr = jdf_find_property( d->guard->properties, count, &property );
+    datatype->has_count = (NULL != expr);
     if( NULL == expr ) {
         expr          = new(jdf_expr_t);
         expr->op      = JDF_CST;
@@ -259,6 +258,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
      * The displacement from the beginning of the type.
      */
     expr = jdf_find_property( d->guard->properties, displ, &property );
+    datatype->has_displ = (NULL != expr);
     if( NULL == expr ) {
         expr          = new(jdf_expr_t);
         expr->op      = JDF_CST;
@@ -728,17 +728,6 @@ dataflow:       optional_flow_flags VAR dependencies
                     flow->varname         = $2;
                     flow->deps            = $3;
 
-                    /* [type = AUTO] buffers hold what was received and no
-                     * more: a task that writes the data could need more. */
-                    for(jdf_dep_t *d = $3; (NULL != d) && ($1 & JDF_FLOW_TYPE_WRITE); d = d->next) {
-                        if( (d->dep_flags & JDF_DEP_FLOW_IN) && jdf_datatype_is_auto(d->datatype_remote) ) {
-                            jdf_fatal(JDF_OBJECT_LINENO(d),
-                                      "type = " JDF_DATATYPE_AUTO_NAME " is only valid on a READ flow (flow %s):"
-                                      " the received buffer holds the incoming data and no more\n", $2);
-                            YYERROR;
-                        }
-                    }
-
                     $$ = flow;
                     if( NULL == $3) {
                         JDF_OBJECT_LINENO($$) = current_lineno;
@@ -791,8 +780,39 @@ dependency:   ARROW named_expr guarded_call properties
                   jdf_def_list_t* property = $4;
                   jdf_def_list_t* property_remote = $4;
                   jdf_def_list_t* property_data = $4;
+                  jdf_expr_t *shape;
 
                   d->local_defs = $2;
+
+                  /* Which of the deprecated keywords the dependency uses, before anything is added to
+                   * or rewritten in its properties */
+                  for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+                      if( NULL != jdf_find_property($4, jdf_deprecated_keywords[i], NULL) ) {
+                          d->old_keywords |= (1U << i);
+                      }
+                  }
+
+                  /* [shape = AUTO] is the shape that receives the data with the AUTO arena: a
+                   * buffer of exactly the incoming payload. It is written as the one-line shape
+                   * it stands for, so the rest of the compiler only knows shapes. */
+                  for(jdf_def_list_t *p = $4; NULL != p; p = p->next) {
+                      if( (0 == strcmp(p->name, "shape")) && jdf_datatype_expr_is_auto(p->expr) ) {
+                          jdf_expr_t *code = new(jdf_expr_t);
+                          code->op                          = JDF_C_CODE;
+                          code->jdf_c_code.code             = strdup(JDF_SHAPE_AUTO_CODE);
+                          code->jdf_type                    = PARSEC_RETURN_TYPE_INT32;
+                          code->local_variables             = current_locally_bound_variables;
+                          code->scope                       = -1;
+                          code->alias                       = NULL;
+                          code->jdf_c_code.lineno           = JDF_OBJECT_LINENO(p->expr);
+                          code->jdf_c_code.function_context = NULL;
+                          code->jdf_c_code.fname            = NULL;
+                          code->next_inline                 = inline_c_functions;
+                          inline_c_functions                = code;
+                          JDF_OBJECT_LINENO(code)           = JDF_OBJECT_LINENO(p->expr);
+                          p->expr = code;
+                      }
+                  }
 
                   /* The inline C code of the properties may look at the
                    * dependency itself (its parent task, the incoming data). */
@@ -800,55 +820,38 @@ dependency:   ARROW named_expr guarded_call properties
                       jdf_expr_mark_dep_context(p->expr);
                   }
 
-                  /* [type = AUTO]: receive whatever the producer sends, as
-                   * elements of layout, and give it to the task as received.
-                   * It describes the whole dependency, so it is written as
-                   * the type, and none of what it derives can be given. */
+                  /* [type = AUTO] was replaced by a shape that sets up the receive with
+                   * the AUTO arena. */
                   for(jdf_def_list_t *p = $4; NULL != p; p = p->next) {
-                      if( ((0 == strcmp(p->name, "type_remote")) || (0 == strcmp(p->name, "type_data"))) &&
-                          jdf_datatype_expr_is_auto(p->expr) ) {
+                      if( ((0 == strcmp(p->name, "type")) || (0 == strcmp(p->name, "type_remote")) ||
+                           (0 == strcmp(p->name, "type_data"))) && jdf_datatype_expr_is_auto(p->expr) ) {
                           jdf_fatal(JDF_OBJECT_LINENO($4),
-                                    "%s = " JDF_DATATYPE_AUTO_NAME " is not supported, " JDF_DATATYPE_AUTO_NAME
-                                    " is only valid as the type ([type = " JDF_DATATYPE_AUTO_NAME "])\n", p->name);
+                                    "%s = " JDF_DATATYPE_AUTO_NAME " is no longer supported: receive the data with a shape,"
+                                    " [shape = AUTO]\n", p->name);
                           YYERROR;
                       }
                   }
-                  if( jdf_datatype_expr_is_auto(jdf_find_property($4, "type", NULL)) ) {
-                      static const char *derived[] = { "type_remote", "type_data", "layout_remote", "layout_data",
-                                                       "count", "displ", "count_remote", "displ_remote",
-                                                       "count_data", "displ_data", NULL };
-                      if( $1 != JDF_DEP_FLOW_IN ) {
+
+                  /* [shape = %{ ... %}]: the user describes the data of the dependency in a
+                   * block of C code, which replaces all the keywords that do it field by field. */
+                  shape = jdf_find_property($4, "shape", NULL);
+                  if( NULL != shape ) {
+                      if( !JDF_OP_IS_C_CODE(shape->op) ) {
                           jdf_fatal(JDF_OBJECT_LINENO($4),
-                                    "type = " JDF_DATATYPE_AUTO_NAME " is only valid on an input dependency"
-                                    " (the receiver sizes the reception)\n");
+                                    "the shape of a dependency must be a block of C code, [shape = %%{ ... %%}], or AUTO\n");
                           YYERROR;
                       }
-                      if( (NULL == $3->calltrue->var) ||
-                          ((NULL != $3->callfalse) && (NULL == $3->callfalse->var)) ) {
-                          jdf_fatal(JDF_OBJECT_LINENO($4),
-                                    "type = " JDF_DATATYPE_AUTO_NAME " is only valid on a dependency"
-                                    " from another task, not from a data collection, NEW or NULL\n");
-                          YYERROR;
-                      }
-                      for(int i = 0; NULL != derived[i]; i++) {
-                          if( NULL != jdf_find_property($4, derived[i], NULL) ) {
-                              jdf_fatal(JDF_OBJECT_LINENO($4),
-                                        "type = " JDF_DATATYPE_AUTO_NAME " derives the receive from the incoming"
-                                        " data, %s cannot be specified\n", derived[i]);
-                              YYERROR;
+                      if( 0 != d->old_keywords ) {
+                          for(int i = 0; NULL != jdf_deprecated_keywords[i]; i++) {
+                              if( d->old_keywords & (1U << i) ) {
+                                  jdf_fatal(JDF_OBJECT_LINENO($4),
+                                            "%s cannot be used together with a shape: the shape describes the data of"
+                                            " the dependency by itself\n", jdf_deprecated_keywords[i]);
+                                  YYERROR;
+                              }
                           }
                       }
-                      /* The receive is AUTO, the local type undefined: the
-                       * task gets the data as it was received */
-                      for(jdf_def_list_t *p = $4; NULL != p; p = p->next) {
-                          const char *renamed = NULL;
-                          if( 0 == strcmp(p->name, "type") )        renamed = "type_remote";
-                          else if( 0 == strcmp(p->name, "layout") ) renamed = "layout_remote";
-                          if( NULL != renamed ) {
-                              free(p->name);  /* allocated by the property rule */
-                              p->name = strdup(renamed);
-                          }
-                      }
+                      shape->jdf_type = PARSEC_RETURN_TYPE_DEP_SHAPE;
                   }
 
                   expr = jdf_find_property($4, "type", &property);
@@ -940,6 +943,7 @@ dependency:   ARROW named_expr guarded_call properties
                   d->datatype_local.type = expr;
                   d->datatype_remote.type = expr_remote;
                   d->datatype_data.type = expr_data;
+                  d->shape = shape;
                   JDF_OBJECT_LINENO(&d->datatype_local) = current_lineno;
                   JDF_OBJECT_LINENO(&d->datatype_remote) = current_lineno;
                   JDF_OBJECT_LINENO(&d->datatype_data) = current_lineno;

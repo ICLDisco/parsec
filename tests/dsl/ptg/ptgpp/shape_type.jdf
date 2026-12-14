@@ -1,0 +1,21 @@
+/*
+ * Copyright (c) 2026
+ */
+/**
+ * This test checks that the compiler rejects a shape next to a keyword
+ * that describes the data of the dependency field by field: the shape
+ * describes it by itself.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  RW A <- A(k)
+       -> A(k)  [ type = DEFAULT  shape = %{ parsec_dep_type_set_adt(&spec->task, PARSEC_shape_type_DEFAULT_ADT); %} ]
+BODY
+{
+    /* Nothing */
+}
+END

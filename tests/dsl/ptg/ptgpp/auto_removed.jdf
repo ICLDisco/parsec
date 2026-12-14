@@ -1,0 +1,19 @@
+/*
+ * Copyright (c) 2026
+ */
+/**
+ * This test checks that the compiler rejects [type = AUTO], which a shape
+ * that sets the AUTO arena replaced.
+ */
+TASK(k)
+
+k = 0 .. 10
+
+: A( k )
+
+  READ A <- (k > 0) ? A TASK(k-1) : A(k)   [ type = AUTO ]
+BODY
+{
+    /* Nothing */
+}
+END

@@ -45,65 +45,57 @@ static int parsec_dep_auto_element_size(parsec_datatype_t layout)
     return esize;
 }
 
-parsec_datatype_t parsec_dep_auto_datatype(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout)
+void parsec_dep_refuse_auto_displ(const char *what, int64_t displ)
 {
-    int esize;
-    if( 0 == dep_ctx->incoming_bytes ) return PARSEC_DATATYPE_NULL;
-    esize = parsec_dep_auto_element_size(layout);
-    if( (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
-        PARSEC_DEBUG_VERBOSE(10, parsec_comm_output_stream,
-                             "RDEP:\tAUTO receive of %zu bytes is not a whole number of %d byte elements, receive it as bytes",
-                             dep_ctx->incoming_bytes, esize);
-        return parsec_datatype_int8_t;
-    }
-    return layout;
+    parsec_fatal("%s: the shape receives the data with AUTO (PARSEC_ARENA_AUTO) at a displacement of %"
+                 PRIi64 " bytes, which is only valid when it is not negative: the data would land before"
+                 " the buffer that is received in", what, displ);
 }
 
-uint64_t parsec_dep_auto_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t layout)
+uint64_t parsec_dep_receive_count(const parsec_dep_context_t *dep_ctx, parsec_datatype_t datatype,
+                                  const char *what)
 {
     int esize;
-    if( 0 == dep_ctx->incoming_bytes ) return 0;
-    esize = parsec_dep_auto_element_size(layout);
-    if( (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
-        return dep_ctx->incoming_bytes;  /* as bytes */
+
+    esize = parsec_dep_auto_element_size(datatype);
+    if( (0 == dep_ctx->incoming_bytes) || (esize <= 0) || (0 != (dep_ctx->incoming_bytes % (size_t)esize)) ) {
+        parsec_fatal("%s: the count of the receive is left to the runtime, but the %zu bytes that come in are not a"
+                     " whole number of the %d byte elements of its datatype (set the count, or the datatype)",
+                     what, (size_t)dep_ctx->incoming_bytes, esize);
     }
     return dep_ctx->incoming_bytes / (size_t)esize;
 }
 
-uint64_t parsec_dep_copy_count(const parsec_data_copy_t *copy, uint64_t count)
-{
-    ptrdiff_t lb = 0, extent = 0;
-
-    /* Not from the arena chunk of a copy: a GPU copy keeps its zone allocator
-     * there, and the host copy that came from the AUTO arena may be gone, or
-     * rebuilt from another arena, by the time a GPU task forwards the data. */
-    if( (1 != count) || (NULL == copy) || (NULL == copy->original) || !copy->original->auto_sized ) return count;
-    if( (PARSEC_SUCCESS != parsec_type_extent(copy->dtt, &lb, &extent)) || (extent <= 0) ) return count;
-    return (copy->original->span > (size_t)extent) ? copy->original->span / (size_t)extent : 1;
-}
-
-size_t parsec_dep_type_arena_count(const parsec_dep_type_description_t *remote)
+size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout)
 {
     ptrdiff_t lb = 0, extent = 0, true_lb = 0, true_extent = 0;
     size_t bytes, count;
 
-    if( (NULL == remote->arena) || (0 == remote->dst_count) ||
-        (PARSEC_SUCCESS != parsec_type_extent(remote->dst_datatype, &lb, &extent)) ||
-        (extent <= 0) || (remote->dst_displ < 0) ) {
-        return remote->dst_count;
+    if( (NULL == arena) || (0 == layout->count) || (0 == arena->elem_size) ) {
+        return layout->count;
+    }
+    if( ((PARSEC_DATATYPE_PACKED != PARSEC_DATATYPE_NULL) && (PARSEC_DATATYPE_PACKED == layout->datatype)) ||
+        (parsec_datatype_int8_t == layout->datatype) || (parsec_datatype_uint8_t == layout->datatype) ) {
+        /* A byte stream: its count is in bytes, not in elements of a datatype */
+        bytes = layout->count + (size_t)((layout->displ > 0) ? layout->displ : 0);
+        return (bytes + arena->elem_size - 1) / arena->elem_size;
+    }
+    if( (PARSEC_SUCCESS != parsec_type_extent(layout->datatype, &lb, &extent)) ||
+        (extent <= 0) || (layout->displ < 0) ) {
+        return layout->count;
     }
     if( lb < 0 ) lb = 0;  /* data before the buffer is not ours to size */
     /* element i of the datatype spans [lb + i * extent, lb + (i + 1) * extent) */
-    bytes = (size_t)remote->dst_displ + (size_t)lb + remote->dst_count * (size_t)extent;
+    bytes = (size_t)layout->displ + (size_t)lb + layout->count * (size_t)extent;
     /* but its data spans [i * extent + true_lb, i * extent + true_lb + true_extent),
      * which goes further for a datatype resized below its data */
-    if( (PARSEC_SUCCESS == parsec_type_true_extent(remote->dst_datatype, &true_lb, &true_extent)) &&
+    if( (PARSEC_SUCCESS == parsec_type_true_extent(layout->datatype, &true_lb, &true_extent)) &&
         (true_extent > 0) && (true_lb + true_extent > 0) ) {
-        size_t end = (size_t)remote->dst_displ + (remote->dst_count - 1) * (size_t)extent +
+        size_t end = (size_t)layout->displ + (layout->count - 1) * (size_t)extent +
                      (size_t)(true_lb + true_extent);
         if( end > bytes ) bytes = end;
     }
-    count = (bytes + remote->arena->elem_size - 1) / remote->arena->elem_size;
+    count = (bytes + arena->elem_size - 1) / arena->elem_size;
     return (0 == count) ? 1 : count;
 }
 
@@ -193,7 +185,7 @@ remote_dep_dec_flying_messages(parsec_taskpool_t *handle)
 
 /* Mark that ncompleted of the remote deps are finished, and return the remote dep to
  * the free items queue if it is now done */
-void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
+void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
                                      const parsec_data_copy_t *from,
                                      const parsec_data_copy_t *to)
 {
@@ -203,9 +195,9 @@ void parsec_dep_description_retarget(struct parsec_dep_type_description_s *desc,
      * for, so it only carries over to the one we got while the two agree on a
      * layout; otherwise the substitute has to be described by its own. */
     if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    desc->src_datatype = to->dtt;
-    desc->src_count    = 1;
-    desc->src_displ    = 0;
+    layout->datatype = to->dtt;
+    layout->count    = 1;
+    layout->displ    = 0;
 }
 
 int
@@ -313,13 +305,13 @@ inline void remote_deps_free(parsec_remote_deps_t* deps)
 #if defined(PARSEC_DEBUG_PARANOID)
         deps->output[k].data.data   = NULL;
         deps->output[k].data.local.arena  = NULL;
-        deps->output[k].data.local.src_displ = deps->output[k].data.local.dst_displ = 0xFFFFFFFF;
-        deps->output[k].data.local.src_datatype = deps->output[k].data.local.dst_datatype = PARSEC_DATATYPE_NULL;
-        deps->output[k].data.local.src_count = deps->output[k].data.local.dst_count = -1;
-        deps->output[k].data.remote.arena  = NULL;
-        deps->output[k].data.remote.src_displ = deps->output[k].data.remote.dst_displ = 0xFFFFFFFF;
-        deps->output[k].data.remote.src_datatype = deps->output[k].data.remote.dst_datatype = PARSEC_DATATYPE_NULL;
-        deps->output[k].data.remote.src_count = deps->output[k].data.remote.dst_count = -1;
+        deps->output[k].data.local.from.displ = deps->output[k].data.local.to.displ = 0xFFFFFFFF;
+        deps->output[k].data.local.from.datatype = deps->output[k].data.local.to.datatype = PARSEC_DATATYPE_NULL;
+        deps->output[k].data.local.from.count = deps->output[k].data.local.to.count = -1;
+        deps->output[k].data.wire.arena  = NULL;
+        deps->output[k].data.wire.forward.displ = deps->output[k].data.wire.layout.displ = 0xFFFFFFFF;
+        deps->output[k].data.wire.forward.datatype = deps->output[k].data.wire.layout.datatype = PARSEC_DATATYPE_NULL;
+        deps->output[k].data.wire.forward.count = deps->output[k].data.wire.layout.count = -1;
 #endif
     }
     PARSEC_DEBUG_VERBOSE(30, parsec_comm_output_stream, "remote_deps_free: %p mask %x", deps, deps->outgoing_mask);
@@ -587,12 +579,10 @@ int parsec_remote_dep_propagate(parsec_execution_stream_t* es,
          * tell whether the ranks of the broadcast described the flow with the
          * same type signature, and expect them to. */
         for(int k = 0; propagation_mask >> k; k++) {
-            parsec_dep_type_description_t *remote = &deps->output[k].data.remote;
+            parsec_dep_wire_description_t *wire = &deps->output[k].data.wire;
 
             if( !((1U << k) & propagation_mask) || (NULL == deps->output[k].data.data) ) continue;
-            remote->src_datatype = remote->dst_datatype;
-            remote->src_count    = remote->dst_count;
-            remote->src_displ    = remote->dst_displ;
+            wire->forward = wire->layout;
         }
     } else {
         /* If I am not the root of the collective I must rebuild the same
@@ -682,7 +672,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
         if( (remote_deps->outgoing_mask & (1U<<i)) && (NULL != output->data.data) ) {
             /* if propagated and not a CONTROL */
             /* This assert is not correct anymore, we don't need an arena to send to a remote
-             * assert(NULL != output->data.remote.arena);*/
+             * assert(NULL != output->data.wire.arena);*/
             assert( !parsec_is_CTL_dep(&output->data) );
             PARSEC_DATA_COPY_RETAIN(output->data.data);
             /* The engine is about to read this memory itself, from its own
@@ -712,7 +702,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                 } else {
                     if( readable != output->data.data ) {
                         PARSEC_DATA_COPY_RETAIN(readable);
-                        parsec_dep_description_retarget(&output->data.remote,
+                        parsec_dep_description_retarget(&output->data.wire.forward,
                                                         output->data.data, readable);
                         PARSEC_DATA_COPY_RELEASE(output->data.data);
                         output->data.data = readable;
