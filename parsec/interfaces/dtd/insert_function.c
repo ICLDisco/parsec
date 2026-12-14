@@ -2621,6 +2621,20 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
             if( parsec_dtd_data_copy_reader_count(copy) > 0 ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
             }
+            /* The engine does not always pin the copy this writer was handed:
+             * it reads the value wherever it is readable, and when the device
+             * gave up the memory of the copy before the message was activated
+             * (an output whose completion runs later than the device's epilog)
+             * that is the host mirror, which a writer on the host overwrites in
+             * place. Wait for the readers of the mirror as well, or the message
+             * is sent with what the writer put there. */
+            if( NULL != copy->original ) {
+                parsec_data_copy_t *mirror = copy->original->device_copies[0];
+                if( (NULL != mirror) && (mirror != copy) &&
+                    (parsec_dtd_data_copy_reader_count(mirror) > 0) ) {
+                    return PARSEC_HOOK_RETURN_AGAIN;
+                }
+            }
         }
     }
 

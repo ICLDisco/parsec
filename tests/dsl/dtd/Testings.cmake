@@ -210,6 +210,11 @@ if( MPI_C_FOUND )
     parsec_addtest_cmd(dsl/dtd/memory_pressure:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cuda_memory_pressure --require-gpu --tile-ints 131072 --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 6 --mca device_cuda_stall_abort_time 30)
     set_tests_properties(dsl/dtd/memory_pressure:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
                                                                    TIMEOUT 120)
+    # The same with the completion of the GPU tasks run by a worker, which is later than the epilog of the device:
+    # the memory of an output can be reclaimed in between, and the message is then sent from the host mirror.
+    parsec_addtest_cmd(dsl/dtd/memory_pressure:mp:gpu:shift ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cuda_memory_pressure --require-gpu --tile-ints 131072 --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 6 --mca device_cuda_stall_abort_time 30 --mca device_shift_completion 1)
+    set_tests_properties(dsl/dtd/memory_pressure:mp:gpu:shift PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
+                                                                         TIMEOUT 120)
     parsec_addtest_cmd(dsl/dtd/atomic_write_matrix:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_matrix --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/atomic_write_matrix:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(dsl/dtd/war_loop:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS}
