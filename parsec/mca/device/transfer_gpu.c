@@ -231,21 +231,6 @@ typedef enum {
 } parsec_gpu_w2r_claim_t;
 
 /**
- * Device memory, in bytes, that a copy holds: what the zone allocator gives it,
- * which is a multiple of its block size. The size of the data in bytes is not
- * the unit the device memory is counted in, and neither is its number of elements.
- */
-static inline size_t
-parsec_gpu_copy_footprint(const parsec_device_gpu_module_t *gpu_device,
-                          const parsec_gpu_data_copy_t *gpu_copy)
-{
-    const size_t span = gpu_copy->original->span;
-    const size_t block_size = gpu_device->mem_block_size;
-
-    return (0 == block_size) ? span : ((span + block_size - 1) / block_size) * block_size;
-}
-
-/**
  * Take @p gpu_copy, which sits on the owned LRU of @p gpu_device, for the
  * write-back carried by @p *d2h_task, allocating that task if it does not
  * exist yet. @p nb_claimed is the number of copies the task already carries.
@@ -259,11 +244,23 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
                           parsec_gpu_d2h_task_t **d2h_task,
                           int nb_claimed)
 {
-    parsec_atomic_lock( &gpu_copy->original->lock );
-    if( 0 != gpu_copy->readers ) {
-        parsec_atomic_unlock( &gpu_copy->original->lock );
+    /* Make the copy ours before looking at what it belongs to. Whoever releases a
+     * self-contained data claims every copy of it this way before detaching them
+     * and letting the data go, and a copy we have claimed is one nobody can detach:
+     * the data stays put for as long as we hold it. Readers are counted without
+     * the lock of the data, so this is also what tells us nobody is using the
+     * copy. One that is claimed already is on its way out (or in use), and is not
+     * ours to take. */
+    if( !parsec_atomic_cas_int32(&gpu_copy->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
         return PARSEC_GPU_W2R_SKIPPED;
     }
+    parsec_data_t *original = gpu_copy->original;
+    if( NULL == original ) {
+        /* Detached from its data already, and waiting for the manager to dispose of it */
+        (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+        return PARSEC_GPU_W2R_SKIPPED;
+    }
+    parsec_atomic_lock( &original->lock );
     if( NULL == gpu_copy->original->device_copies[0] ) {
         /* This write-back has no producer or receiver flow attached to it,
          * so it cannot recover the arena/datatype needed to recreate a missing
@@ -275,7 +272,8 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
                              "D2H[%d:%s]: skip GPU-only copy %p [%p]; no host mirror and no receiver flow metadata",
                              gpu_device->super.device_index, gpu_device->super.name,
                              gpu_copy, gpu_copy->original);
-        parsec_atomic_unlock( &gpu_copy->original->lock );
+        parsec_atomic_unlock( &original->lock );
+        (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
         return PARSEC_GPU_W2R_SKIPPED;
     }
     /* Writing back a copy the host has caught up with, or moved past, would
@@ -291,7 +289,8 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
         parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
         PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
         parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, (parsec_list_item_t*)gpu_copy);
-        parsec_atomic_unlock( &gpu_copy->original->lock );
+        parsec_atomic_unlock( &original->lock );
+        (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
         return PARSEC_GPU_W2R_SKIPPED;
     }
     /* Writing back means overwriting the host mirror, and there is only
@@ -310,7 +309,8 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
                              gpu_device->super.device_index, gpu_device->super.name,
                              gpu_copy, gpu_copy->original,
                              gpu_copy->original->device_copies[0]->readers);
-        parsec_atomic_unlock( &gpu_copy->original->lock );
+        parsec_atomic_unlock( &original->lock );
+        (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
         return PARSEC_GPU_W2R_SKIPPED;
     }
     if( PARSEC_UNLIKELY(NULL == *d2h_task) ) {  /* allocate on-demand */
@@ -320,16 +320,18 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
              * whoever wants to read it. */
             (void)parsec_atomic_fetch_add_int32(&gpu_copy->original->device_copies[0]->readers,
                                                 PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
-            parsec_atomic_unlock( &gpu_copy->original->lock );
+            parsec_atomic_unlock( &original->lock );
+            (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
             return PARSEC_GPU_W2R_NO_MEMORY;
         }
     }
     parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
     PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
-    /* The communication engine counts itself among the readers of a
-     * device copy without taking this lock, so every update to the
-     * count has to be atomic even where the lock is held. */
-    (void)parsec_atomic_fetch_inc_int32(&gpu_copy->readers);
+    /* The write-back is a reader of the copy until it completes: trade our claim for that
+     * reader. The communication engine counts itself among the readers of a device copy
+     * without taking this lock, so every update to the count has to be atomic even where
+     * the lock is held. */
+    (void)parsec_atomic_fetch_add_int32(&gpu_copy->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL + 1);
     (*d2h_task)->data[nb_claimed].data_out = gpu_copy;
     /* Remember which value is on its way to the host. By the time the
      * transfer completes this copy may have been handed to a writer that
@@ -340,8 +342,9 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
      */
     (*d2h_task)->locals[1 + nb_claimed].value = (int)gpu_copy->version;
     gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;  /* mark the copy as in transfer */
-    /* Count it among the evictions on their way until the transfer completes (manager only) */
-    gpu_device->mem_evict_in_flight += parsec_gpu_copy_footprint(gpu_device, gpu_copy);
+    /* Count it among the write-backs on their way until the transfer completes (manager only), in
+     * bytes of data like the other statistics */
+    gpu_device->mem_evict_in_flight += gpu_copy->original->span;
     gpu_device->mem_evict_in_flight_copies++;
     parsec_atomic_unlock( &gpu_copy->original->lock );
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p:\tdata %d -> %p [%p] readers %d",
@@ -397,7 +400,7 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
 
     /* Find data copies that have no pending users on the GPU, and can be safely
      * moved back to main memory. Stop once they hold at least required_size bytes
-     * of device memory, or are max_copies. */
+     * of data, or are max_copies. */
     /* One local per flow holds the version being written back, on top of the
      * one that counts the flows. */
     while( (nb_cleaned < parsec_gpu_d2h_max_flows) && (nb_cleaned < MAX_LOCAL_COUNT - 1) &&
@@ -416,7 +419,7 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
             *selected_size = 0;
             return NULL;
         case PARSEC_GPU_W2R_CLAIMED:
-            _selected += parsec_gpu_copy_footprint(gpu_device, gpu_copy);
+            _selected += gpu_copy->original->span;
             nb_cleaned++;
             break;
         case PARSEC_GPU_W2R_SKIPPED:
@@ -508,8 +511,8 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         /* Whoever asked for this value gets it now, or asks again. */
         gpu_copy->flags &= ~PARSEC_DATA_FLAG_WRITEBACK_REQUESTED;
         gpu_device->super.data_out_to_host += gpu_copy->original->span; /* TODO: not hardcoded, use datatype size */
-        assert(gpu_device->mem_evict_in_flight >= parsec_gpu_copy_footprint(gpu_device, gpu_copy));
-        gpu_device->mem_evict_in_flight -= parsec_gpu_copy_footprint(gpu_device, gpu_copy);
+        assert(gpu_device->mem_evict_in_flight >= gpu_copy->original->span);
+        gpu_device->mem_evict_in_flight -= gpu_copy->original->span;
         assert(gpu_device->mem_evict_in_flight_copies > 0);
         gpu_device->mem_evict_in_flight_copies--;
         assert(gpu_copy->readers >= 0);

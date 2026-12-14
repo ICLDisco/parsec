@@ -1527,9 +1527,20 @@ parsec_device_try_evict_lru_one( parsec_device_gpu_module_t  *gpu_device,
     }
 
     /* Somebody reads it: it is not tracked by the LRU until the last reader is done
-     * with it, and gets filed again then. */
-    if( 0 != lru_gpu_elem->readers )
+     * with it, and gets filed again then. Somebody else who has claimed it (see below)
+     * is not a reader, and does not file it again: it stays where it is. */
+    if( lru_gpu_elem->readers > 0 )
         goto retry;
+
+    /* Make the copy ours before looking at what it belongs to. Whoever releases a
+     * self-contained data claims every copy of it this way before detaching them
+     * and letting the data go, and a copy we have claimed is one nobody can detach:
+     * what it points at stays put for as long as we hold it. Another accelerator
+     * that uses it as the source of a d2d transfer marks it by atomically
+     * increasing the readers too, so the claim also keeps us from altering the copy
+     * while it does. */
+    if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) )
+        goto push_back_and_retry;
 
     /* Somebody outside this device points at the copy: it has to survive, and this
      * eviction never leaves a placeholder behind, so it stays. If this device holds the
@@ -1540,12 +1551,14 @@ parsec_device_try_evict_lru_one( parsec_device_gpu_module_t  *gpu_device,
      * reserving for. Whatever the reason, keep it, and remember where we started. */
     int keep = (lru_gpu_elem->super.super.obj_reference_count > 1);
     if( keep && (PARSEC_GPU_COPY_NEEDS_W2R == parsec_gpu_copy_recoverability(lru_gpu_elem)) ) {
+        (void)parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
         parsec_list_nolock_push_back(&gpu_device->gpu_mem_owned_lru, &lru_gpu_elem->super);
         goto retry;
     }
     if( keep ||
         (PARSEC_DATA_STATUS_UNDER_TRANSFER == lru_gpu_elem->data_transfer_status) ||
         parsec_device_copy_used_by_task(lru_gpu_elem, gpu_task) ) {
+        (void)parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
       push_back_and_retry:
         parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
         if( NULL == *cycling_sentinel ) *cycling_sentinel = lru_gpu_elem;
@@ -1554,35 +1567,29 @@ parsec_device_try_evict_lru_one( parsec_device_gpu_module_t  *gpu_device,
 
     oldmaster = lru_gpu_elem->original;
     if( NULL != oldmaster ) {
-        if( !parsec_atomic_trylock(&oldmaster->lock) )
+        if( !parsec_atomic_trylock(&oldmaster->lock) ) {
+            (void)parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
             goto push_back_and_retry;
+        }
         /* The references were counted before the data was locked, and a successor
          * inserted late (DTD) takes one under that lock: look again, now that
          * nobody can. */
         if( lru_gpu_elem->super.super.obj_reference_count > 1 ) {
             parsec_atomic_unlock(&oldmaster->lock);
+            (void)parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
             goto push_back_and_retry;
         }
-        /* Another accelerator that uses this copy as the source of a d2d transfer
-         * marks it by atomically increasing the readers: do not alter the copy
-         * while it does. */
-        if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
-            parsec_atomic_unlock(&oldmaster->lock);
-            goto push_back_and_retry;
-        }
-        /* This copy may be the last reference on the data, which waits for its lock
-         * before it goes (see parsec_data_destruct), and we hold it: keep the data
-         * alive past the detach, let go of the lock, and only then give up the
-         * last reference. */
+        /* The detach gives up the reference the copy holds on the data, and the data waits
+         * for its lock before it goes (see parsec_data_destruct), which we hold. The copy
+         * may be the last reference by then even if it was not when we looked: somebody
+         * else lets go of theirs without taking that lock. So do not look: keep the data
+         * alive past the detach, let go of the lock, and only then give up our reference. */
         int release_protected_cpu_mirror = parsec_gpu_has_protected_cpu_mirror(oldmaster);
-        int last_reference = (1 == oldmaster->super.obj_reference_count);
-        if( last_reference )
-            PARSEC_OBJ_RETAIN(oldmaster);
+        PARSEC_OBJ_RETAIN(oldmaster);
         parsec_data_copy_detach(oldmaster, lru_gpu_elem, gpu_device->super.device_index);
         parsec_atomic_wmb();
         parsec_atomic_unlock(&oldmaster->lock);
-        if( last_reference )
-            PARSEC_OBJ_RELEASE(oldmaster);
+        PARSEC_OBJ_RELEASE(oldmaster);
         if( release_protected_cpu_mirror )
             parsec_data_release_self_contained_data(oldmaster);
     }
@@ -3257,6 +3264,10 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
                 source_acquired = 1;
                 goto src_selected;
             }
+            /* Its device has claimed it, which it does to empty it, after having made sure the
+             * value can be read somewhere else, but also for a moment to look at a copy it may
+             * write back. The host copy may not hold the value yet, so do not conclude that nothing does. */
+            potential_alt_src = 1;
             PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
                                  "GPU[%d:%s]:\tCandidate %p [ref_count %d] on PaRSEC device %s is being repurposed by owner device. Looking for another candidate",
                                  gpu_device->super.device_index, gpu_device->super.name, candidate, candidate->super.super.obj_reference_count, target->super.name);

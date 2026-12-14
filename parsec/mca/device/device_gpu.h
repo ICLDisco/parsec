@@ -442,7 +442,7 @@ struct parsec_device_gpu_module_s {
                                                      *   lowered by 5 points, down to parsec_gpu_mem_evict_lower, each time
                                                      *   the device had to write dirty data back because tasks
                                                      *   could not find room. */
-    size_t                     mem_evict_in_flight; /**< Bytes of device memory held by the copies a write-back is
+    size_t                     mem_evict_in_flight; /**< Bytes of data in the copies a write-back is
                                                      *   carrying to the host, from the moment the copies are claimed
                                                      *   (parsec_gpu_create_w2r_task) until the transfer completes
                                                      *   (parsec_gpu_complete_w2r_task). */
@@ -535,7 +535,7 @@ int parsec_device_free_workspace(parsec_device_gpu_module_t * gpu_device);
 
 /**
  * Build a write-back of the owned copies the device can give up, a few at a time.
- * Stops once @p required_size bytes of device memory are claimed (SIZE_MAX takes
+ * Stops once @p required_size bytes of data are claimed (SIZE_MAX takes
  * as many as one task carries), or @p max_copies copies are (parsec_gpu_d2h_max_flows
  * takes as many as one task carries); @p selected_size receives what was claimed.
  */

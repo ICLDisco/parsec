@@ -769,7 +769,7 @@ void parsec_devices_print_statistics(parsec_context_t *parsec_context, uint64_t 
 
     printf("+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+\n");
     printf("|         |                    |                       Data In                              |                    Data Out                                   |      Ahead of the need     |\n");
-    printf("|Rank %3d |  # KERNEL |    %%   |  Required  |   Transferred H2D(%%)  |   Transferred D2D(%%)  |  Required  |     Transferred(%%)  |   Evictions  |   Rejected   |  Evictions   |  Mem. out  |\n",
+    printf("|Rank %3d |  # KERNEL |    %%   |  Required  |   Transferred H2D(%%)  |   Transferred D2D(%%)  |  Required  |     Transferred(%%)  |   Evictions  |   Rejected   |  Evictions   |  Written   |\n",
            (NULL == parsec_context ? parsec_debug_rank : parsec_context->my_rank));
     printf("|---------|-----------|--------|------------|-----------------------|-----------------------|------------|---------------------|--------------|--------------|--------------|------------|\n");
     for( i = 0; i < parsec_nb_devices; i++ ) {
