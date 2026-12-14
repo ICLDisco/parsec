@@ -430,6 +430,13 @@ no_valid_device: {
 PARSEC_OBJ_CLASS_INSTANCE(parsec_device_module_t, parsec_object_t,
                           NULL, NULL);
 
+/* Proactive GPU eviction thresholds, registered as MCA parameters in
+ * parsec_mca_device_init() below.  Defined here (not transfer_gpu.c) so the
+ * symbols always exist and the parameters can be registered unconditionally,
+ * regardless of which GPU backends were compiled in. */
+int32_t parsec_gpu_mem_evict_upper = 95;
+int32_t parsec_gpu_mem_evict_lower = 80;
+
 int
 parsec_mca_device_type_supports_batch(uint32_t device_type)
 {
@@ -466,6 +473,43 @@ int parsec_mca_device_init(parsec_context_t* context)
     PARSEC_OBJ_CONSTRUCT(&parsec_per_device_infos, parsec_info_t);
     PARSEC_OBJ_CONSTRUCT(&parsec_per_stream_infos, parsec_info_t);
 
+    /* Proactive eviction of the memory of the GPU devices. The parameters exist for every
+     * build, but without a GPU device to apply them to they cannot be changed. */
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || \
+    defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+    const bool mem_evict_read_only = false;
+#else
+    const bool mem_evict_read_only = true;
+#endif
+    (void)parsec_mca_param_reg_int_name("device", "mem_evict_upper",
+                                        "Upper threshold (percentage of total GPU zone capacity) at which proactive "
+                                        "clean-LRU eviction and D2H writeback begin. Each time tasks could not find "
+                                        "room and dirty data had to be written back, the threshold of that device is "
+                                        "stepped down by 5 points, toward device_mem_evict_lower. "
+                                        "Valid range [0,100]; must be >= device_mem_evict_lower.",
+                                        false, mem_evict_read_only, 95, &parsec_gpu_mem_evict_upper);
+    (void)parsec_mca_param_reg_int_name("device", "mem_evict_lower",
+                                        "Lowest threshold (percentage of total GPU zone capacity) to which the adaptive "
+                                        "eviction threshold may be reduced. "
+                                        "Valid range [0,100]; must be <= device_mem_evict_upper.",
+                                        false, mem_evict_read_only, 80, &parsec_gpu_mem_evict_lower);
+    if( parsec_gpu_mem_evict_upper < 0 || parsec_gpu_mem_evict_upper > 100 ) {
+        parsec_warning("device_mem_evict_upper=%d is out of range [0,100], clamped",
+                       parsec_gpu_mem_evict_upper);
+        parsec_gpu_mem_evict_upper = parsec_gpu_mem_evict_upper < 0 ? 0 : 100;
+    }
+    if( parsec_gpu_mem_evict_lower < 0 || parsec_gpu_mem_evict_lower > 100 ) {
+        parsec_warning("device_mem_evict_lower=%d is out of range [0,100], clamped",
+                       parsec_gpu_mem_evict_lower);
+        parsec_gpu_mem_evict_lower = parsec_gpu_mem_evict_lower < 0 ? 0 : 100;
+    }
+    if( parsec_gpu_mem_evict_lower > parsec_gpu_mem_evict_upper ) {
+        parsec_warning("device_mem_evict_lower=%d > device_mem_evict_upper=%d, swapping",
+                       parsec_gpu_mem_evict_lower, parsec_gpu_mem_evict_upper);
+        int32_t tmp_threshold = parsec_gpu_mem_evict_lower;
+        parsec_gpu_mem_evict_lower = parsec_gpu_mem_evict_upper;
+        parsec_gpu_mem_evict_upper = tmp_threshold;
+    }
     (void)parsec_mca_param_reg_int_name("device", "show_capabilities",
                                         "Show the detailed devices capabilities",
                                         false, false, parsec_debug_verbose >= 4 || (parsec_debug_verbose >= 3 && parsec_debug_rank == 0), NULL);
@@ -640,6 +684,8 @@ void parsec_devices_save_statistics(uint64_t **pstats) {
     uint64_t *transfer_d2d   = stats + PARSEC_DEVICE_STAT_TRANSFER_D2D   * parsec_nb_devices;
     uint64_t *nb_evictions   = stats + PARSEC_DEVICE_STAT_EVICTIONS      * parsec_nb_devices;
     uint64_t *rejected_tasks = stats + PARSEC_DEVICE_STAT_REJECTED_TASKS * parsec_nb_devices;
+    uint64_t *proactive_evictions = stats + PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS * parsec_nb_devices;
+    uint64_t *proactive_out       = stats + PARSEC_DEVICE_STAT_PROACTIVE_OUT       * parsec_nb_devices;
 
     for(uint32_t i = 0; i < parsec_nb_devices; i++) {
         parsec_device_module_t *device = parsec_devices[i];
@@ -648,6 +694,8 @@ void parsec_devices_save_statistics(uint64_t **pstats) {
         executed_tasks[i] = device->executed_tasks;
         nb_evictions[i]   = device->nb_evictions;
         rejected_tasks[i] = device->nb_rejected_tasks;
+        proactive_evictions[i] = device->nb_proactive_evictions;
+        proactive_out[i]       = device->proactive_data_out;
         transfer_in[i]    = device->data_in_from_device[0]; /* cpu-core device */
         transfer_out[i]   = device->data_out_to_host;
         req_in[i]         = device->required_data_in;
@@ -776,6 +824,8 @@ void parsec_mca_device_reset_statistics(parsec_context_t *parsec_context) {
         device->required_data_out    = 0;
         device->nb_evictions         = 0;
         device->nb_rejected_tasks    = 0;
+        device->nb_proactive_evictions = 0;
+        device->proactive_data_out   = 0;
     }
 }
 

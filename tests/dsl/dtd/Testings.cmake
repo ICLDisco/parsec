@@ -88,6 +88,35 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                      dsl/dtd/dtd_test_gpu_memory_pressure --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32)
   set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
                                                                   TIMEOUT 120)
+  # The same, with the thresholds of the proactive eviction low enough that the devices give
+  # memory back ahead of the need, and the test insists that they did. With a threshold of
+  # 100% there is nothing to give back ahead of the need: it only has to work.
+  foreach(evict_params "50;30" "5;0" "100;100")
+    list(GET evict_params 0 evict_upper)
+    list(GET evict_params 1 evict_lower)
+    set(proactive_option --expect-proactive)
+    if(evict_upper EQUAL 100)
+      # nothing is evicted ahead of the need when the threshold is the whole memory
+      set(proactive_option)
+    endif()
+    parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_${evict_upper}_${evict_lower} ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_gpu_memory_pressure ${proactive_option}
+                       --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                       --mca device_mem_evict_upper ${evict_upper} --mca device_mem_evict_lower ${evict_lower})
+    set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu:evict_${evict_upper}_${evict_lower}
+                         PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 120)
+  endforeach()
+  # Values out of range are brought back to [0,100], and a lower bound above the upper one is swapped with it
+  parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_clamped ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                     dsl/dtd/dtd_test_gpu_memory_pressure --expect-evict-params 100 0
+                     --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                     --mca device_mem_evict_upper 150 --mca device_mem_evict_lower -3)
+  parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_swapped ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                     dsl/dtd/dtd_test_gpu_memory_pressure --expect-evict-params 70 20
+                     --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                     --mca device_mem_evict_upper 20 --mca device_mem_evict_lower 70)
+  set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu:evict_clamped dsl/dtd/gpu_memory_pressure:gpu:evict_swapped
+                       PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 120)
   # Tiles of one device block, and memory for about two tasks in flight: tasks wait
   # for memory all the time. A stalled device is reported and aborts the run.
   parsec_addtest_cmd(dsl/dtd/memory_pressure:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cuda_memory_pressure --require-gpu --tile-ints 131072 --mca device_cuda_enabled 1 --mca device cuda --mca device_cuda_memory_number_of_blocks 6 --mca device_cuda_stall_abort_time 30)

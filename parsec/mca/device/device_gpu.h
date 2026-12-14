@@ -436,6 +436,16 @@ struct parsec_device_gpu_module_s {
     int64_t                    stall_since;     /**< when that was, in seconds, 0 when not started */
     uint32_t                   stall_ticks;     /**< turns of the manager loop, to look at the clock rarely */
     int                        stall_reported;
+    /* Private to the manager: the proactive eviction of device memory. */
+    int32_t                    mem_evict_threshold; /**< Percentage of the zone capacity above which memory is
+                                                     *   proactively given back. Starts at parsec_gpu_mem_evict_upper;
+                                                     *   lowered by 5 points, down to parsec_gpu_mem_evict_lower, each time
+                                                     *   the device had to write dirty data back because tasks
+                                                     *   could not find room. */
+    size_t                     mem_evict_in_flight; /**< Bytes of device memory held by the copies a write-back is
+                                                     *   carrying to the host, from the moment the copies are claimed
+                                                     *   (parsec_gpu_create_w2r_task) until the transfer completes
+                                                     *   (parsec_gpu_complete_w2r_task). */
 #if defined(PARSEC_PROF_TRACE)
     int                        trackable_events;
 #endif /* PARSEC_PROF_TRACE */
@@ -486,6 +496,8 @@ PARSEC_DECLSPEC extern int32_t parsec_gpu_again_disable_threshold;
  * 0 disables either. */
 PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_warn_time;
 PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_abort_time;
+PARSEC_DECLSPEC extern int32_t parsec_gpu_mem_evict_upper;
+PARSEC_DECLSPEC extern int32_t parsec_gpu_mem_evict_lower;
 
 /**
  * Debugging functions.
@@ -509,7 +521,13 @@ int parsec_device_push_workspace(parsec_device_gpu_module_t* gpu_device, parsec_
 void* parsec_device_pop_workspace(parsec_device_gpu_module_t* gpu_device, parsec_gpu_exec_stream_t* gpu_stream, size_t size);
 int parsec_device_free_workspace(parsec_device_gpu_module_t * gpu_device);
 
-parsec_gpu_task_t* parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_execution_stream_t *es);
+/**
+ * Build a write-back of the owned copies the device can give up, a few at a time.
+ * Stops once @p required_size bytes of device memory are claimed (SIZE_MAX takes
+ * as many as one task carries); @p selected_size receives what was claimed.
+ */
+parsec_gpu_task_t* parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_execution_stream_t *es,
+                                               size_t required_size, size_t *selected_size);
 /**
  * Build the write-back of one copy that @p gpu_device holds as owner, because
  * somebody asked to see its value on the host. Only the manager of the device

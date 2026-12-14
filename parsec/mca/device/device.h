@@ -211,6 +211,12 @@ struct parsec_device_module_s {
     uint64_t  nb_rejected_tasks; /**< Tasks this device took in and then pushed back out without
                                   *   running them, to be tried again elsewhere. Unrelated to
                                   *   nb_evictions, which counts data copies, not tasks */
+    uint64_t  nb_proactive_evictions; /**< The part of nb_evictions that was done ahead of the need,
+                                       *   because the device used more memory than its eviction
+                                       *   threshold (device_mem_evict_upper), and not to serve a task */
+    uint64_t  proactive_data_out;     /**< Bytes of device memory that were written back to the host
+                                       *   ahead of the need for the same reason (see data_out_to_host
+                                       *   for what reached the host in all cases) */
     /* We provide the compute capacity of the device in GFlop/s so that conversion to #nanosec in load estimates is straightforward */
     /* These compute capacities can be useful for users when providing their own
      * time_estimate functions: the user can divide the number of flops for the
@@ -510,6 +516,8 @@ typedef enum parsec_device_statistic_e {
     PARSEC_DEVICE_STAT_TRANSFER_D2D,       /**< bytes transferred in from other devices */
     PARSEC_DEVICE_STAT_EVICTIONS,          /**< data evictions */
     PARSEC_DEVICE_STAT_REJECTED_TASKS,     /**< tasks taken in, then pushed back out */
+    PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS,/**< data evictions done ahead of the need (included in PARSEC_DEVICE_STAT_EVICTIONS) */
+    PARSEC_DEVICE_STAT_PROACTIVE_OUT,      /**< bytes of device memory written back ahead of the need */
     PARSEC_DEVICE_STAT_COUNT               /**< number of counters per device */
 } parsec_device_statistic_t;
 

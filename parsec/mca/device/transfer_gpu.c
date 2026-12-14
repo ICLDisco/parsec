@@ -183,6 +183,10 @@ static const parsec_symbol_t symb_gpu_d2h_task_param = {
 
 int32_t parsec_gpu_d2h_max_flows = 0;
 
+/* parsec_gpu_mem_evict_upper and parsec_gpu_mem_evict_lower are defined in
+ * device.c so they exist even in non-GPU builds and can be registered as MCA
+ * parameters unconditionally. */
+
 static const parsec_task_class_t parsec_gpu_d2h_task_class = {
     .name = "GPU D2H data transfer",
     .task_class_id = 0,
@@ -225,6 +229,21 @@ typedef enum {
     PARSEC_GPU_W2R_CLAIMED,   /* the copy and its host mirror are taken, and the copy is in the task */
     PARSEC_GPU_W2R_NO_MEMORY  /* no task could be allocated, nothing was changed */
 } parsec_gpu_w2r_claim_t;
+
+/**
+ * Device memory, in bytes, that a copy holds: what the zone allocator gives it,
+ * which is a multiple of its block size. The size of the data in bytes is not
+ * the unit the device memory is counted in, and neither is its number of elements.
+ */
+static inline size_t
+parsec_gpu_copy_footprint(const parsec_device_gpu_module_t *gpu_device,
+                          const parsec_gpu_data_copy_t *gpu_copy)
+{
+    const size_t span = gpu_copy->original->span;
+    const size_t block_size = gpu_device->mem_block_size;
+
+    return (0 == block_size) ? span : ((span + block_size - 1) / block_size) * block_size;
+}
 
 /**
  * Take @p gpu_copy, which sits on the owned LRU of @p gpu_device, for the
@@ -321,6 +340,8 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
      */
     (*d2h_task)->locals[1 + nb_claimed].value = (int)gpu_copy->version;
     gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;  /* mark the copy as in transfer */
+    /* Count it among the evictions on their way until the transfer completes (manager only) */
+    gpu_device->mem_evict_in_flight += parsec_gpu_copy_footprint(gpu_device, gpu_copy);
     parsec_atomic_unlock( &gpu_copy->original->lock );
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p:\tdata %d -> %p [%p] readers %d",
                          gpu_device->super.device_index, gpu_device->super.name, (void*)*d2h_task,
@@ -363,17 +384,22 @@ parsec_gpu_w2r_wrap(parsec_device_gpu_module_t *gpu_device,
  */
 parsec_gpu_task_t*
 parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
-                           parsec_execution_stream_t *es)
+                           parsec_execution_stream_t *es,
+                           size_t required_size,
+                           size_t *selected_size)
 {
     parsec_gpu_d2h_task_t *d2h_task = NULL;
     parsec_list_item_t* item = (parsec_list_item_t*)gpu_device->gpu_mem_owned_lru.ghost_element.list_next;
     int nb_cleaned = 0;
+    size_t _selected = 0;
 
-    /* Find a data copy that has no pending users on the GPU, and can be
-     * safely moved back on the main memory */
+    /* Find data copies that have no pending users on the GPU, and can be safely
+     * moved back to main memory. Stop once they hold at least required_size bytes
+     * of device memory. */
     /* One local per flow holds the version being written back, on top of the
      * one that counts the flows. */
-    while( (nb_cleaned < parsec_gpu_d2h_max_flows) && (nb_cleaned < MAX_LOCAL_COUNT - 1) ) {
+    while( (nb_cleaned < parsec_gpu_d2h_max_flows) && (nb_cleaned < MAX_LOCAL_COUNT - 1) &&
+           (_selected < required_size) ) {
         parsec_gpu_data_copy_t *gpu_copy;
 
         /* Break at the end of the list */
@@ -385,8 +411,10 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
         item = (parsec_list_item_t*)item->list_next;  /* conversion needed for volatile */
         switch( parsec_gpu_w2r_claim_copy(gpu_device, es, gpu_copy, &d2h_task, nb_cleaned) ) {
         case PARSEC_GPU_W2R_NO_MEMORY:
+            *selected_size = 0;
             return NULL;
         case PARSEC_GPU_W2R_CLAIMED:
+            _selected += parsec_gpu_copy_footprint(gpu_device, gpu_copy);
             nb_cleaned++;
             break;
         case PARSEC_GPU_W2R_SKIPPED:
@@ -395,6 +423,8 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
         if (MAX_PARAM_COUNT == nb_cleaned)
             break;
     }
+
+    *selected_size = _selected;
 
     if( 0 == nb_cleaned )
         return NULL;
@@ -476,6 +506,8 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         /* Whoever asked for this value gets it now, or asks again. */
         gpu_copy->flags &= ~PARSEC_DATA_FLAG_WRITEBACK_REQUESTED;
         gpu_device->super.data_out_to_host += gpu_copy->original->span; /* TODO: not hardcoded, use datatype size */
+        assert(gpu_device->mem_evict_in_flight >= parsec_gpu_copy_footprint(gpu_device, gpu_copy));
+        gpu_device->mem_evict_in_flight -= parsec_gpu_copy_footprint(gpu_device, gpu_copy);
         assert(gpu_copy->readers >= 0);
 
         original = gpu_copy->original;
