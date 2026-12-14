@@ -127,8 +127,11 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
                 PARSEC_DATA_COPY_RELEASE(copy);
                 break;
             }
+            int claimed_device_copy = 0;
             if( keep_held_host && !releasable && (NULL == copy->older)
-             && ((0 != copy->readers) || (copy->super.super.obj_reference_count > 1)) ) {
+             && ((0 != copy->readers) || (copy->super.super.obj_reference_count > 1)
+                 || !(claimed_device_copy = parsec_atomic_cas_int32(&copy->readers, 0,
+                                                                    -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL))) ) {
                 /* A copy on an accelerator that somebody still reads, or holds,
                  * must stay attached: whoever holds it dereferences its original
                  * (a reader handing its pin back does so to find the data to
@@ -141,6 +144,13 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
             }
             assert(obj->super.obj_reference_count > 1);
             parsec_data_copy_detach( obj, copy, i );
+            if( claimed_device_copy ) {
+                /* The device never saw the copy change hands: it frees the memory of what it
+                 * finds detached when it gets to it. The claim only had to keep it from
+                 * emptying the copy, and dropping the data, from under us while we did. */
+                (void)parsec_atomic_fetch_add_int32(&copy->readers,
+                                                    PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            }
             if ( releasable ) {
                 /**
                  * GPU copies are normally stored in LRU lists, and must be

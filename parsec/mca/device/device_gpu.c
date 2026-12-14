@@ -1697,7 +1697,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     PARSEC_DEBUG_VERBOSE(2, parsec_gpu_output_stream,
                                          "GPU[%d:%s]: Cycle detected on allocating memory for %s",
                                          gpu_device->super.device_index, gpu_device->super.name, task_name);
-                    if( 0 != lru_gpu_elem->readers ) {
+                    if( lru_gpu_elem->readers > 0 ) {
                         /* A task is using this copy, possibly the one we are
                          * reserving for, which gave it a reader when it found the
                          * copy already on the device. Giving the reader back files
@@ -1714,6 +1714,15 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
              * protocol between here and the parsec_device_data_stage_in, where the readers don't necessarily
              * always remove the data from the LRU.
              */
+            if( lru_gpu_elem->readers < 0 ) {
+                /* Somebody who is not a reader has claimed the copy, as the one that
+                 * destroys the data it belongs to does for the time it takes to detach it.
+                 * Nobody files it again afterwards, so it stays where it is, and we will
+                 * find it detached next time around. */
+                parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+                gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
+                goto find_another_data;
+            }
             if( 0 != lru_gpu_elem->readers ) {
                 PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                                      "GPU[%d:%s]:%s: Drop LRU-retrieved GPU copy %p [readers %d, ref_count %d] original %p",
@@ -1866,17 +1875,16 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                 } else {
                     /* Check if this copy is the last dangling reference to the oldmaster. This is safe to do as we own one of the data refcounts. */
                     int release_protected_cpu_mirror = parsec_gpu_has_protected_cpu_mirror(oldmaster);
-                    /* This copy may hold the last reference on the data. The data waits for its lock before
-                     * it goes (see parsec_data_destruct), and we hold it: keep the data alive past the detach,
-                     * let go of the lock, and only then give up the last reference. */
-                    int last_reference = (1 == oldmaster->super.obj_reference_count);
-                    if( last_reference )
-                        PARSEC_OBJ_RETAIN(oldmaster);
+                    /* The detach gives up the reference the copy holds on the data, and the data waits for
+                     * its lock before it goes (see parsec_data_destruct), which we hold. The copy may be the
+                     * last reference by then even if it was not when we looked: somebody else lets go of
+                     * theirs without taking that lock. So do not look: keep the data alive past the detach,
+                     * let go of the lock, and only then give up our reference. */
+                    PARSEC_OBJ_RETAIN(oldmaster);
                     parsec_data_copy_detach(oldmaster, lru_gpu_elem, gpu_device->super.device_index);
                     parsec_atomic_wmb();
                     parsec_atomic_unlock( &oldmaster->lock );
-                    if( last_reference )
-                        PARSEC_OBJ_RELEASE(oldmaster);
+                    PARSEC_OBJ_RELEASE(oldmaster);
                     if( release_protected_cpu_mirror ) {
                         parsec_data_release_self_contained_data(oldmaster);
                     }
