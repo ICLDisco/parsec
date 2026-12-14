@@ -824,15 +824,20 @@ remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t
  * Allocate a new datacopy for a reshape.
  *
  * @param[in] data parsec_dep_type_description_t.
+ * @param[in] source the copy that is reshaped, whose version the new one takes.
  * @return new datatcopy.
  */
 static inline parsec_data_copy_t*
-reshape_copy_allocate(parsec_dep_type_description_t* data)
+reshape_copy_allocate(parsec_dep_type_description_t* data, const parsec_data_copy_t *source)
 {
     parsec_data_copy_t* dc;
     int pinned;
 
     dc = remote_dep_copy_allocate(data->arena, &data->to, NULL, 0  /* default device */, &pinned);
+    /* The reshaped copy holds the value of the one it comes from, so it has
+     * its version: whoever compares versions (or sends this one on) must not
+     * see a value that went back in time. */
+    if( (NULL != dc) && (NULL != source) ) dc->version = source->version;
     /* No message reads this one: it is filled and only then published to the
      * future, so nothing can observe it mid-fill. Whoever takes it over pins it
      * again, and a pin nobody hands back would keep the copy from ever being
@@ -843,6 +848,35 @@ reshape_copy_allocate(parsec_dep_type_description_t* data)
                                                  0,
                                                  PARSEC_FLOW_ACCESS_RW);
     return dc;
+}
+
+/**
+ * Allocate the buffer the data of output k of a remote dependency is received
+ * into: a new copy, or for DTD the memory of the data collection when the
+ * owner of the data can take the new version there
+ * (parsec_dtd_recv_inplace_target). Either way the caller owns a reference
+ * and, if pinned is set, the reader of the receive.
+ */
+static inline parsec_data_copy_t*
+remote_dep_receive_allocate(parsec_remote_deps_t* deps, int k,
+                            const parsec_dep_layout_t* received,
+                            int preferred_device, int *pinned)
+{
+    parsec_dep_wire_description_t *wire = &deps->output[k].data.wire;
+    parsec_data_copy_t *copy = NULL;
+
+    *pinned = 0;
+    if( PARSEC_TASKPOOL_TYPE_DTD == deps->taskpool->taskpool_type ) {
+        uint64_t key = (uint64_t)deps->msg.locals[0].value<<32 | (1U<<k);
+        copy = parsec_dtd_recv_inplace_target((parsec_dtd_taskpool_t*)deps->taskpool, key, k, wire, received,
+                                              remote_dep_msg_version_get(&deps->msg, k), pinned);
+    }
+    parsec_remote_dep_count_statistic(NULL != copy ? PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE
+                                                   : PARSEC_REMOTE_DEP_STAT_RECV_COPIED);
+    if( NULL == copy ) {
+        copy = remote_dep_copy_allocate(wire->arena, &wire->layout, received, preferred_device, pinned);
+    }
+    return copy;
 }
 
 /**
@@ -913,7 +947,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     if( (es->virtual_process->parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT)
             || (tp == NULL && task == NULL)/* || I AM COMM THREAD */)
     {
-        parsec_data_copy_t *reshape_data = reshape_copy_allocate(dt->local);
+        parsec_data_copy_t *reshape_data = reshape_copy_allocate(dt->local, dt->data);
 
         PARSEC_DEBUG_VERBOSE(2, parsec_debug_output,
                              "th%d RESHAPE_PROMISE COMPLETED COMP-THREAD to [%p:0x%" PRIxPTR " -> %p:0x%" PRIxPTR "] for %s fut %p",
@@ -1524,6 +1558,12 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
             task.data[target->flow_index].data_in->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
             task.data[target->flow_index].data_in->flags &= ~PARSEC_DATA_FLAG_TRANSIT;  /* not in transit anymore */
             task.data[target->flow_index].data_in->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+            /* The copy holds the value the sender had, at the version it had. */
+            if( PARSEC_TASKPOOL_TYPE_DTD == origin->taskpool->taskpool_type ) {
+                uint32_t version = remote_dep_msg_version_get(&origin->msg, i);
+                if( REMOTE_DEP_VERSION_UNKNOWN != version )
+                    task.data[target->flow_index].data_in->version = version;
+            }
         }
     }
 
@@ -2124,7 +2164,8 @@ static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
 {
 
     dep_cmd_t* cmd = &item->cmd;
-    cmd->memcpy.destination = reshape_copy_allocate(item->cmd.memcpy_reshape.dt->local);
+    cmd->memcpy.destination = reshape_copy_allocate(item->cmd.memcpy_reshape.dt->local,
+                                                  item->cmd.memcpy_reshape.dt->data);
 
 #if defined(PARSEC_DEBUG) || defined(PARSEC_DEBUG_NOISIER)
     char task_string[MAX_TASK_STRLEN]="NULL TASK";
@@ -2611,7 +2652,7 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
                 if(NULL == data_desc->data) {
                     /* if we have to unpack the data onto this new copy we might want to allocated it on the CPU */
                     int pinned;
-                    data_desc->data = remote_dep_copy_allocate(type_desc->arena, &type_desc->layout, &received, 0, &pinned);
+                    data_desc->data = remote_dep_receive_allocate(deps, k, &received, 0, &pinned);
                     if( pinned ) deps->pinned_mask |= (1U << k);
                 }
 #ifndef PARSEC_PROF_DRY_DEP
@@ -2871,7 +2912,7 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
                                !parsec_device_peer_mesh_incomplete) ?
                               preferred_device : 0;
             int pinned;
-            deps->output[k].data.data = remote_dep_copy_allocate(deps->output[k].data.wire.arena, &deps->output[k].data.wire.layout, NULL, best_device, &pinned);
+            deps->output[k].data.data = remote_dep_receive_allocate(deps, k, NULL, best_device, &pinned);
             if( pinned ) deps->pinned_mask |= (1U << k);
         }
         /* Mark the data under transfer */

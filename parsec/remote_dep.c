@@ -416,6 +416,30 @@ int parsec_remote_dep_reconfigure(parsec_context_t* context)
     return PARSEC_SUCCESS;
 }
 
+static volatile int64_t parsec_remote_dep_statistics[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which)
+{
+    parsec_atomic_fetch_inc_int64(&parsec_remote_dep_statistics[which]);
+}
+
+void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT])
+{
+    for(int i = 0; i < PARSEC_REMOTE_DEP_STAT_COUNT; i++)
+        stats[i] = (uint64_t)parsec_remote_dep_statistics[i];
+}
+
+void parsec_remote_dep_print_statistics(parsec_context_t* context)
+{
+    uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+    parsec_remote_dep_get_statistics(stats);
+    (void)context;
+    parsec_inform("remote data received: %"PRIu64" versions in the memory of the data collection, "
+                  "%"PRIu64" in a new copy",
+                  stats[PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE], stats[PARSEC_REMOTE_DEP_STAT_RECV_COPIED]);
+}
+
 int parsec_remote_dep_fini(parsec_context_t* context)
 {
     int rc = remote_dep_dequeue_fini(context);
@@ -640,6 +664,17 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
     /* make valgrind happy */
     memset(&remote_deps->msg.locals[i], 0, (MAX_LOCAL_COUNT - i) * sizeof(int));
 #endif
+    if( PARSEC_TASKPOOL_TYPE_DTD == task->taskpool->taskpool_type ) {
+        /* A DTD task class has one local, the task id: the slots after it carry
+         * the version of the copy each output sends (see remote_dep.h). Only the
+         * outputs of the mask are filled, and only those are read on the other
+         * side. */
+        for(int k = 0; (propagation_mask >> k) != 0; k++) {
+            if( !((1U << k) & propagation_mask) ) continue;
+            if( NULL == remote_deps->output[k].data.data ) continue;  /* CTL, nothing sent */
+            remote_dep_msg_version_set(&remote_deps->msg, k, remote_deps->output[k].data.data->version);
+        }
+    }
 
     /* Mark the root of the collective as rank 0 */
     remote_dep_mark_forwarded(es, remote_deps, remote_deps->root);

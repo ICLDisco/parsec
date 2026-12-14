@@ -438,6 +438,18 @@ void *
 parsec_dtd_find_task( parsec_dtd_taskpool_t *tp,
                       uint64_t               key );
 
+/**
+ * Where the owner of a tile can receive a new version of it: the memory of the
+ * data collection, if nothing reads it. NULL when it has to be a new copy.
+ */
+struct parsec_dep_wire_description_s;
+struct parsec_dep_layout_s;
+parsec_data_copy_t *
+parsec_dtd_recv_inplace_target( parsec_dtd_taskpool_t *dtd_tp, uint64_t key, int flow_index,
+                                const struct parsec_dep_wire_description_s *type,
+                                const struct parsec_dep_layout_s *received,
+                                uint32_t version, int *pinned );
+
 void *
 parsec_dtd_untrack_task( parsec_dtd_taskpool_t *tp,
                          uint64_t               key );
