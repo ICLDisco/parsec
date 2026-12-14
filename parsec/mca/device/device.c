@@ -716,12 +716,13 @@ void parsec_devices_print_statistics(parsec_context_t *parsec_context, uint64_t 
     uint64_t *end_stats = NULL;
     uint64_t total_tasks = 0, total_data_in = 0, total_data_out = 0;
     uint64_t total_required_in = 0, total_required_out = 0, total_d2d = 0;
-    uint64_t total_evicted = 0, total_rejected = 0;
+    uint64_t total_evicted = 0, total_rejected = 0, total_proactive_evicted = 0, total_proactive_out = 0;
     float gtotal = 0.0;
     float best_data_in, best_data_out, best_d2d;
     float best_required_in, best_required_out;
     char *data_in_unit, *data_out_unit, *d2d_unit;
-    char *required_in_unit, *required_out_unit;
+    float best_proactive_out;
+    char *required_in_unit, *required_out_unit, *proactive_out_unit;
     parsec_device_module_t *device;
     uint32_t i;
 
@@ -741,6 +742,8 @@ void parsec_devices_print_statistics(parsec_context_t *parsec_context, uint64_t 
     uint64_t *transferred_d2d   = end_stats + PARSEC_DEVICE_STAT_TRANSFER_D2D   * parsec_nb_devices;
     uint64_t *nb_evictions      = end_stats + PARSEC_DEVICE_STAT_EVICTIONS      * parsec_nb_devices;
     uint64_t *rejected_tasks    = end_stats + PARSEC_DEVICE_STAT_REJECTED_TASKS * parsec_nb_devices;
+    uint64_t *proactive_evictions = end_stats + PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS * parsec_nb_devices;
+    uint64_t *proactive_out     = end_stats + PARSEC_DEVICE_STAT_PROACTIVE_OUT * parsec_nb_devices;
 
     /* Compute total statistics */
     for(i = 0; i < parsec_nb_devices; i++) {
@@ -754,17 +757,19 @@ void parsec_devices_print_statistics(parsec_context_t *parsec_context, uint64_t 
         total_d2d          += transferred_d2d[i];
         total_evicted      += nb_evictions[i];
         total_rejected    += rejected_tasks[i];
+        total_proactive_evicted += proactive_evictions[i];
+        total_proactive_out     += proactive_out[i];
     }
 
     /* Print statistics */
     gtotal = (float)total_tasks;
     double percent_in, percent_out, percent_d2d;
 
-    printf("+------------------------------------------------------------------------------------------------------------------------------------------------------------+\n");
-    printf("|         |                    |                       Data In                              |                    Data Out                                   |\n");
-    printf("|Rank %3d |  # KERNEL |    %%   |  Required  |   Transferred H2D(%%)  |   Transferred D2D(%%)  |  Required  |     Transferred(%%)  |   Evictions  |   Rejected   |\n",
+    printf("+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+\n");
+    printf("|         |                    |                       Data In                              |                    Data Out                                   |      Ahead of the need     |\n");
+    printf("|Rank %3d |  # KERNEL |    %%   |  Required  |   Transferred H2D(%%)  |   Transferred D2D(%%)  |  Required  |     Transferred(%%)  |   Evictions  |   Rejected   |  Evictions   |  Mem. out  |\n",
            (NULL == parsec_context ? parsec_debug_rank : parsec_context->my_rank));
-    printf("|---------|-----------|--------|------------|-----------------------|-----------------------|------------|---------------------|--------------|--------------|\n");
+    printf("|---------|-----------|--------|------------|-----------------------|-----------------------|------------|---------------------|--------------|--------------|--------------|------------|\n");
     for( i = 0; i < parsec_nb_devices; i++ ) {
         if( NULL == (device = parsec_devices[i]) ) continue;
 
@@ -773,39 +778,41 @@ void parsec_devices_print_statistics(parsec_context_t *parsec_context, uint64_t 
         parsec_compute_best_unit( transferred_in[i],  &best_data_in,      &data_in_unit      );
         parsec_compute_best_unit( transferred_out[i], &best_data_out,     &data_out_unit     );
         parsec_compute_best_unit( transferred_d2d[i], &best_d2d,          &d2d_unit          );
+        parsec_compute_best_unit( proactive_out[i],   &best_proactive_out, &proactive_out_unit );
 
         percent_in  = (0 == required_in[i])? nan(""): (((double)transferred_in[i])  / (double)required_in[i] ) * 100.0;
         percent_d2d = (0 == required_in[i])? nan(""): (((double)transferred_d2d[i])  / (double)required_in[i] ) * 100.0;
         percent_out = (0 == required_out[i])? nan(""): (((double)transferred_out[i])  / (double)required_out[i] ) * 100.0;
 
-        printf("|  Dev %2d |%10"PRIu64" | %6.2f | %8.2f%2s |   %8.2f%2s(%6.2f)  |   %8.2f%2s(%6.2f)  | %8.2f%2s | %8.2f%2s(%6.2f)  |  %10"PRIu64"  |  %10"PRIu64"  | %s\n",
+        printf("|  Dev %2d |%10"PRIu64" | %6.2f | %8.2f%2s |   %8.2f%2s(%6.2f)  |   %8.2f%2s(%6.2f)  | %8.2f%2s | %8.2f%2s(%6.2f)  |  %10"PRIu64"  |  %10"PRIu64"  |  %10"PRIu64"  | %8.2f%2s | %s\n",
                device->device_index, executed_tasks[i], (executed_tasks[i]/gtotal)*100.00,
                best_required_in,  required_in_unit,  best_data_in,  data_in_unit, percent_in,
                best_d2d, d2d_unit, percent_d2d,
                best_required_out, required_out_unit, best_data_out, data_out_unit, percent_out,
-               nb_evictions[i], rejected_tasks[i],
+               nb_evictions[i], rejected_tasks[i], proactive_evictions[i], best_proactive_out, proactive_out_unit,
                device->name );
     }
 
-    printf("|---------|-----------|--------|------------|-----------------------|-----------------------|------------|---------------------|--------------|--------------|\n");
+    printf("|---------|-----------|--------|------------|-----------------------|-----------------------|------------|---------------------|--------------|--------------|--------------|------------|\n");
 
     parsec_compute_best_unit( total_required_in,  &best_required_in,  &required_in_unit  );
     parsec_compute_best_unit( total_required_out, &best_required_out, &required_out_unit );
     parsec_compute_best_unit( total_data_in,      &best_data_in,      &data_in_unit      );
     parsec_compute_best_unit( total_data_out,     &best_data_out,     &data_out_unit     );
     parsec_compute_best_unit( total_d2d,          &best_d2d,          &d2d_unit          );
+    parsec_compute_best_unit( total_proactive_out, &best_proactive_out, &proactive_out_unit );
 
     percent_in  = (0 == total_required_in)? nan(""): (((double)total_data_in)  / (double)total_required_in) * 100.0;
     percent_d2d = (0 == total_required_in)? nan(""): (((double)total_d2d)  / (double)total_required_in) * 100.0;
     percent_out = (0 == total_required_out)? nan(""): (((double)total_data_out)  / (double)total_required_out) * 100.0;
 
-    printf("|All Devs |%10"PRIu64" | %6.2f | %8.2f%2s |   %8.2f%2s(%6.2f)  |   %8.2f%2s(%6.2f)  | %8.2f%2s | %8.2f%2s(%6.2f)  |  %10"PRIu64"  |  %10"PRIu64"  |\n",
+    printf("|All Devs |%10"PRIu64" | %6.2f | %8.2f%2s |   %8.2f%2s(%6.2f)  |   %8.2f%2s(%6.2f)  | %8.2f%2s | %8.2f%2s(%6.2f)  |  %10"PRIu64"  |  %10"PRIu64"  |  %10"PRIu64"  | %8.2f%2s |\n",
            total_tasks, (total_tasks/gtotal)*100.00,
            best_required_in,  required_in_unit,  best_data_in,  data_in_unit, percent_in,
            best_d2d, d2d_unit, percent_d2d,
            best_required_out, required_out_unit, best_data_out, data_out_unit, percent_out,
-           total_evicted, total_rejected);
-    printf("+------------------------------------------------------------------------------------------------------------------------------------------------------------+\n");
+           total_evicted, total_rejected, total_proactive_evicted, best_proactive_out, proactive_out_unit);
+    printf("+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+\n");
 
     parsec_devices_free_statistics(&end_stats);
 }

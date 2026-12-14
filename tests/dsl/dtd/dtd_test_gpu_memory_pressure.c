@@ -265,7 +265,7 @@ int main(int argc, char **argv)
         /* The mask has a bit for the device itself, and one for each peer it can read from */
         if( ((parsec_device_gpu_module_t *)device)->peer_access_mask & ~(1 << dev_index) ) peer_capable = 1;
     }
-    if( 0 == evictions ) {
+    if( 0 == evictions + proactive_evictions ) {
         printf("no memory was reclaimed: the devices were not under memory pressure "
                "(is device_cuda_memory_number_of_blocks small enough for %d arrays?)\n", NB_ARRAYS);
         scenario_missed = 1;
@@ -308,8 +308,8 @@ int main(int argc, char **argv)
     parsec_taskpool_free(dtd_tp);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
     if( 0 == rank ) {
-        printf("%s: %ld of %d arrays wrong, %d rounds on %d GPUs, %llu evictions (%llu ahead of the need, "
-               "%llu bytes written back ahead of the need), %llu bytes between GPUs\n",
+        printf("%s: %ld of %d arrays wrong, %d rounds on %d GPUs, %llu evictions on demand, %llu ahead of the need "
+               "(%llu bytes written back ahead of the need), %llu bytes between GPUs\n",
                (0 == nb_wrong) && !scenario_missed ? "PASSED" : "FAILED", nb_wrong, NB_ARRAYS, NB_ROUNDS, nb_gpus,
                (unsigned long long)evictions, (unsigned long long)proactive_evictions,
                (unsigned long long)proactive_out, (unsigned long long)device_to_device);

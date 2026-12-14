@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
         assert(segments[i] != NULL);
     }
     zone_debug(gdata, 0, 0, "sequential alloc: ");
+    assert((size_t)NUM_SEGMENTS * 512 == zone_in_use(gdata));
 
     /* free all segments sequentially */
     for (int i = 0; i < NUM_SEGMENTS; ++i) {
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
         segments[i] = NULL;
     }
     zone_debug(gdata, 0, 0, "stried free1: ");
+    assert((size_t)(NUM_SEGMENTS / 2) * 512 == zone_in_use(gdata));  /* the odd ones are left */
     for (int i = 1; i < NUM_SEGMENTS; i += 2) {
         zone_free(gdata, segments[i]);
         segments[i] = NULL;
@@ -67,6 +69,9 @@ int main(int argc, char **argv) {
         segments[i] = zone_malloc(gdata, 512/((i%2)+1));
         assert(segments[i] != NULL);
     }
+
+    /* what is in use is counted in units: a request of half a unit takes one */
+    assert((size_t)NUM_SEGMENTS * 512 == zone_in_use(gdata));
 
     /* free them in reverse order */
     for (int i = NUM_SEGMENTS-1; i > 0; i--) {

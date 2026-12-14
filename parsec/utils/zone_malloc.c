@@ -75,6 +75,7 @@ zone_malloc_t* zone_malloc_init(void* base_ptr, int _max_segment, size_t _unit_s
     gdata->unit_size    = _unit_size;
     gdata->max_segment  = _max_segment;
     gdata->next_tid     = 0;
+    gdata->in_use       = 0;
     /* The address of every empty allocation. It points inside the last unit of
      * the zone, away from its first byte, so that it never is the address of an
      * allocation. Nothing is reserved: an empty allocation has no byte, so nobody
@@ -163,6 +164,7 @@ void *zone_malloc(zone_malloc_t *gdata, size_t size)
     current_segment = (segment_t *)parsec_list_nolock_pop_front(&fl->list);
     assert(current_segment->nb_units >= nb_units);
     current_segment->status = SEGMENT_FULL;
+    gdata->in_use += (size_t)nb_units * gdata->unit_size;  /* the segment ends up with exactly nb_units */
     int fl_emptied = parsec_list_nolock_is_empty(&fl->list);
     current_tid = (current_segment - gdata->segments);
     if (current_segment->nb_units > nb_units) {
@@ -254,6 +256,7 @@ void zone_free(zone_malloc_t *gdata, void *add)
 
     /* check if we can merge segments */
     current_segment->status = SEGMENT_EMPTY;
+    gdata->in_use -= (size_t)current_segment->nb_units * gdata->unit_size;
 
     prev_tid = current_tid - current_segment->nb_prev;
     prev_segment = SEGMENT_AT_TID(gdata, prev_tid);
@@ -347,18 +350,9 @@ void zone_free(zone_malloc_t *gdata, void *add)
 
 size_t zone_in_use(zone_malloc_t *gdata)
 {
-    size_t ret = 0;
-    segment_t *current_segment;
-    int current_tid;
+    size_t ret;
     parsec_atomic_lock(&gdata->lock);
-    /* check segments */
-    for(current_tid = 0;
-        (current_segment = SEGMENT_AT_TID(gdata, current_tid)) != NULL;
-        current_tid += current_segment->nb_units) {
-        if( current_segment->status == SEGMENT_FULL ) {
-            ret += gdata->unit_size * current_segment->nb_units;
-        }
-    }
+    ret = gdata->in_use;
     parsec_atomic_unlock(&gdata->lock);
     return ret;
 }

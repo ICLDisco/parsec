@@ -446,6 +446,11 @@ struct parsec_device_gpu_module_s {
                                                      *   carrying to the host, from the moment the copies are claimed
                                                      *   (parsec_gpu_create_w2r_task) until the transfer completes
                                                      *   (parsec_gpu_complete_w2r_task). */
+    uint64_t                   mem_evict_barren_epoch; /**< The value of data_avail_epoch at which a sweep of the clean LRU
+                                                         *   for the proactive eviction found nothing it could evict, or
+                                                         *   UINT64_MAX. Until the epoch moves, nothing has changed that
+                                                         *   could make a copy evictable, and sweeping again is wasted
+                                                         *   effort. */
 #if defined(PARSEC_PROF_TRACE)
     int                        trackable_events;
 #endif /* PARSEC_PROF_TRACE */

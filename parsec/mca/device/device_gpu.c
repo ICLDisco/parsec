@@ -1143,6 +1143,7 @@ parsec_device_memory_reserve( parsec_device_gpu_module_t* gpu_device,
     gpu_device->mem_block_size = eltsize;
     gpu_device->mem_nb_blocks = mem_elem_per_gpu;
     gpu_device->mem_evict_threshold = parsec_gpu_mem_evict_upper;
+    gpu_device->mem_evict_barren_epoch = UINT64_MAX;
 
     return PARSEC_SUCCESS;
 }
@@ -1530,10 +1531,19 @@ parsec_device_try_evict_lru_one( parsec_device_gpu_module_t  *gpu_device,
     if( 0 != lru_gpu_elem->readers )
         goto retry;
 
-    /* Somebody outside this device points at the copy, or the memory is the destination
-     * of a transfer, or the copy is one of the inputs of the task we are reserving for.
-     * Keep it, and remember where we started. */
-    if( (lru_gpu_elem->super.super.obj_reference_count > 1) ||
+    /* Somebody outside this device points at the copy: it has to survive, and this
+     * eviction never leaves a placeholder behind, so it stays. If this device holds the
+     * only current value of the data, though, the copy does not belong to the clean list:
+     * it goes where the write-back finds it, as the reservation does, and comes back
+     * here shared once the value has reached the host. The memory may also be the
+     * destination of a transfer, or the copy one of the inputs of the task we are
+     * reserving for. Whatever the reason, keep it, and remember where we started. */
+    int keep = (lru_gpu_elem->super.super.obj_reference_count > 1);
+    if( keep && (PARSEC_GPU_COPY_NEEDS_W2R == parsec_gpu_copy_recoverability(lru_gpu_elem)) ) {
+        parsec_list_nolock_push_back(&gpu_device->gpu_mem_owned_lru, &lru_gpu_elem->super);
+        goto retry;
+    }
+    if( keep ||
         (PARSEC_DATA_STATUS_UNDER_TRANSFER == lru_gpu_elem->data_transfer_status) ||
         parsec_device_copy_used_by_task(lru_gpu_elem, gpu_task) ) {
       push_back_and_retry:
@@ -1600,13 +1610,55 @@ parsec_device_try_evict_lru_one( parsec_device_gpu_module_t  *gpu_device,
     assert( 0 != (lru_gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) );
     zone_free(gpu_device->memory, (void*)lru_gpu_elem->device_private);
     lru_gpu_elem->device_private = NULL;
-    gpu_device->super.nb_evictions++;
-    gpu_device->super.nb_proactive_evictions++;
+    gpu_device->super.nb_proactive_evictions++;  /* not in nb_evictions: nobody was waiting for this memory */
     PARSEC_DATA_COPY_RELEASE(lru_gpu_elem);
     assert( NULL == lru_gpu_elem );
     return 1;
 }
 #endif  /* !defined(PARSEC_GPU_ALLOC_PER_TILE) */
+
+/**
+ * Tier-1 of the proactive eviction: free clean LRU entries while the zone is used
+ * above gpu_device->mem_evict_threshold percent of its capacity, so that the tasks
+ * that follow find room without searching for it. The threshold starts at
+ * parsec_gpu_mem_evict_upper (default 95%) and is lowered in 5-point steps (floor:
+ * parsec_gpu_mem_evict_lower, default 80%) whenever tasks went without memory and
+ * dirty data had to be written back (see the scheduler).
+ *
+ * What a sweep finds depends on nothing but the state of the copies, which only
+ * changes along with data_avail_epoch. A sweep that comes up empty is remembered
+ * with the epoch it was done at, and the following ones are skipped until the epoch
+ * moves. All the evictions of one call are announced to the starved tasks with a
+ * single bump of the epoch, instead of one per copy.
+ *
+ * Only the manager of the device may call it.
+ *
+ * @return the number of copies evicted
+ */
+static int
+parsec_device_evict_above_threshold( parsec_device_gpu_module_t *gpu_device,
+                                     const parsec_gpu_task_t *gpu_task )
+{
+    const size_t total_capacity = (size_t)gpu_device->mem_nb_blocks * gpu_device->mem_block_size;
+    parsec_gpu_data_copy_t *cycling = NULL;
+    int nb_evicted = 0, nothing_left = 0;
+
+    if( gpu_device->mem_evict_barren_epoch == gpu_device->data_avail_epoch )
+        return 0;
+
+    while( zone_in_use(gpu_device->memory) * 100 > (size_t)gpu_device->mem_evict_threshold * total_capacity ) {
+        if( !parsec_device_try_evict_lru_one(gpu_device, gpu_task, &cycling) ) {
+            nothing_left = 1;
+            break;
+        }
+        nb_evicted++;
+    }
+    if( nb_evicted > 0 )
+        gpu_device->data_avail_epoch++;  /* what was freed is there to be taken by the starved tasks */
+    if( nothing_left )  /* after the bump above, which the sweep itself caused */
+        gpu_device->mem_evict_barren_epoch = gpu_device->data_avail_epoch;
+    return nb_evicted;
+}
 
 /**
  * Try to find memory space to move all data on the GPU. We attach a device_elem to
@@ -1664,22 +1716,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
     (void)copy_readers_update; // potentially unused
 
 #if !defined(PARSEC_GPU_ALLOC_PER_TILE)
-    /* Tier-1 proactive eviction: free clean LRU entries while zone usage exceeds
-     * gpu_device->mem_evict_threshold percent of total capacity, so that the tasks
-     * that follow find room without searching for it. The threshold starts at
-     * parsec_gpu_mem_evict_upper (default 95%) and is lowered in 5-point steps
-     * (floor: parsec_gpu_mem_evict_lower, default 80%) whenever tasks went without
-     * memory and dirty data had to be written back (see the scheduler). */
-    {
-        size_t total_capacity = (size_t)gpu_device->mem_nb_blocks * gpu_device->mem_block_size;
-        parsec_gpu_data_copy_t *cycling = NULL;
-        while( zone_in_use(gpu_device->memory) * 100 >
-               (size_t)gpu_device->mem_evict_threshold * total_capacity ) {
-            if( !parsec_device_try_evict_lru_one(gpu_device, gpu_task, &cycling) )
-                break;
-            data_avail_epoch++;  /* what was freed is there to be taken by the starved tasks */
-        }
-    }
+    parsec_device_evict_above_threshold(gpu_device, gpu_task);
 #endif  /* !defined(PARSEC_GPU_ALLOC_PER_TILE) */
 
     /**
