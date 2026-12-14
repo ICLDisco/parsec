@@ -1157,11 +1157,11 @@ static int jdf_compare_expr(const jdf_expr_t* ex1, const jdf_expr_t* ex2)
     if( JDF_OP_IS_UNARY(ex1->op) )
     {ret = jdf_compare_expr(ex1->jdf_ua, ex2->jdf_ua); goto print_and_return;}
     if( JDF_OP_IS_BINARY(ex1->op) )
-    {ret = (jdf_compare_expr(ex1->jdf_ba1, ex2->jdf_ba1) &
+    {ret = (jdf_compare_expr(ex1->jdf_ba1, ex2->jdf_ba1) |
             jdf_compare_expr(ex1->jdf_ba2, ex2->jdf_ba2)); goto print_and_return;}
     assert(JDF_OP_IS_TERNARY(ex1->op));
-    ret = (jdf_compare_expr(ex1->jdf_ta1, ex2->jdf_ta1) &
-           jdf_compare_expr(ex1->jdf_ta2, ex2->jdf_ta2) &
+    ret = (jdf_compare_expr(ex1->jdf_ta1, ex2->jdf_ta1) |
+           jdf_compare_expr(ex1->jdf_ta2, ex2->jdf_ta2) |
            jdf_compare_expr(ex1->jdf_ta3, ex2->jdf_ta3));
   print_and_return:
 #if 0

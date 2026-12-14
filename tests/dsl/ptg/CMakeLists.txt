@@ -101,6 +101,11 @@ parsec_addtest_executable(C receive_tern_auto)
 target_link_libraries(receive_tern_auto PRIVATE tests_runtime_common)
 target_ptg_sources(receive_tern_auto PRIVATE "receive_tern_auto.jdf")
 
+# counts that are different expressions of one parameter are different datatypes
+parsec_addtest_executable(C receive_count_expr)
+target_link_libraries(receive_count_expr PRIVATE tests_runtime_common)
+target_ptg_sources(receive_count_expr PRIVATE "receive_count_expr.jdf")
+
 # AUTO where it is not valid, which the compiler cannot see: the generated code refuses it
 parsec_addtest_executable(C receive_auto_refused)
 target_link_libraries(receive_auto_refused PRIVATE tests_runtime_common)
