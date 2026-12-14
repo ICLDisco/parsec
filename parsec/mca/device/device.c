@@ -99,8 +99,8 @@ int parsec_device_data_copy_pin_reader(parsec_data_copy_t *copy)
 void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
 {
     if( NULL == copy ) return;
-    (void)parsec_atomic_fetch_dec_int32(&copy->readers);
-    assert(copy->readers >= 0);
+    int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+    assert(previous_readers >= 1); (void)previous_readers;
 }
 int parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy)
 {

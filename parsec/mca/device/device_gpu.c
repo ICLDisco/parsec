@@ -2588,8 +2588,11 @@ void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
     if( NULL == copy ) return;
     device = parsec_mca_device_get(copy->device_index);
     if( (NULL == device) || !PARSEC_DEV_IS_GPU(device->type) ) {
-        (void)parsec_atomic_fetch_dec_int32(&copy->readers);
-        assert(copy->readers >= 0);
+        /* Judge the count this release left, not the one a later look finds:
+         * the moment it reaches zero a writeback may take the mirror, which
+         * sets it far below. */
+        int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+        assert(previous_readers >= 1); (void)previous_readers;
         return;
     }
     /* Whoever reaches here manages no device: a task body and the
