@@ -106,6 +106,11 @@ parsec_addtest_executable(C receive_count_expr)
 target_link_libraries(receive_count_expr PRIVATE tests_runtime_common)
 target_ptg_sources(receive_count_expr PRIVATE "receive_count_expr.jdf")
 
+# the input dependencies are tried in the order they are written in
+parsec_addtest_executable(C receive_dep_order)
+target_link_libraries(receive_dep_order PRIVATE tests_runtime_common)
+target_ptg_sources(receive_dep_order PRIVATE "receive_dep_order.jdf")
+
 # AUTO where it is not valid, which the compiler cannot see: the generated code refuses it
 parsec_addtest_executable(C receive_auto_refused)
 target_link_libraries(receive_auto_refused PRIVATE tests_runtime_common)

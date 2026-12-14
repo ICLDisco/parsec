@@ -1428,11 +1428,16 @@ static void jdf_reorder_dep_list_by_type(jdf_dataflow_t* flow,
      *         together.
      *         Build two sublists (one for input dependencies and another one for output
      *         dependencies) ordered by local type.
+     *         The input dependencies keep the order they were written in: the first of them
+     *         whose guard holds is the one the task takes, so moving one before another
+     *         changes where the data comes from when their guards overlap. They can share a
+     *         datatype without being next to each other (step 4).
      */
     for( i = 0; i < dep_count; i++ ) {
         dep = dep_array[i];
         if(dep == NULL) continue;
         APPEND(dep);
+        if( dep->dep_flags & JDF_DEP_FLOW_IN ) continue;
         for( j = i+1; j < dep_count; j++ ) {
             sdep = dep_array[j];
             if(sdep == NULL) continue;

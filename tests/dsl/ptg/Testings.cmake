@@ -121,6 +121,8 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_count_expr ${SHM_TEST_CMD_LIST} dsl/ptg/receive_count_expr)
   parsec_addtest_cmd(dsl/ptg/receive_count_expr:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_count_expr)
   parsec_addtest_cmd(dsl/ptg/receive_count_expr:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_count_expr -- --mca runtime_comm_short_limit 0)
+  # the input dependencies are tried in the order they are written in
+  parsec_addtest_cmd(dsl/ptg/receive_dep_order ${SHM_TEST_CMD_LIST} dsl/ptg/receive_dep_order)
   # A shape that reaches AUTO where it is not valid, without the compiler seeing it in
   # its text: the generated code aborts naming the dependency (an output dependency, an input
   # from a data collection, a NEW), and the receive of a RW flow, which takes two processes.
