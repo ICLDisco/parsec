@@ -78,6 +78,32 @@ typedef struct remote_dep_wire_activate_s {
     parsec_assignment_t  locals[MAX_LOCAL_COUNT];
 } remote_dep_wire_activate_t;
 
+/**
+ * A DTD task class has a single local, the task id, so the other slots of
+ * remote_dep_wire_activate_t.locals are free on the wire. They carry the
+ * version of the data copy each output flow sends: slot 1+k holds the version
+ * of the copy sent for output (flow) k, and the receiver gives the copy it
+ * receives that version instead of restarting at zero. A flow that does not
+ * fit in the slots is read back as unknown (see remote_dep_msg_version_get),
+ * and the receiver then behaves as if the version did not travel. Only the
+ * slots of the outputs that send data are written, and only those are read.
+ */
+#define REMOTE_DEP_VERSION_UNKNOWN 0xFFFFFFFFU
+
+static inline uint32_t
+remote_dep_msg_version_get(const remote_dep_wire_activate_t *msg, int k)
+{
+    if( (k < 0) || ((k + 1) >= MAX_LOCAL_COUNT) ) return REMOTE_DEP_VERSION_UNKNOWN;
+    return (uint32_t)msg->locals[1 + k].value;
+}
+
+static inline void
+remote_dep_msg_version_set(remote_dep_wire_activate_t *msg, int k, uint32_t version)
+{
+    if( (k < 0) || ((k + 1) >= MAX_LOCAL_COUNT) ) return;
+    msg->locals[1 + k].value = (int)version;
+}
+
 typedef struct remote_dep_wire_get_s {
     remote_dep_datakey_t       source_deps;
     remote_dep_datakey_t       remote_callback_data;
@@ -550,6 +576,23 @@ int remote_dep_dequeue_nothread_progress(parsec_execution_stream_t* es, int cycl
 
 /* This returns the deps to the freelist, no use counter */
 void remote_deps_free(parsec_remote_deps_t* deps);
+
+/**
+ * What the runtime counts about the data it receives from other processes,
+ * whatever the DSL: every received version of a data goes in the memory of its
+ * data collection (in place, which only DTD does, and only for the owner) or in
+ * a new copy. The counts are for the process, since it started.
+ */
+typedef enum parsec_remote_dep_statistic_e {
+    PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE = 0,  /**< received in the memory of the data collection */
+    PARSEC_REMOTE_DEP_STAT_RECV_COPIED,        /**< received in a new copy */
+    PARSEC_REMOTE_DEP_STAT_COUNT
+} parsec_remote_dep_statistic_t;
+
+PARSEC_DECLSPEC void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which);
+PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT]);
+/** Print the statistics of the remote dependencies of this process */
+PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
 
 int parsec_remote_dep_init(parsec_context_t* context);
 int parsec_remote_dep_fini(parsec_context_t* context);

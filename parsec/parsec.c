@@ -159,6 +159,8 @@ static void parsec_rusage(bool print)
 static char *parsec_dot_file = NULL;
 static char *parsec_app_name = NULL;
 
+/* Print the statistics of the runtime when the context is finalized */
+static int parsec_runtime_show_statistics = 0;
 static int parsec_runtime_bind_main_thread = 1;
 static int parsec_runtime_bind_threads     = 1;
 
@@ -1055,6 +1057,10 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
             false, false, parsec_want_rusage, &parsec_want_rusage);
     parsec_rusage(false);
 
+    parsec_mca_param_reg_int_name("runtime", "show_statistics",
+                                  "Show the statistics of the runtime upon exit",
+                                  false, false, parsec_runtime_show_statistics, &parsec_runtime_show_statistics);
+
     PARSEC_AYU_INIT();
 
     parsec_termdet_init();
@@ -1383,6 +1389,10 @@ int parsec_fini( parsec_context_t** pcontext )
     }
 
     parsec_rusage(true);
+
+    if( parsec_runtime_show_statistics ) {
+        parsec_remote_dep_print_statistics(context);
+    }
 
     PARSEC_PINS_THREAD_FINI(context->virtual_processes[0]->execution_streams[0]);
 
