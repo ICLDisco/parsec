@@ -90,7 +90,8 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                                                                   TIMEOUT 120)
   # The same, with the thresholds of the proactive eviction low enough that the devices give
   # memory back ahead of the need, and the test insists that they did. With a threshold of
-  # 100% there is nothing to give back ahead of the need: it only has to work.
+  # 100% the proactive eviction is off, and the device behaves as it did without it: the run only
+  # has to work.
   foreach(evict_params "50;30" "5;0" "100;100")
     list(GET evict_params 0 evict_upper)
     list(GET evict_params 1 evict_lower)
@@ -104,6 +105,29 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
                        --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
                        --mca device_mem_evict_upper ${evict_upper} --mca device_mem_evict_lower ${evict_lower})
     set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu:evict_${evict_upper}_${evict_lower}
+                         PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 120)
+  endforeach()
+  # The write-backs started when tasks cannot find room are bounded by the number of copies a task
+  # can carry, counting those already on their way: with a bound of 1 or 3 the batches are small,
+  # and the run has to complete all the same, with or without the proactive eviction.
+  foreach(max_copies 1 3)
+    parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_95_80:ejected_${max_copies} ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_gpu_memory_pressure
+                       --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                       --mca device_cuda_max_number_of_ejected_data ${max_copies})
+    parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_50_30:ejected_${max_copies} ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_gpu_memory_pressure --expect-proactive
+                       --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                       --mca device_mem_evict_upper 50 --mca device_mem_evict_lower 30
+                       --mca device_cuda_max_number_of_ejected_data ${max_copies})
+    parsec_addtest_cmd(dsl/dtd/gpu_memory_pressure:gpu:evict_100_100:ejected_${max_copies} ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
+                       dsl/dtd/dtd_test_gpu_memory_pressure
+                       --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 32
+                       --mca device_mem_evict_upper 100 --mca device_mem_evict_lower 100
+                       --mca device_cuda_max_number_of_ejected_data ${max_copies})
+    set_tests_properties(dsl/dtd/gpu_memory_pressure:gpu:evict_95_80:ejected_${max_copies}
+                         dsl/dtd/gpu_memory_pressure:gpu:evict_50_30:ejected_${max_copies}
+                         dsl/dtd/gpu_memory_pressure:gpu:evict_100_100:ejected_${max_copies}
                          PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 120)
   endforeach()
   # Values out of range are brought back to [0,100], and a lower bound above the upper one is swapped with it

@@ -486,7 +486,9 @@ int parsec_mca_device_init(parsec_context_t* context)
                                         "clean-LRU eviction and D2H writeback begin. Each time tasks could not find "
                                         "room and dirty data had to be written back, the threshold of that device is "
                                         "stepped down by 5 points, toward device_mem_evict_lower. "
-                                        "Valid range [0,100]; must be >= device_mem_evict_lower.",
+                                        "Valid range [0,100]; must be >= device_mem_evict_lower. "
+                                        "100 disables the proactive eviction, and with it the limit put on the "
+                                        "write-backs started when tasks cannot find room.",
                                         false, mem_evict_read_only, 95, &parsec_gpu_mem_evict_upper);
     (void)parsec_mca_param_reg_int_name("device", "mem_evict_lower",
                                         "Lowest threshold (percentage of total GPU zone capacity) to which the adaptive "

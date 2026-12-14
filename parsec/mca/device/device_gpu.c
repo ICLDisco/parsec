@@ -1643,7 +1643,8 @@ parsec_device_evict_above_threshold( parsec_device_gpu_module_t *gpu_device,
     parsec_gpu_data_copy_t *cycling = NULL;
     int nb_evicted = 0, nothing_left = 0;
 
-    if( gpu_device->mem_evict_barren_epoch == gpu_device->data_avail_epoch )
+    if( !PARSEC_GPU_MEM_EVICT_ENABLED() ||
+        (gpu_device->mem_evict_barren_epoch == gpu_device->data_avail_epoch) )
         return 0;
 
     while( zone_in_use(gpu_device->memory) * 100 > (size_t)gpu_device->mem_evict_threshold * total_capacity ) {
@@ -7122,22 +7123,6 @@ static bool shift_completed_task(parsec_gpu_task_t* gpu_task)
            parsec_device_task_hand_over_held_data_out(gpu_task);
 }
 
-/**
- * Returns true if no task waits in the fifo of an execution stream (the streams
- * that run kernels, not the two that move data), meaning that the device has no
- * work queued that was not yet started. Returns false otherwise.
- */
-static bool
-parsec_device_exec_streams_idle( parsec_device_gpu_module_t *gpu_device )
-{
-    for( int stream_index = 2; stream_index < gpu_device->num_exec_streams; stream_index++ ) {
-        if( !parsec_list_nolock_is_empty(gpu_device->exec_stream[stream_index]->fifo_pending) ) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /** How far the eviction threshold moves each time it is lowered, in percent of the zone capacity. */
 #define PARSEC_GPU_MEM_EVICT_STEP 5
 
@@ -7151,6 +7136,8 @@ parsec_device_lower_evict_threshold( parsec_device_gpu_module_t *gpu_device )
 {
     int32_t lowered = gpu_device->mem_evict_threshold - PARSEC_GPU_MEM_EVICT_STEP;
 
+    if( !PARSEC_GPU_MEM_EVICT_ENABLED() )
+        return;
     gpu_device->mem_evict_threshold = (lowered > parsec_gpu_mem_evict_lower) ? lowered : parsec_gpu_mem_evict_lower;
 }
 
@@ -7176,7 +7163,8 @@ parsec_device_proactive_writeback( parsec_device_gpu_module_t *gpu_device,
 {
     size_t still_needed;
 
-    if( parsec_list_nolock_is_empty(&gpu_device->gpu_mem_owned_lru) ||
+    if( !PARSEC_GPU_MEM_EVICT_ENABLED() ||
+        parsec_list_nolock_is_empty(&gpu_device->gpu_mem_owned_lru) ||
         !parsec_list_nolock_is_empty(&gpu_device->gpu_mem_lru) )
         return;
 
@@ -7201,7 +7189,7 @@ parsec_device_proactive_writeback( parsec_device_gpu_module_t *gpu_device,
 
     while( still_needed > 0 ) {
         size_t selected = 0;
-        parsec_gpu_task_t *w2r_task = parsec_gpu_create_w2r_task(gpu_device, es, still_needed, &selected);
+        parsec_gpu_task_t *w2r_task = parsec_gpu_create_w2r_task(gpu_device, es, still_needed, INT_MAX, &selected);
 
         if( NULL == w2r_task )
             break;
@@ -7411,15 +7399,21 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
      */
     if( (NULL == progress_task) &&
         ((rc < 0) || !parsec_list_nolock_is_empty(&gpu_device->starved_tasks)) ) {
-        /* Do not pile transfers on the ones already carrying dirty data to the host:
-         * when they land they wake the starved tasks, and if that is not enough we are
-         * back here with nothing in flight. Likewise, kernels that wait for an execution
-         * stream will release or write the memory they have reserved once done, and
-         * moving more data out of the device now would often be for nothing. */
+        /* With the proactive eviction on, do not pile transfers on the ones already
+         * carrying data to the host, whoever asked for them: when they land they wake the
+         * starved tasks, and if that is not enough we are back here. The write-backs on
+         * their way count against parsec_gpu_d2h_max_flows, so the batch is what is left
+         * of it, smaller than usual and yet never none until they have landed. At
+         * device_mem_evict_upper=100 there is no such limit: a write-back is started
+         * every time. */
+        int max_copies = INT_MAX;
+        if( PARSEC_GPU_MEM_EVICT_ENABLED() ) {
+            max_copies = parsec_gpu_d2h_max_flows - gpu_device->mem_evict_in_flight_copies;
+        }
         gpu_task = NULL;
-        if( (0 == gpu_device->mem_evict_in_flight) && parsec_device_exec_streams_idle(gpu_device) ) {
+        if( max_copies > 0 ) {
             size_t selected = 0;
-            gpu_task = parsec_gpu_create_w2r_task(gpu_device, es, SIZE_MAX, &selected);
+            gpu_task = parsec_gpu_create_w2r_task(gpu_device, es, SIZE_MAX, max_copies, &selected);
         }
         if( NULL != gpu_task ) {
             /* Tasks went without memory and dirty data had to be written back, only then

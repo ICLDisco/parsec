@@ -342,6 +342,7 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
     gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;  /* mark the copy as in transfer */
     /* Count it among the evictions on their way until the transfer completes (manager only) */
     gpu_device->mem_evict_in_flight += parsec_gpu_copy_footprint(gpu_device, gpu_copy);
+    gpu_device->mem_evict_in_flight_copies++;
     parsec_atomic_unlock( &gpu_copy->original->lock );
     PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "D2H[%d:%s] task %p:\tdata %d -> %p [%p] readers %d",
                          gpu_device->super.device_index, gpu_device->super.name, (void*)*d2h_task,
@@ -386,6 +387,7 @@ parsec_gpu_task_t*
 parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
                            parsec_execution_stream_t *es,
                            size_t required_size,
+                           int max_copies,
                            size_t *selected_size)
 {
     parsec_gpu_d2h_task_t *d2h_task = NULL;
@@ -395,11 +397,11 @@ parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device,
 
     /* Find data copies that have no pending users on the GPU, and can be safely
      * moved back to main memory. Stop once they hold at least required_size bytes
-     * of device memory. */
+     * of device memory, or are max_copies. */
     /* One local per flow holds the version being written back, on top of the
      * one that counts the flows. */
     while( (nb_cleaned < parsec_gpu_d2h_max_flows) && (nb_cleaned < MAX_LOCAL_COUNT - 1) &&
-           (_selected < required_size) ) {
+           (nb_cleaned < max_copies) && (_selected < required_size) ) {
         parsec_gpu_data_copy_t *gpu_copy;
 
         /* Break at the end of the list */
@@ -508,6 +510,8 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         gpu_device->super.data_out_to_host += gpu_copy->original->span; /* TODO: not hardcoded, use datatype size */
         assert(gpu_device->mem_evict_in_flight >= parsec_gpu_copy_footprint(gpu_device, gpu_copy));
         gpu_device->mem_evict_in_flight -= parsec_gpu_copy_footprint(gpu_device, gpu_copy);
+        assert(gpu_device->mem_evict_in_flight_copies > 0);
+        gpu_device->mem_evict_in_flight_copies--;
         assert(gpu_copy->readers >= 0);
 
         original = gpu_copy->original;

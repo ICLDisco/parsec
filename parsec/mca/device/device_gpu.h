@@ -446,6 +446,10 @@ struct parsec_device_gpu_module_s {
                                                      *   carrying to the host, from the moment the copies are claimed
                                                      *   (parsec_gpu_create_w2r_task) until the transfer completes
                                                      *   (parsec_gpu_complete_w2r_task). */
+    int32_t                    mem_evict_in_flight_copies; /**< The same, in number of copies: the write-backs on their way,
+                                                         *   whoever asked for them (the eviction, or a task that needs the
+                                                         *   value on the host), bounded for the reactive ones by
+                                                         *   parsec_gpu_d2h_max_flows. */
     uint64_t                   mem_evict_barren_epoch; /**< The value of data_avail_epoch at which a sweep of the clean LRU
                                                          *   for the proactive eviction found nothing it could evict, or
                                                          *   UINT64_MAX. Until the epoch moves, nothing has changed that
@@ -503,6 +507,9 @@ PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_warn_time;
 PARSEC_DECLSPEC extern int32_t parsec_gpu_stall_abort_time;
 PARSEC_DECLSPEC extern int32_t parsec_gpu_mem_evict_upper;
 PARSEC_DECLSPEC extern int32_t parsec_gpu_mem_evict_lower;
+/** The proactive eviction, and the limits it puts on the reactive one, exist only when the
+ * upper threshold is below 100%. At 100% the device behaves as it did before them. */
+#define PARSEC_GPU_MEM_EVICT_ENABLED() (parsec_gpu_mem_evict_upper < 100)
 
 /**
  * Debugging functions.
@@ -529,10 +536,11 @@ int parsec_device_free_workspace(parsec_device_gpu_module_t * gpu_device);
 /**
  * Build a write-back of the owned copies the device can give up, a few at a time.
  * Stops once @p required_size bytes of device memory are claimed (SIZE_MAX takes
- * as many as one task carries); @p selected_size receives what was claimed.
+ * as many as one task carries), or @p max_copies copies are (parsec_gpu_d2h_max_flows
+ * takes as many as one task carries); @p selected_size receives what was claimed.
  */
 parsec_gpu_task_t* parsec_gpu_create_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_execution_stream_t *es,
-                                               size_t required_size, size_t *selected_size);
+                                               size_t required_size, int max_copies, size_t *selected_size);
 /**
  * Build the write-back of one copy that @p gpu_device holds as owner, because
  * somebody asked to see its value on the host. Only the manager of the device

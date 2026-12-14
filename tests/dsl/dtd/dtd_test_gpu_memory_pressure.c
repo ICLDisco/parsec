@@ -251,9 +251,9 @@ int main(int argc, char **argv)
         /* The devices are idle: nothing is on its way to the host, and the adaptive threshold
          * stayed within what the parameters allow. */
         parsec_device_gpu_module_t *gpu_device = (parsec_device_gpu_module_t *)device;
-        if( 0 != gpu_device->mem_evict_in_flight ) {
-            printf("device %u still counts %zu bytes of write-back in flight although it is idle\n",
-                   dev_index, gpu_device->mem_evict_in_flight);
+        if( (0 != gpu_device->mem_evict_in_flight_copies) || (0 != gpu_device->mem_evict_in_flight) ) {
+            printf("device %u still counts %d copies (%zu bytes) of write-back in flight although it is idle\n",
+                   dev_index, gpu_device->mem_evict_in_flight_copies, gpu_device->mem_evict_in_flight);
             scenario_missed = 1;
         }
         if( (gpu_device->mem_evict_threshold < parsec_gpu_mem_evict_lower) ||
