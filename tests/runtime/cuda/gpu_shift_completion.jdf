@@ -10,7 +10,8 @@ extern "C" %{
  * release of the dependencies, which may reach the network) scheduled as a
  * task of its own, once the device is done with the body and the data. No DSL
  * sets the flag yet, so the test sets it on the GPU chores of PRODUCE and
- * CONSUME after the taskpool is created.
+ * CONSUME after the taskpool is created. With -m it does not, and relies on
+ * the MCA parameter device_shift_completion, that does it for every task.
  *
  * PRODUCE runs on the GPU and has two successors: CONSUME, on the GPU, and
  * OBSERVE, which only has a CPU body. The second one makes the device push the
@@ -22,10 +23,9 @@ extern "C" %{
  * The test wraps the completion of the two GPU classes to check that it was
  * entered by a task already in the COMPLETE state, which is how a shifted
  * completion arrives (a completion run by the device is entered before that
- * state). It then checks the data on the host, that CONSUME got the copy from
- * the device, and that the device kept no copy alive (the runtime reports the
- * ones left at the end). The result is the exit code, and without a CUDA device
- * the test reports a skip.
+ * state). It then checks the data on the host and that CONSUME got the copy
+ * from the device. The result is the exit code, and without a CUDA device the
+ * test reports a skip.
  */
 
 #include "parsec/parsec_config.h"
@@ -70,6 +70,8 @@ static int count_completion(parsec_execution_stream_t *es, parsec_task_t *task)
 }
 
 /* Ask for the completion of the GPU chores of a class to be shifted, and watch it */
+static int flag_set_by_mca = 0;  /* -m: the runtime sets the flag, not the test */
+
 static void shift_completion_of(parsec_taskpool_t *taskpool, const char *name, int slot)
 {
     for(uint32_t i = 0; i < taskpool->nb_task_classes; i++) {
@@ -77,7 +79,7 @@ static void shift_completion_of(parsec_taskpool_t *taskpool, const char *name, i
         if( 0 != strcmp(task_class->name, name) ) continue;
         for(__parsec_chore_t *chore = (__parsec_chore_t*)task_class->incarnations;
             PARSEC_DEV_NONE != chore->type; chore++) {
-            if( PARSEC_DEV_IS_GPU(chore->type & ~PARSEC_DEV_CHORE_ALLOW_BATCH) )
+            if( !flag_set_by_mca && PARSEC_DEV_IS_GPU(chore->type & ~PARSEC_DEV_CHORE_ALLOW_BATCH) )
                 chore->flags |= PARSEC_CHORE_FLAG_SHIFT_COMPLETION;
         }
         gpu_class[slot] = task_class;
@@ -157,6 +159,14 @@ int main(int argc, char **argv)
     parsec_matrix_block_cyclic_t descA;
     parsec_gpu_shift_completion_taskpool_t *taskpool;
     int rank = 0, world = 1, nb_tiles = 64, rc, errors = 0;
+
+    for( int i = 1; i < argc; i++ ) {
+        if( 0 != strcmp(argv[i], "-m") ) continue;
+        flag_set_by_mca = 1;
+        memmove(&argv[i], &argv[i+1], (argc - i) * sizeof(char*));  /* with the NULL */
+        argc--;
+        break;
+    }
 
     /* One device, and an engine that cannot send from it */
     parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);

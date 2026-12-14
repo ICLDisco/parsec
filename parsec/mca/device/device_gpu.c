@@ -6885,17 +6885,17 @@ parsec_device_watch_stall( parsec_device_gpu_module_t *gpu_device )
 /**
  * The completion of the task is to be run by a worker thread, not by the
  * manager of the device: the DSL asked for it in the incarnation the task runs
- * (PARSEC_CHORE_FLAG_SHIFT_COMPLETION). A task that cannot be handed over
+ * (PARSEC_CHORE_FLAG_SHIFT_COMPLETION), or the user for every task
+ * (the device_shift_completion MCA parameter). A task that cannot be handed over
  * (see parsec_device_task_hand_over_held_data_out()) completes here, as any
  * other.
  */
-static bool shift_completed_task(parsec_device_gpu_module_t* gpu_device, parsec_gpu_task_t* gpu_task)
+static bool shift_completed_task(parsec_gpu_task_t* gpu_task)
 {
     parsec_task_t* this_task = gpu_task->ec;
     const __parsec_chore_t *chore = &this_task->task_class->incarnations[this_task->selected_chore];
 
-    (void)gpu_device;
-    return (bool)(chore->flags & PARSEC_CHORE_FLAG_SHIFT_COMPLETION) &&
+    return (bool)((chore->flags | parsec_device_default_chore_flags) & PARSEC_CHORE_FLAG_SHIFT_COMPLETION) &&
            parsec_device_task_hand_over_held_data_out(gpu_task);
 }
 
@@ -7360,7 +7360,7 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
             iter->ec = NULL;
         } else {
             parsec_device_kernel_epilog( gpu_device, iter );
-            if( shift_completed_task(gpu_device, iter) ) {
+            if( shift_completed_task(iter) ) {
                 /* The completion discovers the successors, and can reach the network:
                  * a worker thread runs it, the manager goes on with the device. Each
                  * task of the ring is shifted on its own, after its own epilog. The
