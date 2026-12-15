@@ -119,8 +119,11 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     if( NULL == local->arena ) {
         parsec_fatal("Data reshaping requires an arena to allocate the reshaped copy from");
     }
-    reshape_data = parsec_arena_get_new_copy(local->arena, local->to.count, 0 /* default device */,
-                                             local->to.datatype);
+    /* The shape sets the arena, the datatype, the count and the displacement of
+     * the destination independently, so its count is not a number of arena
+     * elements: size the copy the way the receive of a remote reshaped copy is. */
+    reshape_data = parsec_arena_get_new_copy(local->arena, parsec_dep_type_arena_count(local->arena, &local->to),
+                                             0 /* default device */, local->to.datatype);
     if( NULL == reshape_data ) {
         parsec_fatal("Unable to allocate the copy that receives the reshaped data");
     }
