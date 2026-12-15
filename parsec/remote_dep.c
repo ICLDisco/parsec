@@ -99,6 +99,30 @@ size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const par
     return (0 == count) ? 1 : count;
 }
 
+static volatile int64_t parsec_remote_dep_statistics[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which)
+{
+    parsec_atomic_fetch_inc_int64(&parsec_remote_dep_statistics[which]);
+}
+
+void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT])
+{
+    for(int i = 0; i < PARSEC_REMOTE_DEP_STAT_COUNT; i++)
+        stats[i] = (uint64_t)parsec_remote_dep_statistics[i];
+}
+
+void parsec_remote_dep_print_statistics(parsec_context_t* context)
+{
+    uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+    parsec_remote_dep_get_statistics(stats);
+    (void)context;
+    parsec_inform("remote data received: %"PRIu64" versions in the memory of the data collection, "
+                  "%"PRIu64" in a new copy",
+                  stats[PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE], stats[PARSEC_REMOTE_DEP_STAT_RECV_COPIED]);
+}
+
 #ifdef DISTRIBUTED
 
 /* comm_yield mode: see valid values in the corresponding mca_register */
@@ -399,30 +423,6 @@ int parsec_remote_dep_reconfigure(parsec_context_t* context)
     if(context->nb_nodes > 1)
         context->remote_dep_fw_mask_sizeof = ((context->nb_nodes + 31) / 32) * sizeof(uint32_t);
     return PARSEC_SUCCESS;
-}
-
-static volatile int64_t parsec_remote_dep_statistics[PARSEC_REMOTE_DEP_STAT_COUNT];
-
-void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which)
-{
-    parsec_atomic_fetch_inc_int64(&parsec_remote_dep_statistics[which]);
-}
-
-void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT])
-{
-    for(int i = 0; i < PARSEC_REMOTE_DEP_STAT_COUNT; i++)
-        stats[i] = (uint64_t)parsec_remote_dep_statistics[i];
-}
-
-void parsec_remote_dep_print_statistics(parsec_context_t* context)
-{
-    uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT];
-
-    parsec_remote_dep_get_statistics(stats);
-    (void)context;
-    parsec_inform("remote data received: %"PRIu64" versions in the memory of the data collection, "
-                  "%"PRIu64" in a new copy",
-                  stats[PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE], stats[PARSEC_REMOTE_DEP_STAT_RECV_COPIED]);
 }
 
 int parsec_remote_dep_fini(parsec_context_t* context)

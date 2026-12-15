@@ -559,6 +559,23 @@ static inline void parsec_dep_wire_receive(parsec_dep_wire_description_t *wire,
 }
 extern int parsec_param_comm_thread_multiple;
 
+/**
+ * What the runtime counts about the data it receives from other processes,
+ * whatever the DSL: every received version of a data goes in the memory of its
+ * data collection (in place, which only DTD does, and only for the owner) or in
+ * a new copy. The counts are for the process, since it started.
+ */
+typedef enum parsec_remote_dep_statistic_e {
+    PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE = 0,  /**< received in the memory of the data collection */
+    PARSEC_REMOTE_DEP_STAT_RECV_COPIED,        /**< received in a new copy */
+    PARSEC_REMOTE_DEP_STAT_COUNT
+} parsec_remote_dep_statistic_t;
+
+PARSEC_DECLSPEC void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which);
+PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT]);
+/** Print the statistics of the remote dependencies of this process */
+PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
+
 #ifdef DISTRIBUTED
 
 typedef struct {
@@ -586,22 +603,6 @@ int remote_dep_dequeue_nothread_progress(parsec_execution_stream_t* es, int cycl
 /* This returns the deps to the freelist, no use counter */
 void remote_deps_free(parsec_remote_deps_t* deps);
 
-/**
- * What the runtime counts about the data it receives from other processes,
- * whatever the DSL: every received version of a data goes in the memory of its
- * data collection (in place, which only DTD does, and only for the owner) or in
- * a new copy. The counts are for the process, since it started.
- */
-typedef enum parsec_remote_dep_statistic_e {
-    PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE = 0,  /**< received in the memory of the data collection */
-    PARSEC_REMOTE_DEP_STAT_RECV_COPIED,        /**< received in a new copy */
-    PARSEC_REMOTE_DEP_STAT_COUNT
-} parsec_remote_dep_statistic_t;
-
-PARSEC_DECLSPEC void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which);
-PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT]);
-/** Print the statistics of the remote dependencies of this process */
-PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
 
 int parsec_remote_dep_init(parsec_context_t* context);
 int parsec_remote_dep_fini(parsec_context_t* context);
