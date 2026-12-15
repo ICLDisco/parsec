@@ -258,6 +258,33 @@ parsec_device_task_drop_held_data_out(parsec_gpu_task_t *gpu_task)
     }
 }
 
+/* The completion of the task is run by another thread, once the device is done
+ * with the wrapper: the copies the device holds for it are to be let go of by
+ * that completion, which hands them to the successors, not by the wrapper.
+ * They stay with the task (held_output_mask), and are the copies the task has as
+ * outputs. A task whose output is not the copy held for it (the output was
+ * replaced by the host copy) cannot be handed over: it is left as it is, and
+ * the caller completes it. */
+static inline int
+parsec_device_task_hand_over_held_data_out(parsec_gpu_task_t *gpu_task)
+{
+    parsec_task_t *task = gpu_task->ec;
+    uint32_t held = gpu_task->data_out_held;
+
+    for( uint32_t flow_index = 0; held >> flow_index; flow_index++ ) {
+        if( !((1U << flow_index) & held) ) continue;
+        if( gpu_task->flow_info[flow_index].held_out != task->data[flow_index].data_out )
+            return 0;
+    }
+    assert( 0 == task->held_output_mask );
+    task->held_output_mask = held;
+    gpu_task->data_out_held = 0;
+    for( uint32_t flow_index = 0; held >> flow_index; flow_index++ ) {
+        if( (1U << flow_index) & held ) gpu_task->flow_info[flow_index].held_out = NULL;
+    }
+    return 1;
+}
+
 static void parsec_device_task_t_destructor(parsec_gpu_task_t *gpu_task)
 {
     if( (0 != gpu_task->data_out_held) && (NULL != gpu_task->flow_info) )
@@ -2569,8 +2596,11 @@ void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
     if( NULL == copy ) return;
     device = parsec_mca_device_get(copy->device_index);
     if( (NULL == device) || !PARSEC_DEV_IS_GPU(device->type) ) {
-        (void)parsec_atomic_fetch_dec_int32(&copy->readers);
-        assert(copy->readers >= 0);
+        /* Judge the count this release left, not the one a later look finds:
+         * the moment it reaches zero a writeback may take the mirror, which
+         * sets it far below. */
+        int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+        assert(previous_readers >= 1); (void)previous_readers;
         return;
     }
     /* Whoever reaches here manages no device: a task body and the
@@ -6878,6 +6908,23 @@ parsec_device_watch_stall( parsec_device_gpu_module_t *gpu_device )
 }
 
 /**
+ * The completion of the task is to be run by a worker thread, not by the
+ * manager of the device: the DSL asked for it in the incarnation the task runs
+ * (PARSEC_CHORE_FLAG_SHIFT_COMPLETION), or the user for every task
+ * (the device_shift_completion MCA parameter). A task that cannot be handed over
+ * (see parsec_device_task_hand_over_held_data_out()) completes here, as any
+ * other.
+ */
+static bool shift_completed_task(parsec_gpu_task_t* gpu_task)
+{
+    parsec_task_t* this_task = gpu_task->ec;
+    const __parsec_chore_t *chore = &this_task->task_class->incarnations[this_task->selected_chore];
+
+    return (bool)((chore->flags | parsec_device_default_chore_flags) & PARSEC_CHORE_FLAG_SHIFT_COMPLETION) &&
+           parsec_device_task_hand_over_held_data_out(gpu_task);
+}
+
+/**
  * This version is based on 4 streams: one for transfers from the memory to
  * the GPU, 2 for kernel executions and one for transfers from the GPU into
  * the main memory. The synchronization on each stream is based on GPU events,
@@ -7338,18 +7385,39 @@ parsec_device_kernel_scheduler( parsec_device_module_t *module,
             iter->ec = NULL;
         } else {
             parsec_device_kernel_epilog( gpu_device, iter );
-            __parsec_complete_execution( es, iter->ec );
-            /* The successors have their own reference by now. */
-            parsec_device_task_drop_held_data_out(iter);
-            /* A completion callback may have run a nested scheduling loop,
-             * which lets the stream hold decrements again. */
-            parsec_taskpool_nb_tasks_stop_deferring(es);
-            /* Completing a GPU task can reserve one newly enabled successor in this
-             * manager's private next_task slot. The manager does not return to normal
-             * task selection while GPU work remains, so make that successor stealable.
-             */
-            rc = __parsec_schedule_flush_private(es);
-            assert(PARSEC_SUCCESS == rc);
+            if( shift_completed_task(iter) ) {
+                /* The completion discovers the successors, and can reach the network:
+                 * a worker thread runs it, the manager goes on with the device. Each
+                 * task of the ring is shifted on its own, after its own epilog. The
+                 * outputs held for it are handed over with it. */
+                parsec_task_t *shifted = iter->ec;
+
+                PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,  "GPU[%d:%s]:\tCompletion of %s shifted to a worker thread",
+                                     gpu_device->super.device_index, gpu_device->super.name,
+                                     parsec_task_snprintf(tmp, MAX_TASK_STRLEN, shifted));
+                iter->ec = NULL;  /* the task is not ours once it is scheduled */
+                shifted->status = PARSEC_TASK_STATUS_COMPLETE;
+                PARSEC_LIST_ITEM_SINGLETON(shifted);
+                __parsec_schedule(es, shifted, 1);
+                /* The task may be reserved in the private next_task slot of this
+                 * manager, which does not return to normal task selection while GPU
+                 * work remains: make it stealable. */
+                rc = __parsec_schedule_flush_private(es);
+                assert(PARSEC_SUCCESS == rc);
+            } else {
+                __parsec_complete_execution( es, iter->ec );
+                /* The successors have their own reference by now. */
+                parsec_device_task_drop_held_data_out(iter);
+                /* A completion callback may have run a nested scheduling loop,
+                 * which lets the stream hold decrements again. */
+                parsec_taskpool_nb_tasks_stop_deferring(es);
+                /* Completing a GPU task can reserve one newly enabled successor in this
+                 * manager's private next_task slot. The manager does not return to normal
+                 * task selection while GPU work remains, so make that successor stealable.
+                 */
+                rc = __parsec_schedule_flush_private(es);
+                assert(PARSEC_SUCCESS == rc);
+            }
             gpu_device->super.executed_tasks++;
         }
         parsec_gpu_task_ring_append(&release_ring, iter);

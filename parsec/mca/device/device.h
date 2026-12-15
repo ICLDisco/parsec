@@ -241,6 +241,14 @@ extern int parsec_device_output;
  */
 extern int parsec_device_skip_empty_events;
 /**
+ * The chore flags (PARSEC_CHORE_FLAG_*) every chore run by an accelerator has
+ * on top of its own. The MCA parameter device_shift_completion sets
+ * PARSEC_CHORE_FLAG_SHIFT_COMPLETION here, which makes all the tasks of all the
+ * DSLs have their completion run by a worker thread rather than by the manager
+ * of the device, instead of starting from PARSEC_CHORE_FLAG_NONE.
+ */
+extern int parsec_device_default_chore_flags;
+/**
  * Whether some accelerator of this process is unable to read the memory of
  * another one. When that is the case, a copy that lives on a single
  * accelerator is not reachable from everywhere, and the host copy is the only

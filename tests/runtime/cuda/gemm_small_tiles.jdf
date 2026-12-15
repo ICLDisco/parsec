@@ -1,0 +1,201 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * A tiled GEMM, C += A * B, on tiles small enough for the work of the GPU manager
+ * to be bound by the management itself: the kernels are short, so there is always
+ * a task to take in, to launch, or to complete. Every GEMM(m, n, k) is a task, the
+ * ones that share a tile of C are chained along k, and the chains are independent.
+ *
+ * This is the case for --mca device_shift_completion 1: the completion of a task
+ * (the release of the dependencies) is time the manager does not spend feeding the
+ * device, and a worker thread can do it instead. The test checks the result, and
+ * reports the time of the run and the rate of the GEMM, so the two modes can be
+ * compared (the CPU incarnation is only there for builds without a GPU).
+ *
+ * Options: -b the size of the tiles, -m -n -k the number of tiles of C and of A
+ * along k. Everything after "--" is for PaRSEC.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/utils/mca_param.h"
+#include "tests/tests_runtime.h"
+
+#include "parsec/data_distribution.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+
+#include <assert.h>
+#include <getopt.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include "parsec/mca/device/cuda/device_cuda_internal.h"
+#include <cublas.h>
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+
+typedef void (*cublas_dgemm_t) ( char TRANSA, char TRANSB, int m, int n, int k,
+                                 double alpha, double *d_A, int lda,
+                                 double *d_B, int ldb,
+                                 double beta,  double *d_C, int ldc );
+%}
+
+descA [type = "parsec_matrix_block_cyclic_t *"]
+descB [type = "parsec_matrix_block_cyclic_t *"]
+descC [type = "parsec_matrix_block_cyclic_t *"]
+
+GEMM(m, n, k)
+
+m = 0 .. descC->super.mt-1
+n = 0 .. descC->super.nt-1
+k = 0 .. descA->super.nt-1
+
+: descC(m, n)
+
+READ A <- descA(m, k)
+READ B <- descB(k, n)
+RW   C <- (0 == k) ? descC(m, n) : C GEMM(m, n, k-1)
+       -> (descA->super.nt-1 == k) ? descC(m, n) : C GEMM(m, n, k+1)
+
+BODY [type=CUDA
+      dyld=cublasDgemm dyldtype=cublas_dgemm_t]
+{
+    cublasStatus_t status;
+    cublasSetKernelStream( parsec_body.stream );
+    parsec_body.dyld_fn( 'N', 'N',
+                         descC->super.mb, descC->super.nb, descA->super.nb,
+                         1.0, (double*)A, descA->super.mb,
+                         (double*)B, descB->super.mb,
+                         1.0, (double*)C, descC->super.mb );
+    status = cublasGetError();
+    PARSEC_CUDA_CHECK_ERROR( "cublasDgemm", status,
+                            {return PARSEC_HOOK_RETURN_ERROR;} );
+}
+END
+
+BODY
+{
+    const int mb = descC->super.mb, nb = descC->super.nb, kb = descA->super.nb;
+    for(int j = 0; j < nb; j++)
+        for(int l = 0; l < kb; l++)
+            for(int i = 0; i < mb; i++)
+                ((double*)C)[j*mb + i] += ((double*)A)[l*mb + i] * ((double*)B)[j*kb + l];
+}
+END
+
+extern "C" %{
+
+static void init_tiles(parsec_matrix_block_cyclic_t *desc, double value)
+{
+    for(size_t i = 0; i < (size_t)desc->super.nb_local_tiles * desc->super.bsiz; i++)
+        ((double*)desc->mat)[i] = value;
+}
+
+static void create_matrix(parsec_matrix_block_cyclic_t *desc, int rank, int tile_size,
+                          int nb_tile_rows, int nb_tile_cols, const char *key, double value)
+{
+    parsec_matrix_block_cyclic_init(desc, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    tile_size, tile_size,
+                                    nb_tile_rows * tile_size, nb_tile_cols * tile_size,
+                                    0, 0,
+                                    nb_tile_rows * tile_size, nb_tile_cols * tile_size,
+                                    1, 1, 1, 1, 0, 0);
+    desc->mat = parsec_data_allocate((size_t)desc->super.nb_local_tiles *
+                                     (size_t)desc->super.bsiz * sizeof(double));
+    assert(NULL != desc->mat);
+    parsec_data_collection_set_key((parsec_data_collection_t*)desc, key);
+    (void)key;
+    init_tiles(desc, value);
+}
+
+static void destroy_matrix(parsec_matrix_block_cyclic_t *desc)
+{
+    parsec_data_free(desc->mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)desc);
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA, descB, descC;
+    parsec_gemm_small_tiles_taskpool_t *taskpool;
+    int tile_size = 32, mt = 16, nt = 16, kt = 16;
+    int rank = 0, world = 1, rc, ch, errors = 0;
+    struct timeval start, end;
+
+    while( -1 != (ch = getopt(argc, argv, "b:m:n:k:")) ) {
+        switch( ch ) {
+        case 'b': tile_size = atoi(optarg); break;
+        case 'm': mt = atoi(optarg); break;
+        case 'n': nt = atoi(optarg); break;
+        case 'k': kt = atoi(optarg); break;
+        default: return EXIT_FAILURE;
+        }
+    }
+    /* What is left is for PaRSEC */
+    for(int i = 1; i <= argc - optind; i++) argv[i] = argv[optind + i - 1];
+    argc = argc - optind + 1;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    create_matrix(&descA, rank, tile_size, mt, kt, "gemm-A", 1.0);
+    create_matrix(&descB, rank, tile_size, kt, nt, "gemm-B", 2.0);
+    create_matrix(&descC, rank, tile_size, mt, nt, "gemm-C", 0.0);
+
+    taskpool = parsec_gemm_small_tiles_new(&descA, &descB, &descC);
+    assert(NULL != taskpool);
+    parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_gemm_small_tiles_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, tile_size);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    gettimeofday(&start, NULL);
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    gettimeofday(&end, NULL);
+
+    /* Every element of C is the sum, over k, of a row of ones with a column of twos */
+    for(int tile = 0; tile < mt * nt; tile++) {
+        parsec_data_t *tile_data = descC.super.super.data_of((parsec_data_collection_t*)&descC,
+                                                             tile % mt, tile / mt);
+        const double *data = (const double*)tile_data->device_copies[0]->device_private;
+        const double expected = 2.0 * tile_size * kt;
+        for(size_t i = 0; i < (size_t)tile_size * tile_size; i++) {
+            if( data[i] != expected ) {
+                fprintf(stderr, "TEST FAILED: tile (%d, %d) has %g at %zu instead of %g\n",
+                        tile % mt, tile / mt, data[i], i, expected);
+                errors++;
+                break;
+            }
+        }
+    }
+
+    {
+        double seconds = (double)(end.tv_sec - start.tv_sec) + 1e-6 * (double)(end.tv_usec - start.tv_usec);
+        double flops = 2.0 * (double)mt * nt * kt * tile_size * tile_size * tile_size;
+        printf("GEMM %dx%dx%d tiles of %d: %d tasks in %.3f s, %.0f tasks/s, %.2f GFlop/s\n",
+               mt, nt, kt, tile_size, mt * nt * kt, seconds, mt * nt * kt / seconds, flops / seconds / 1e9);
+    }
+
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gemm_small_tiles_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    destroy_matrix(&descA);
+    destroy_matrix(&descB);
+    destroy_matrix(&descC);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

@@ -633,6 +633,8 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
                                  parsec_task_t *task )
 {
     int rc = 0;
+    uint32_t held_mask;
+    parsec_data_copy_t *held_outputs[MAX_PARAM_COUNT];
 
     /* complete execution PINS event includes the preparation of the
      * output and the and the call to complete_execution.
@@ -643,6 +645,19 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
      && PARSEC_DEV_IS_GPU(task->selected_device->type) /* load not counted on CPU devices, see the task_load add comment */ ) {
         parsec_atomic_fetch_add_int64(&task->selected_device->device_load, -task->load);
         assert(task->selected_device->device_load >= 0);
+    }
+
+    /* The outputs a device kept alive for this completion: the successors have
+     * their own reference once it has run. The copies are taken now, as the
+     * preparation of the outputs, and then the completion, may replace the ones
+     * the task has with others (the host copy, for a flow that leaves the
+     * device), which are not the ones held. */
+    held_mask = task->held_output_mask;
+    if( 0 != held_mask ) {
+        task->held_output_mask = 0;
+        for( int i = 0; held_mask >> i; i++ ) {
+            if( (1U << i) & held_mask ) held_outputs[i] = task->data[i].data_out;
+        }
     }
 
     if( NULL != task->task_class->prepare_output ) {
@@ -669,6 +684,11 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
 
     /* Release the execution context */
     (void)task->task_class->release_task( es, task );
+
+    /* The successors have their own reference by now (the task is gone too) */
+    for( int i = 0; held_mask >> i; i++ ) {
+        if( (1U << i) & held_mask ) PARSEC_DATA_COPY_RELEASE(held_outputs[i]);
+    }
 
     PARSEC_PINS(es, COMPLETE_EXEC_END, task);
 

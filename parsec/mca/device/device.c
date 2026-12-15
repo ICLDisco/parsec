@@ -67,6 +67,7 @@ static int parsec_device_load_balance_allow_cpu = 0;
  * necessary (enabled by default).
  */
 int parsec_device_skip_empty_events = 1;
+int parsec_device_default_chore_flags = PARSEC_CHORE_FLAG_NONE;
 int parsec_device_peer_mesh_incomplete = 0;
 
 int parsec_device_host_copy_take_reader(parsec_data_copy_t *copy)
@@ -98,8 +99,8 @@ int parsec_device_data_copy_pin_reader(parsec_data_copy_t *copy)
 void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
 {
     if( NULL == copy ) return;
-    (void)parsec_atomic_fetch_dec_int32(&copy->readers);
-    assert(copy->readers >= 0);
+    int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+    assert(previous_readers >= 1); (void)previous_readers;
 }
 int parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy)
 {
@@ -460,7 +461,7 @@ int parsec_mca_device_init(parsec_context_t* context)
 #if defined(PARSEC_PROF_TRACE)
     char modules_activated_str[1024] = "";
 #endif  /* defined(PARSEC_PROF_TRACE) */
-    int i, j, rc, priority;
+    int i, j, rc, priority, shift_completion_index = -1, shift_completion = 0;
 
     PARSEC_OBJ_CONSTRUCT(&parsec_per_device_infos, parsec_info_t);
     PARSEC_OBJ_CONSTRUCT(&parsec_per_stream_infos, parsec_info_t);
@@ -503,6 +504,12 @@ int parsec_mca_device_init(parsec_context_t* context)
                                         false, !parsec_device_enable_batching,
                                         parsec_device_enable_batching,
                                         &parsec_device_enable_batching);
+    shift_completion_index =
+        parsec_mca_param_reg_int_name("device", "shift_completion",
+                                      "Have the completion of every task run on an accelerator (the release "
+                                      "of its dependencies, which may reach the network) done by a worker "
+                                      "thread instead of the thread that manages the device (disabled)",
+                                      false, false, 0, NULL);
     if( 0 < (rc = parsec_mca_param_find("device", NULL, "load_balance_skew")) ) {
         parsec_mca_param_lookup_int(rc, &parsec_device_load_balance_skew);
     }
@@ -524,6 +531,13 @@ int parsec_mca_device_init(parsec_context_t* context)
     parsec_mca_overlay_destroy(&context->overlay);
     (void)parsec_mca_overlay_create(context->user_config, "the context", 0, &context->overlay);
     parsec_device_init_overlay = context->overlay;
+
+    /* The flags every chore run by an accelerator has, on top of its own: the first context decides */
+    if( (shift_completion_index >= 0) &&
+        (PARSEC_SUCCESS == parsec_mca_device_lookup_int(shift_completion_index, &shift_completion)) &&
+        shift_completion ) {
+        parsec_device_default_chore_flags |= PARSEC_CHORE_FLAG_SHIFT_COMPLETION;
+    }
 
     parsec_device_list = mca_components_get_user_selection_in(context->overlay, "device");
 

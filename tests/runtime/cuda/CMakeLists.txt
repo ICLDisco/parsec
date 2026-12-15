@@ -44,6 +44,12 @@ if(PARSEC_HAVE_CUDA)
     target_ptg_sources(stress PRIVATE "stress.jdf")
     target_link_libraries(stress PRIVATE CUDA::cublas)
 
+    # A GEMM on tiles so small that the manager of the device is the bottleneck
+    parsec_addtest_executable(C gemm_small_tiles)
+    target_include_directories(gemm_small_tiles PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_sources(gemm_small_tiles PRIVATE "gemm_small_tiles.jdf")
+    target_link_libraries(gemm_small_tiles PRIVATE tests_runtime_common CUDA::cublas)
+
     parsec_addtest_executable(C new_staging)
     target_include_directories(new_staging PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
     target_ptg_sources(new_staging PRIVATE "new_staging.jdf")
@@ -96,6 +102,12 @@ if(PARSEC_HAVE_CUDA)
   target_include_directories(gpu_output_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
   target_ptg_sources(gpu_output_copy PRIVATE "gpu_output_copy.jdf")
   target_link_libraries(gpu_output_copy PRIVATE tests_runtime_common)
+
+  # The completion of a GPU task run by a worker thread instead of the device
+  parsec_addtest_executable(C gpu_shift_completion)
+  target_include_directories(gpu_shift_completion PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_shift_completion PRIVATE "gpu_shift_completion.jdf")
+  target_link_libraries(gpu_shift_completion PRIVATE tests_runtime_common)
 
   # A flow that reads and writes data the runtime creates: RW <- NEW
   parsec_addtest_executable(C gpu_rw_new)

@@ -357,9 +357,11 @@ static int complete_hook(parsec_execution_stream_t *es,
 
 static __parsec_chore_t __parsec_map_operator_chores[] = {
     { .type     = PARSEC_DEV_CPU,
+      .flags    = PARSEC_CHORE_FLAG_NONE,
       .evaluate = NULL,
       .hook     = hook_of },
     { .type     = PARSEC_DEV_NONE,
+      .flags    = PARSEC_CHORE_FLAG_NONE,
       .evaluate = NULL,
       .hook     = NULL },
 };

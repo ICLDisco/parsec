@@ -1,0 +1,241 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * The completion of a GPU task run by a worker thread, not by the device.
+ *
+ * A chore flagged PARSEC_CHORE_FLAG_SHIFT_COMPLETION has its completion (the
+ * release of the dependencies, which may reach the network) scheduled as a
+ * task of its own, once the device is done with the body and the data. No DSL
+ * sets the flag yet, so the test sets it on the GPU chores of PRODUCE and
+ * CONSUME after the taskpool is created. With -m it does not, and relies on
+ * the MCA parameter device_shift_completion, that does it for every task.
+ *
+ * PRODUCE runs on the GPU and has two successors: CONSUME, on the GPU, and
+ * OBSERVE, which only has a CPU body. The second one makes the device push the
+ * tile back to the host, and the device keeps the output of PRODUCE alive until
+ * its completion has run: the hold has to travel with the shifted completion.
+ * The communication engine cannot send from device memory in this test
+ * (--mca runtime_comm_use_device_types ^gpu), so the pushout is a real copy.
+ *
+ * The test wraps the completion of the two GPU classes to check that it was
+ * entered by a task already in the COMPLETE state, which is how a shifted
+ * completion arrives (a completion run by the device is entered before that
+ * state). It then checks the data on the host and that CONSUME got the copy
+ * from the device. The result is the exit code, and without a CUDA device the
+ * test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cuda_runtime.h>
+
+#define TILE_NB 64
+
+/* Tiles whose input of CONSUME was not on a device, and tiles OBSERVE found wrong */
+static volatile int consume_on_host = 0;
+static volatile int observe_wrong   = 0;
+
+/* Completions of the GPU classes, and how many came in already in the COMPLETE state */
+#define NB_GPU_CLASSES 2
+static volatile int completions[NB_GPU_CLASSES];
+static volatile int completions_shifted[NB_GPU_CLASSES];
+static parsec_hook_t *completion_of_class[NB_GPU_CLASSES];
+static const parsec_task_class_t *gpu_class[NB_GPU_CLASSES];
+
+static int count_completion(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    for(int i = 0; i < NB_GPU_CLASSES; i++) {
+        if( task->task_class != gpu_class[i] ) continue;
+        __atomic_fetch_add(&completions[i], 1, __ATOMIC_RELAXED);
+        if( PARSEC_TASK_STATUS_COMPLETE == task->status )
+            __atomic_fetch_add(&completions_shifted[i], 1, __ATOMIC_RELAXED);
+        return completion_of_class[i](es, task);
+    }
+    assert(0);
+    return PARSEC_HOOK_RETURN_ERROR;
+}
+
+/* Ask for the completion of the GPU chores of a class to be shifted, and watch it */
+static int flag_set_by_mca = 0;  /* -m: the runtime sets the flag, not the test */
+
+static void shift_completion_of(parsec_taskpool_t *taskpool, const char *name, int slot)
+{
+    for(uint32_t i = 0; i < taskpool->nb_task_classes; i++) {
+        parsec_task_class_t *task_class = (parsec_task_class_t*)taskpool->task_classes_array[i];
+        if( 0 != strcmp(task_class->name, name) ) continue;
+        for(__parsec_chore_t *chore = (__parsec_chore_t*)task_class->incarnations;
+            PARSEC_DEV_NONE != chore->type; chore++) {
+            if( !flag_set_by_mca && PARSEC_DEV_IS_GPU(chore->type & ~PARSEC_DEV_CHORE_ALLOW_BATCH) )
+                chore->flags |= PARSEC_CHORE_FLAG_SHIFT_COMPLETION;
+        }
+        gpu_class[slot] = task_class;
+        completion_of_class[slot] = task_class->complete_execution;
+        task_class->complete_execution = count_completion;
+        return;
+    }
+    assert(0);
+}
+
+%}
+
+descA [type = "parsec_matrix_block_cyclic_t*"]
+
+PRODUCE(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> A CONSUME(k)
+     -> A OBSERVE(k)
+
+BODY [type=CUDA]
+{
+    cudaError_t status = cudaMemsetAsync(A, k + 1,
+                                         (size_t)descA->super.bsiz * sizeof(double),
+                                         parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+CONSUME(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+READ A <- A PRODUCE(k)
+
+BODY [type=CUDA]
+{
+    if( !parsec_mca_device_is_gpu(this_task->data._f_A.data_in->device_index) ) {
+        __atomic_fetch_add(&consume_on_host, 1, __ATOMIC_RELAXED);
+    }
+}
+END
+
+OBSERVE(k)
+
+k = 0 .. descA->super.nt-1
+
+: descA(0, k)
+
+READ A <- A PRODUCE(k)
+
+BODY
+{
+    const unsigned char *tile = (const unsigned char*)A;
+    for(size_t i = 0; i < (size_t)descA->super.bsiz * sizeof(double); i++) {
+        if( tile[i] != (unsigned char)(k + 1) ) {
+            __atomic_fetch_add(&observe_wrong, 1, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+}
+END
+
+extern "C" %{
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_gpu_shift_completion_taskpool_t *taskpool;
+    int rank = 0, world = 1, nb_tiles = 64, rc, errors = 0;
+
+    for( int i = 1; i < argc; i++ ) {
+        if( 0 != strcmp(argv[i], "-m") ) continue;
+        flag_set_by_mca = 1;
+        memmove(&argv[i], &argv[i+1], (argc - i) * sizeof(char*));  /* with the NULL */
+        argc--;
+        break;
+    }
+
+    /* One device, and an engine that cannot send from it */
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+    parsec_setenv_mca_param("runtime_comm_use_device_types", "^gpu", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, nb_tiles * TILE_NB,
+                                    0, 0, TILE_NB, nb_tiles * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz * sizeof(double));
+    assert(NULL != descA.mat);
+    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles *
+                         (size_t)descA.super.bsiz * sizeof(double));
+    parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu-shift-completion");
+
+    taskpool = parsec_gpu_shift_completion_new(&descA);
+    assert(NULL != taskpool);
+    parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_gpu_shift_completion_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_NB);
+
+    shift_completion_of((parsec_taskpool_t*)taskpool, "PRODUCE", 0);
+    shift_completion_of((parsec_taskpool_t*)taskpool, "CONSUME", 1);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    if( 0 != observe_wrong ) {
+        fprintf(stderr, "TEST FAILED: %d tile(s) were not current on the host for the CPU task\n", observe_wrong);
+        errors++;
+    }
+    if( 0 != consume_on_host ) {
+        fprintf(stderr, "TEST FAILED: %d of %d GPU tasks got the host copy of an output that is on the device\n",
+                consume_on_host, nb_tiles);
+        errors++;
+    }
+
+    for(int i = 0; i < NB_GPU_CLASSES; i++) {
+        if( nb_tiles != completions[i] || nb_tiles != completions_shifted[i] ) {
+            fprintf(stderr, "TEST FAILED: %d of the %d completions of %s were shifted (%d completed)\n",
+                    completions_shifted[i], nb_tiles, gpu_class[i]->name, completions[i]);
+            errors++;
+        }
+    }
+
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_shift_completion_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

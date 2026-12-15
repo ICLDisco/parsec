@@ -414,8 +414,8 @@ parsec_dtd_deferred_activation_snprintf(char *buffer, size_t size, const parsec_
 }
 
 static const __parsec_chore_t parsec_dtd_deferred_activation_chores[] = {
-    { .type = PARSEC_DEV_CPU, .evaluate = NULL, .hook = parsec_dtd_deferred_activation_hook },
-    { .type = PARSEC_DEV_NONE, .evaluate = NULL, .hook = NULL },
+    { .type = PARSEC_DEV_CPU, .flags = PARSEC_CHORE_FLAG_NONE, .evaluate = NULL, .hook = parsec_dtd_deferred_activation_hook },
+    { .type = PARSEC_DEV_NONE, .flags = PARSEC_CHORE_FLAG_NONE, .evaluate = NULL, .hook = NULL },
 };
 
 static const parsec_task_class_t parsec_dtd_deferred_activation_tc = {
@@ -689,9 +689,11 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     parsec_dtd_task_class_ensure_layout(dtd_tp, data_flush_tc);
     __parsec_chore_t **incarnations = (__parsec_chore_t**)&data_flush_tc->super.incarnations;
     (*incarnations)[0].type = PARSEC_DEV_CPU;
+    (*incarnations)[0].flags = PARSEC_CHORE_FLAG_NONE;
     (*incarnations)[0].hook = parsec_dtd_data_flush_sndrcv;
     data_flush_tc->cpu_func_ptr = parsec_dtd_data_flush_sndrcv;
     (*incarnations)[1].type = PARSEC_DEV_NONE;
+    (*incarnations)[1].flags = PARSEC_CHORE_FLAG_NONE;
 
     parsec_data_collection_init(&dtd_tp->new_tile_dc, dtd_tp->super.context->nb_nodes, dtd_tp->super.context->my_rank);
     dtd_tp->new_tile_dc.data_key = parsec_dtd_tile_new_dc_data_key;
@@ -2619,6 +2621,20 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
             if( parsec_dtd_data_copy_reader_count(copy) > 0 ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
             }
+            /* The engine does not always pin the copy this writer was handed:
+             * it reads the value wherever it is readable, and when the device
+             * gave up the memory of the copy before the message was activated
+             * (an output whose completion runs later than the device's epilog)
+             * that is the host mirror, which a writer on the host overwrites in
+             * place. Wait for the readers of the mirror as well, or the message
+             * is sent with what the writer put there. */
+            if( NULL != copy->original ) {
+                parsec_data_copy_t *mirror = copy->original->device_copies[0];
+                if( (NULL != mirror) && (mirror != copy) &&
+                    (parsec_dtd_data_copy_reader_count(mirror) > 0) ) {
+                    return PARSEC_HOOK_RETURN_AGAIN;
+                }
+            }
         }
     }
 
@@ -2785,6 +2801,7 @@ parsec_dtd_create_task_classv(const char *name,
     tc->fini = NULL;
     tc->incarnations = *incarnations = (__parsec_chore_t *)calloc(PARSEC_DEV_MAX_NB_TYPE+1, sizeof(__parsec_chore_t));
     (*incarnations)[0].type = PARSEC_DEV_NONE;
+    (*incarnations)[0].flags = PARSEC_CHORE_FLAG_NONE;
     tc->find_deps = NULL;
     tc->iterate_successors = parsec_dtd_iterate_successors;
     tc->iterate_predecessors = NULL;
@@ -3064,6 +3081,7 @@ int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
     }
 
     incarnations[i].type = device_type;
+    incarnations[i].flags = PARSEC_CHORE_FLAG_NONE;
     incarnations[i].evaluate = parsec_dtd_atomic_write_evaluate_chore;
     if( PARSEC_DEV_IS_GPU(device_type) ) {
         incarnations[i].hook = parsec_dtd_gpu_task_submit;
@@ -3075,6 +3093,7 @@ int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
     }
     if (i + 1 < PARSEC_DEV_MAX_NB_TYPE) {
         incarnations[i+1].type = PARSEC_DEV_NONE;
+        incarnations[i+1].flags = PARSEC_CHORE_FLAG_NONE;
         incarnations[i+1].hook = NULL;
     }
 
@@ -4086,6 +4105,7 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
 
             __parsec_chore_t *incarnations = (__parsec_chore_t *)tc->incarnations;
             incarnations[0].type = device_type;
+            incarnations[0].flags = PARSEC_CHORE_FLAG_NONE;
             incarnations[0].evaluate = parsec_dtd_atomic_write_evaluate_chore;
             if( PARSEC_DEV_IS_GPU(device_type) ) {
                 /* GPU variants need the DTD-to-device-task submit wrapper. */
@@ -4098,6 +4118,7 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
                 dtd_tc->cpu_func_ptr = fpointer;
             }
             incarnations[1].type = PARSEC_DEV_NONE;
+            incarnations[1].flags = PARSEC_CHORE_FLAG_NONE;
             incarnations[1].hook = NULL;
 
             /* Bookkeeping of the task class */
