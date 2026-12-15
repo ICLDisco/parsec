@@ -1898,7 +1898,11 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                         oldmaster->owner_device = 0;
                     }
                     parsec_atomic_wmb();
-                    parsec_atomic_unlock( &oldmaster->lock );
+                    /* The lock of the data stays held until the readers are
+                     * handed back, below: the last holder of the copy looks at
+                     * the data when it lets go, under that lock, and finding
+                     * the copy claimed it would give up for good, as nobody
+                     * looks again once the copy has no holder left. */
                 } else {
                     /* Check if this copy is the last dangling reference to the oldmaster. This is safe to do as we own one of the data refcounts. */
                     int release_protected_cpu_mirror = parsec_gpu_has_protected_cpu_mirror(oldmaster);
@@ -1963,6 +1967,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  */
                 parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
                 copy_readers_update = 0;
+                if( NULL != oldmaster ) parsec_atomic_unlock( &oldmaster->lock );
                 PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                                      "GPU[%d:%s]:%s: LRU-retrieved GPU copy %p [ref_count %d] left as a placeholder for data %p at version %u",
                                      gpu_device->super.device_index, gpu_device->super.name, task_name,
