@@ -190,26 +190,11 @@ parsec_insert_dtd_flush_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *ti
 
         parsec_dtd_task_t *parent_task = (PARENT_OF(this_task, flow_index))->task;
         if( parsec_dtd_task_is_local(parent_task) || parsec_dtd_task_is_local(this_task) ) {
-            int action_mask = 0;
-            action_mask |= (1<<(PARENT_OF(this_task, flow_index))->flow_index);
-
-            parsec_execution_stream_t *es = parsec_my_execution_stream();
-
-            if( parsec_dtd_task_is_local(parent_task) && parsec_dtd_task_is_remote(this_task) ) {
-                /* To make sure we do not release any remote data held by this task */
-                parsec_dtd_remote_task_retain(parent_task);
-            }
-            this_task->super.task_class->release_deps(es,
-                                       (parsec_task_t *)(PARENT_OF(this_task, flow_index))->task,
-                                       action_mask                         |
-                                       PARSEC_ACTION_SEND_REMOTE_DEPS      |
-                                       PARSEC_ACTION_SEND_INIT_REMOTE_DEPS |
-                                       PARSEC_ACTION_RELEASE_REMOTE_DEPS   |
-                                       PARSEC_ACTION_COMPLETE_LOCAL_TASK   |
-                                       PARSEC_ACTION_RELEASE_LOCAL_DEPS , NULL);
-            if( parsec_dtd_task_is_local(parent_task) && parsec_dtd_task_is_remote(this_task) ) {
-                parsec_dtd_release_local_task( parent_task );
-            }
+            /* The parent completed: hand the flush what the data holds now, not what
+             * the parent left behind, which a device may have taken back. */
+            parsec_dtd_activate_successor_of_completed_writer(parsec_my_execution_stream(), tile,
+                                                              parent_task, (PARENT_OF(this_task, flow_index))->flow_index,
+                                                              this_task, flow_index);
         }
     }
 

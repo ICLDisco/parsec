@@ -264,13 +264,17 @@ parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
  *         data_out, which nobody has kept.
  */
 static parsec_data_copy_t *
-parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_out)
+parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_out,
+                                   const parsec_data_copy_t *parent_in)
 {
     parsec_data_t *data = ((NULL != tile) && (NULL != tile->data_copy)) ? tile->data_copy->original : NULL;
     parsec_data_copy_t *latest = NULL;
 
     if( NULL == data ) return NULL;
-    if( (NULL != parent_out) && (parent_out->original != data) ) return NULL;
+    /* The output of the parent can only be looked at if the parent holds it, which it
+     * does when that is the copy it was handed: a device copy it wrote is not held, and
+     * may be gone, or the memory of another data by now. */
+    if( (NULL != parent_out) && (parent_out == parent_in) && (parent_out->original != data) ) return NULL;
 
     parsec_atomic_lock(&data->lock);
     for( uint32_t device = 0; device < parsec_nb_devices; device++ ) {
@@ -449,7 +453,8 @@ parsec_dtd_activate_remote_successor(parsec_execution_stream_t *es,
     /* The producer completed: read the value from the data. The host copy goes
      * first, as the communication engine reads it without a write-back. */
     parsec_data_copy_t *latest = parsec_dtd_tile_retain_latest_copy(FLOW_OF(parent_task, parent_flow_index)->tile,
-                                                                    parent_task->super.data[parent_flow_index].data_out);
+                                                                    parent_task->super.data[parent_flow_index].data_out,
+                                                                    parent_task->super.data[parent_flow_index].data_in);
     parsec_data_copy_t *copy = (NULL != latest) ? latest : parent_task->super.data[parent_flow_index].data_out;
 
     /* To make sure we do not release any remote data held by this task */
@@ -483,6 +488,45 @@ parsec_dtd_activate_remote_successor(parsec_execution_stream_t *es,
     }
 }
 #endif  /* defined(DISTRIBUTED) */
+
+/**
+ * Activate @p successor, inserted after its parent @p parent_task completed, on
+ * flow @p successor_flow_index, from the flow @p parent_flow_index of the parent.
+ *
+ * What the parent left in its data_out is not safe to hand over: a device may
+ * have taken it back since the parent completed. The value is read from the data
+ * of @p tile, as it stands now. A parent on another rank is the exception: its
+ * data is what the communication engine received. At least one of the parent and
+ * the successor has to be local.
+ */
+void
+parsec_dtd_activate_successor_of_completed_writer(parsec_execution_stream_t *es,
+                                                  parsec_dtd_tile_t *tile,
+                                                  parsec_dtd_task_t *parent_task, int parent_flow_index,
+                                                  parsec_dtd_task_t *successor, int successor_flow_index)
+{
+    uint32_t action_mask = 1U << parent_flow_index;
+
+#if defined(DISTRIBUTED)
+    if( parsec_dtd_task_is_local(parent_task) && parsec_dtd_task_is_remote(successor) ) {
+        parsec_dtd_activate_remote_successor(es, parent_task, parent_flow_index,
+                                             successor, successor_flow_index, action_mask);
+        return;
+    }
+#endif  /* defined(DISTRIBUTED) */
+    (void)successor_flow_index;
+    {
+        parsec_data_copy_t *latest = NULL;
+        if( parsec_dtd_task_is_local(parent_task) ) {
+            latest = parsec_dtd_tile_retain_latest_copy(tile, parent_task->super.data[parent_flow_index].data_out,
+                                                        parent_task->super.data[parent_flow_index].data_in);
+        }
+        parsec_dtd_activate_successor_of_completed(es, parent_task, action_mask, latest);
+        if( NULL != latest ) {
+            parsec_dtd_release_data_copy(latest);
+        }
+    }
+}
 
 static void
 parsec_dtd_set_flow_in_task_class(parsec_task_class_t *tc,
@@ -3981,32 +4025,9 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
 
                     parsec_dtd_task_t *parent_task = (PARENT_OF(this_task, flow_index))->task;
                     if( parsec_dtd_task_is_local(parent_task) || parsec_dtd_task_is_local(this_task)) {
-                        int action_mask = 0;
-                        action_mask |= (1 << (PARENT_OF(this_task, flow_index))->flow_index);
-
-                        parsec_execution_stream_t *es = parsec_my_execution_stream();
-
-#if defined(DISTRIBUTED)
-                        if( parsec_dtd_task_is_local(parent_task) && parsec_dtd_task_is_remote(this_task)) {
-                            parsec_dtd_activate_remote_successor(es, parent_task,
-                                                                 (PARENT_OF(this_task, flow_index))->flow_index,
-                                                                 this_task, flow_index, action_mask);
-                        } else
-#endif  /* defined(DISTRIBUTED) */
-                        {
-                            /* The parent completed: hand over what the data holds now, not what
-                             * the parent left behind. A remote parent is the exception: its data
-                             * is what the engine received. */
-                            parsec_data_copy_t *latest = NULL;
-                            if( parsec_dtd_task_is_local(parent_task) ) {
-                                latest = parsec_dtd_tile_retain_latest_copy(tile,
-                                             parent_task->super.data[(PARENT_OF(this_task, flow_index))->flow_index].data_out);
-                            }
-                            parsec_dtd_activate_successor_of_completed(es, parent_task, action_mask, latest);
-                            if( NULL != latest ) {
-                                parsec_dtd_release_data_copy(latest);
-                            }
-                        }
+                        parsec_dtd_activate_successor_of_completed_writer(parsec_my_execution_stream(), tile,
+                                                                          parent_task, (PARENT_OF(this_task, flow_index))->flow_index,
+                                                                          this_task, flow_index);
                     } else {
                         if( parsec_dtd_access_is_unordered(tile_op_type) ) {
                             parsec_dtd_last_user_lock(&(tile->last_user));
