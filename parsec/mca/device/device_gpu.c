@@ -1860,7 +1860,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  * with a cas.
                  */
                 if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
-                    assert(lru_gpu_elem->readers > 0);
+                    assert(0 != lru_gpu_elem->readers);
                     /* we can't use this copy, push it back */
                     parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
                     gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
@@ -1933,6 +1933,22 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                                      "GPU[%d:%s]:%s:\ttask %s:%d found detached memory from previously destructed data %p",
                                      gpu_device->super.device_index, gpu_device->super.name, task_name, this_task->task_class->name, i, lru_gpu_elem);
                 oldmaster = NULL;
+                /* A detached copy is not necessarily free for the taking: the
+                 * one that destroys a self-contained data claims its copies
+                 * before detaching them, and hands the ones it cannot dispose
+                 * of by itself to us through the pending queue. Such a copy
+                 * was claimed after we looked at its readers, and detached
+                 * before we looked at its data: it is still on that queue, and
+                 * taking it here would have the command dispose of a copy that
+                 * has been given a new life by then. Claim it the way the
+                 * attached ones are claimed, which also keeps it from being
+                 * read while its memory goes. */
+                if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
+                    parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
+                    gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
+                    goto find_another_data;
+                }
+                copy_readers_update = PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL;
             }
             gpu_device->super.nb_evictions++;
 #if !defined(PARSEC_GPU_ALLOC_PER_TILE)
@@ -1973,7 +1989,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                                      gpu_device->super.device_index, gpu_device->super.name, task_name,
                                      lru_gpu_elem, lru_gpu_elem->super.super.obj_reference_count,
                                      lru_gpu_elem->original, lru_gpu_elem->version);
-                assert(parsec_data_copy_is_placeholder(lru_gpu_elem));
+                assert(parsec_data_copy_is_placeholder(lru_gpu_elem) || (NULL == lru_gpu_elem->original));
                 /* Only the memory goes. The copy keeps our reference, its only
                  * one, as a data points at its copies without counting them.
                  * Out of our lists it is out of reach of our teardown, so its
