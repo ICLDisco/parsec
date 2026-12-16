@@ -199,6 +199,9 @@ static void __parsec_taskpool_constructor(parsec_taskpool_t* tp)
     tp->on_enqueue_data = NULL;
     tp->on_complete = NULL;
     tp->on_complete_data = NULL;
+    tp->on_complete_flags = 0;
+    tp->completion_pending = 0;
+    tp->deferred_completion_next = NULL;
     tp->on_enter_wait = NULL;
     tp->on_leave_wait = NULL;
     tp->update_nb_runtime_task = NULL;
@@ -323,6 +326,7 @@ static void* __parsec_thread_init( __parsec_temporary_thread_initialization_t* s
     es->nb_tasks_deferred_tp = NULL;
     es->nb_tasks_deferred    = 0;
     es->nb_tasks_defer_ok    = 0;
+    es->runtime_critical     = 0;
     startup->virtual_process->execution_streams[startup->th_id] = es;
     es->core_id          = startup->bindto;
 #if defined(PARSEC_HAVE_HWLOC)
@@ -724,6 +728,9 @@ static parsec_context_t* parsec_init_internal( int nb_cores, int* pargc, char** 
     context->__parsec_internal_finalization_in_progress = 0;
     context->__parsec_internal_finalization_counter = 0;
     context->active_taskpools    = 0;
+    parsec_atomic_lock_init(&context->deferred_completions.lock);
+    context->deferred_completions.lifo_head = NULL;
+    context->deferred_completions.count = 0;
     context->flags               = 0;
     context->nb_nodes            = 1;
     context->comm_ctx            = -1;
@@ -2220,8 +2227,18 @@ parsec_taskpool_set_complete_callback( parsec_taskpool_t* tp,
                                        parsec_event_cb_t complete_cb,
                                        void* complete_cb_data )
 {
-    tp->on_complete      = complete_cb;
-    tp->on_complete_data = complete_cb_data;
+    return parsec_taskpool_set_complete_callback_ex(tp, complete_cb, complete_cb_data, 0);
+}
+
+int
+parsec_taskpool_set_complete_callback_ex( parsec_taskpool_t* tp,
+                                          parsec_event_cb_t complete_cb,
+                                          void* complete_cb_data,
+                                          uint32_t flags )
+{
+    tp->on_complete       = complete_cb;
+    tp->on_complete_data  = complete_cb_data;
+    tp->on_complete_flags = flags;
     return PARSEC_SUCCESS;
 }
 

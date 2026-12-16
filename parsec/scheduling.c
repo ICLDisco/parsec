@@ -368,17 +368,92 @@ static int parsec_taskpool_nb_tasks_streams_holding(const parsec_context_t *cont
 }
 #endif  /* !defined(NDEBUG) */
 
+static void parsec_taskpool_complete_now(parsec_taskpool_t *tp)
+{
+    if( NULL != tp->on_complete ) {
+        (void)tp->on_complete( tp, tp->on_complete_data );
+    }
+    (void)parsec_atomic_fetch_dec_int32( &(tp->context->active_taskpools) );
+    PARSEC_PINS_TASKPOOL_FINI(tp);
+}
+
+/* Whether this thread is inside a runtime-critical section: the progress of the
+ * communication engine, or the management of a device. Such a thread serves
+ * everybody else, and it must not run what it does not know the length of, nor
+ * what may wait for the very thing it is supposed to progress. */
+static inline int parsec_thread_is_runtime_critical(void)
+{
+    const parsec_execution_stream_t *es = parsec_my_execution_stream();
+    return (NULL != es) && (es->runtime_critical > 0);
+}
+
 void parsec_taskpool_termination_detected(parsec_taskpool_t *tp)
 {
     /* A stream that still holds decrements for tp, and publishes them later,
      * would do it into a taskpool that has ended, and may be freed. This is
      * what a thread that returns to its caller without publishing causes. */
     assert( 0 == parsec_taskpool_nb_tasks_streams_holding(tp->context, tp) );
-    if( NULL != tp->on_complete ) {
-        (void)tp->on_complete( tp, tp->on_complete_data );
+    if( (NULL != tp->on_complete) && (0 == (tp->on_complete_flags & PARSEC_TASKPOOL_CB_NONBLOCKING)) &&
+        parsec_thread_is_runtime_critical() ) {
+        /* The callback is the user's: it may take as long as it wants, block, or wait
+         * for another taskpool, which needs this very thread to make progress. Leave it
+         * to a compute stream, and keep the taskpool, and the context, from ending
+         * meanwhile: the termination detector may release its own reference as soon as
+         * we return, and publish the taskpool as terminated. */
+        parsec_context_t *context = tp->context;
+        PARSEC_OBJ_RETAIN(tp);
+        (void)parsec_atomic_fetch_inc_int32(&tp->completion_pending);
+        parsec_atomic_lock(&context->deferred_completions.lock);
+        tp->deferred_completion_next = context->deferred_completions.lifo_head;
+        context->deferred_completions.lifo_head = tp;
+        (void)parsec_atomic_fetch_inc_int32(&context->deferred_completions.count);
+        parsec_atomic_unlock(&context->deferred_completions.lock);
+        return;
     }
-    (void)parsec_atomic_fetch_dec_int32( &(tp->context->active_taskpools) );
-    PARSEC_PINS_TASKPOOL_FINI(tp);
+    parsec_taskpool_complete_now(tp);
+}
+
+int parsec_context_complete_deferred(parsec_execution_stream_t *es)
+{
+    parsec_context_t *context = es->virtual_process->parsec_context;
+    parsec_taskpool_t *tp;
+    int nb_completed = 0;
+
+    if( es->runtime_critical > 0 )
+        return 0;
+    /* One at a time: a callback may wait for another taskpool, whose own callback
+     * is among the ones left here, and a thread that takes them all away would
+     * leave it nothing to wait for. */
+    while( 0 != context->deferred_completions.count ) {
+        parsec_atomic_lock(&context->deferred_completions.lock);
+        tp = context->deferred_completions.lifo_head;
+        if( NULL != tp ) {
+            context->deferred_completions.lifo_head = tp->deferred_completion_next;
+            tp->deferred_completion_next = NULL;
+            (void)parsec_atomic_fetch_dec_int32(&context->deferred_completions.count);
+        }
+        parsec_atomic_unlock(&context->deferred_completions.lock);
+        if( NULL == tp ) break;
+
+        parsec_taskpool_complete_now(tp);
+        /* Whoever waits for the taskpool may go on from here; our reference keeps it alive */
+        parsec_atomic_wmb();
+        (void)parsec_atomic_fetch_dec_int32(&tp->completion_pending);
+        PARSEC_OBJ_RELEASE(tp);
+        nb_completed++;
+    }
+    return nb_completed;
+}
+
+/* A taskpool is over when its termination detector says so, and the callback that
+ * was handed to a compute stream (if any) has been called. The state comes first:
+ * the callback is handed over before it is published. */
+static inline int parsec_taskpool_is_over(parsec_taskpool_t *tp)
+{
+    if( tp->tdm.module->taskpool_state(tp) != PARSEC_TERM_TP_TERMINATED )
+        return 0;
+    parsec_atomic_rmb();
+    return 0 == tp->completion_pending;
 }
 
 parsec_sched_module_t *parsec_current_scheduler           = NULL;
@@ -866,7 +941,8 @@ static int __parsec_taskpool_test( parsec_taskpool_t* tp, parsec_execution_strea
         return -1;
     }
 
-    if( tp->tdm.module->taskpool_state(tp) != PARSEC_TERM_TP_TERMINATED ) {
+    if( !parsec_taskpool_is_over(tp) ) {
+        (void)parsec_context_complete_deferred(es);
 #if defined(DISTRIBUTED)
         progress_comms = progress_comms && (1 == parsec_communication_engine_up) &&
                          (parsec_context->nb_nodes == 1);
@@ -936,7 +1012,10 @@ static int __parsec_taskpool_wait( parsec_taskpool_t* tp, parsec_execution_strea
 
     if( NULL != tp->on_enter_wait ) tp->on_enter_wait(tp, tp->on_enter_wait_data);
 
-    while( tp->tdm.module->taskpool_state(tp) != PARSEC_TERM_TP_TERMINATED ) {
+    while( !parsec_taskpool_is_over(tp) ) {
+
+        /* The completion callbacks the critical threads left for us, ours or not */
+        if( parsec_context_complete_deferred(es) > 0 ) misses_in_a_row = 0;
 
 #if defined(DISTRIBUTED)
         if( progress_comms ) {
@@ -1053,6 +1132,8 @@ int __parsec_context_wait( parsec_execution_stream_t* es )
     }
   skip_first_barrier:
     while( !all_tasks_done(parsec_context) ) {
+        /* The completion callbacks the critical threads left for us */
+        if( parsec_context_complete_deferred(es) > 0 ) misses_in_a_row = 0;
 #if defined(DISTRIBUTED)
         if( (1 == parsec_communication_engine_up) &&
             (es->virtual_process[0].parsec_context->nb_nodes == 1) &&

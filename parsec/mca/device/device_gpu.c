@@ -6969,10 +6969,30 @@ static bool shift_completed_task(parsec_gpu_task_t* gpu_task)
  * been completed. Each type of stream (in, exec and out) has a pending FIFO,
  * where tasks ready to jump to the respective step are waiting.
  */
+static parsec_hook_return_t
+parsec_device_kernel_scheduler_impl( parsec_device_module_t *module,
+                                     parsec_execution_stream_t *es,
+                                     void *_gpu_task );
+
+/* The management of a device is a runtime-critical section: what is user code,
+ * and may block or wait for the device to go on, must not be called from it
+ * (see parsec_taskpool_termination_detected()). */
 parsec_hook_return_t
 parsec_device_kernel_scheduler( parsec_device_module_t *module,
                                 parsec_execution_stream_t *es,
                                 void *_gpu_task )
+{
+    parsec_hook_return_t rc;
+    es->runtime_critical++;
+    rc = parsec_device_kernel_scheduler_impl(module, es, _gpu_task);
+    es->runtime_critical--;
+    return rc;
+}
+
+static parsec_hook_return_t
+parsec_device_kernel_scheduler_impl( parsec_device_module_t *module,
+                                     parsec_execution_stream_t *es,
+                                     void *_gpu_task )
 {
     parsec_device_gpu_module_t* gpu_device = (parsec_device_gpu_module_t *)module;
     int rc, exec_stream = 0, released_tasks;

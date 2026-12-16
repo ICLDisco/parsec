@@ -14,6 +14,7 @@
 
 #include <pthread.h>
 #include <stdint.h>
+#include "parsec/sys/atomic.h"
 #include "parsec/mempool.h"
 #include "parsec/profiling.h"
 #include "parsec/class/barrier.h"
@@ -64,6 +65,12 @@ struct parsec_execution_stream_s {
     struct parsec_taskpool_s* nb_tasks_deferred_tp;
     int32_t nb_tasks_deferred;
     int32_t nb_tasks_defer_ok;
+
+    /* Depth of the runtime-critical sections (the communication engine progress,
+     * the management of a device) this stream is in. User callbacks that may block
+     * or wait must not run there: they are handed to a compute stream instead
+     * (see parsec_taskpool_termination_detected() in scheduling.c). */
+    int32_t runtime_critical;
 
 #if defined(PARSEC_SIM)
     int largest_simulation_date;
@@ -150,6 +157,14 @@ struct parsec_context_s {
     volatile int32_t __parsec_internal_finalization_counter;
     volatile int32_t active_taskpools;
     volatile int32_t flags;
+    /** Taskpools whose completion callback was handed over by a runtime-critical thread, chained
+     *  through their deferred_completion_next. It is a stack: the order in which the callbacks
+     *  run does not matter. Any compute stream takes them, one at a time (scheduling.c). */
+    struct {
+        parsec_atomic_lock_t      lock;       /**< protects lifo_head */
+        struct parsec_taskpool_s *lifo_head;
+        volatile int32_t          count;      /**< number of taskpools in the stack */
+    } deferred_completions;
 
     intptr_t comm_ctx;   /**< opaque communication context */
     int32_t nb_nodes;    /**< nb of physical processes */
