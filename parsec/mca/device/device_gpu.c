@@ -1897,6 +1897,8 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     if( gpu_device->super.device_index == oldmaster->owner_device ) {
                         oldmaster->owner_device = 0;
                     }
+                    /* Keep the data alive until the check below, which cannot be made under its lock. */
+                    PARSEC_OBJ_RETAIN(oldmaster);
                     parsec_atomic_wmb();
                     parsec_atomic_unlock( &oldmaster->lock );
                 } else {
@@ -1973,7 +1975,17 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  * one, as a data points at its copies without counting them.
                  * Out of our lists it is out of reach of our teardown, so its
                  * data releases it instead.
+                 *
+                 * That release is looked for whenever the last user of a copy lets go
+                 * of it (see __parsec_data_copy_release), but not while somebody
+                 * holds the claim on the copy that this reclaim took, which fails
+                 * the look. A user that let go of the copy between the moment it
+                 * was found referenced and now looked in vain, and the placeholder
+                 * has nobody left to look again: it would hold the data, and be
+                 * held by it, for good. Look again, now that the claim is gone.
+                 * This gives back the reference on the data taken above.
                  */
+                (void)parsec_data_release_self_contained_data_ext(oldmaster, 1);
                 goto malloc_data;
             }
             PARSEC_DEBUG_VERBOSE(30, parsec_gpu_output_stream,
