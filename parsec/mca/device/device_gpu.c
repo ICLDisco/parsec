@@ -2027,6 +2027,9 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
         if (copy_readers_update != 0) {
             parsec_atomic_fetch_add_int32(&gpu_elem->readers, copy_readers_update);
         }
+        /* The data of a copy kept as a placeholder is still locked, see above: let go of it
+         * now that the readers are handed back, as the other build does. */
+        if( keep_as_placeholder && NULL != oldmaster ) parsec_atomic_unlock( &oldmaster->lock );
 #endif
 
         /* Do not push it back into the LRU for now to prevent others from discovering
