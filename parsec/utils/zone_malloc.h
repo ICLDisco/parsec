@@ -37,6 +37,7 @@ typedef struct zone_malloc_s {
     size_t     unit_size;            /* Basic Unit                */
     int        max_segment;          /* Maximum number of segment */
     int        next_tid;             /* Next TID to look at for a malloc */
+    size_t     in_use;               /* Bytes held by the segments that are allocated (under the lock) */
     parsec_atomic_lock_t lock;
     parsec_rbtree_t rbtree;          /* RB tree tracking chunks of free segments */
     parsec_lifo_t rbtree_free_list;
@@ -77,7 +78,7 @@ void *zone_malloc(zone_malloc_t *gdata, size_t size);
 void zone_free(zone_malloc_t *gdata, void *add);
 
 /**
- * Computes how much memory is in use
+ * Bytes of the zone that are allocated. Constant time: the allocator keeps the count.
  */
 size_t zone_in_use(zone_malloc_t *gdata);
 

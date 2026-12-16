@@ -23,6 +23,20 @@
  * or of the block size, or of the way the data is shared, would leave a test
  * that passes while exercising no memory pressure, or no transfer between GPUs.
  *
+ * The devices also give memory back ahead of the need, once they use more than
+ * device_mem_evict_upper percent of it (see the proactive eviction in
+ * device_gpu.c). With a threshold low enough, that is what keeps the devices
+ * from running dry, and the test can insist that it did:
+ *   --expect-proactive          fail unless clean copies were evicted, and dirty ones
+ *                               written back, ahead of the need
+ *   --expect-evict-params U L   fail unless device_mem_evict_upper is U and
+ *                               device_mem_evict_lower is L once the parameters
+ *                               are read, whatever was asked for (they are clamped
+ *                               to [0,100], and swapped if L > U)
+ * Whatever the options, the test checks that no write-back is left in flight
+ * when the devices are idle, and that the threshold of every device is still
+ * between the two parameters.
+ *
  * The test needs two CUDA devices, and skips (see SKIP_RETURN_CODE in
  * tests/CMakeLists.txt) when it has fewer.
  */
@@ -99,12 +113,34 @@ static int update_on_cuda(parsec_device_gpu_module_t *gpu_device,
 }
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
+/** Remove the argument at position @p index, and the @p count - 1 that follow it. */
+static void remove_args(int *argc, char **argv, int index, int count)
+{
+    for( int arg = index; arg + count < *argc; arg++ ) argv[arg] = argv[arg + count];
+    *argc -= count;
+}
+
 int main(int argc, char **argv)
 {
     int rank = 0, provided, nb_gpus = 0;
     long nb_wrong = 0;
     int scenario_missed = 0;
+    int expect_proactive = 0, expect_params = 0, expected_upper = 0, expected_lower = 0;
     parsec_context_t *parsec;
+
+    for( int arg = 1; arg < argc; ) {
+        if( 0 == strcmp(argv[arg], "--expect-proactive") ) {
+            expect_proactive = 1;
+            remove_args(&argc, argv, arg, 1);
+        } else if( (0 == strcmp(argv[arg], "--expect-evict-params")) && (arg + 2 < argc) ) {
+            expect_params = 1;
+            expected_upper = atoi(argv[arg + 1]);
+            expected_lower = atoi(argv[arg + 2]);
+            remove_args(&argc, argv, arg, 3);
+        } else {
+            arg++;
+        }
+    }
 
 #if defined(PARSEC_HAVE_MPI)
     MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
@@ -201,7 +237,7 @@ int main(int argc, char **argv)
     parsec_devices_save_statistics(&stats_after);
 
     /* Did the run do what it is meant to cover? */
-    uint64_t evictions = 0, device_to_device = 0;
+    uint64_t evictions = 0, device_to_device = 0, proactive_evictions = 0, proactive_out = 0;
     int peer_capable = 0;
     for( uint32_t dev_index = 0; dev_index < parsec_nb_devices; dev_index++ ) {
         parsec_device_module_t *device = parsec_mca_device_get(dev_index);
@@ -209,13 +245,42 @@ int main(int argc, char **argv)
 #define STAT_DELTA(stat) (stats_after[(stat) * parsec_nb_devices + dev_index] - stats_before[(stat) * parsec_nb_devices + dev_index])
         evictions        += STAT_DELTA(PARSEC_DEVICE_STAT_EVICTIONS);
         device_to_device += STAT_DELTA(PARSEC_DEVICE_STAT_TRANSFER_D2D);
+        proactive_evictions += STAT_DELTA(PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS);
+        proactive_out       += STAT_DELTA(PARSEC_DEVICE_STAT_PROACTIVE_OUT);
 #undef STAT_DELTA
+        /* The devices are idle: nothing is on its way to the host, and the adaptive threshold
+         * stayed within what the parameters allow. */
+        parsec_device_gpu_module_t *gpu_device = (parsec_device_gpu_module_t *)device;
+        if( (0 != gpu_device->mem_evict_in_flight_copies) || (0 != gpu_device->mem_evict_in_flight) ) {
+            printf("device %u still counts %d copies (%zu bytes) of write-back in flight although it is idle\n",
+                   dev_index, gpu_device->mem_evict_in_flight_copies, gpu_device->mem_evict_in_flight);
+            scenario_missed = 1;
+        }
+        if( (gpu_device->mem_evict_threshold < parsec_gpu_mem_evict_lower) ||
+            (gpu_device->mem_evict_threshold > parsec_gpu_mem_evict_upper) ) {
+            printf("device %u has an eviction threshold of %d%%, outside of [%d,%d]\n",
+                   dev_index, gpu_device->mem_evict_threshold, parsec_gpu_mem_evict_lower, parsec_gpu_mem_evict_upper);
+            scenario_missed = 1;
+        }
         /* The mask has a bit for the device itself, and one for each peer it can read from */
         if( ((parsec_device_gpu_module_t *)device)->peer_access_mask & ~(1 << dev_index) ) peer_capable = 1;
     }
-    if( 0 == evictions ) {
+    if( 0 == evictions + proactive_evictions ) {
         printf("no memory was reclaimed: the devices were not under memory pressure "
                "(is device_cuda_memory_number_of_blocks small enough for %d arrays?)\n", NB_ARRAYS);
+        scenario_missed = 1;
+    }
+    if( expect_proactive && (0 == proactive_evictions) ) {
+        printf("no clean copy was evicted ahead of the need (is device_mem_evict_upper low enough?)\n");
+        scenario_missed = 1;
+    }
+    if( expect_proactive && (0 == proactive_out) ) {
+        printf("no dirty copy was written back ahead of the need (is device_mem_evict_upper low enough?)\n");
+        scenario_missed = 1;
+    }
+    if( expect_params && ((expected_upper != parsec_gpu_mem_evict_upper) || (expected_lower != parsec_gpu_mem_evict_lower)) ) {
+        printf("device_mem_evict_upper/lower are %d/%d, expected %d/%d\n",
+               parsec_gpu_mem_evict_upper, parsec_gpu_mem_evict_lower, expected_upper, expected_lower);
         scenario_missed = 1;
     }
     if( peer_capable && (0 == device_to_device) ) {
@@ -243,9 +308,11 @@ int main(int argc, char **argv)
     parsec_taskpool_free(dtd_tp);
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
     if( 0 == rank ) {
-        printf("%s: %ld of %d arrays wrong, %d rounds on %d GPUs, %llu evictions, %llu bytes between GPUs\n",
+        printf("%s: %ld of %d arrays wrong, %d rounds on %d GPUs, %llu evictions on demand, %llu ahead of the need "
+               "(%llu bytes written back ahead of the need), %llu bytes between GPUs\n",
                (0 == nb_wrong) && !scenario_missed ? "PASSED" : "FAILED", nb_wrong, NB_ARRAYS, NB_ROUNDS, nb_gpus,
-               (unsigned long long)evictions, (unsigned long long)device_to_device);
+               (unsigned long long)evictions, (unsigned long long)proactive_evictions,
+               (unsigned long long)proactive_out, (unsigned long long)device_to_device);
     }
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 

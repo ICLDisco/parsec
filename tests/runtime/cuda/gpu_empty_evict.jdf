@@ -181,6 +181,7 @@ static uint64_t total_evictions(void)
     parsec_devices_save_statistics(&stats);
     for( uint32_t device = 0; device < nb_devices; device++ ) {
         evictions += stats[(size_t)PARSEC_DEVICE_STAT_EVICTIONS * nb_devices + device];
+        evictions += stats[(size_t)PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS * nb_devices + device];
     }
     parsec_devices_free_statistics(&stats);
     return evictions;

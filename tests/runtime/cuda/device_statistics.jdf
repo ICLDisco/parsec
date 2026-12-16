@@ -93,6 +93,8 @@ static const char *stat_names[PARSEC_DEVICE_STAT_COUNT] = {
     [PARSEC_DEVICE_STAT_TRANSFER_D2D]   = "bytes transferred device-to-device",
     [PARSEC_DEVICE_STAT_EVICTIONS]      = "evictions",
     [PARSEC_DEVICE_STAT_REJECTED_TASKS] = "rejected tasks",
+    [PARSEC_DEVICE_STAT_PROACTIVE_EVICTIONS] = "evictions ahead of the need",
+    [PARSEC_DEVICE_STAT_PROACTIVE_OUT]  = "bytes written back ahead of the need",
 };
 
 static void
@@ -183,7 +185,7 @@ run_phase(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *dcA,
  * @p ntiles TOUCH_TILE tasks must produce: each task runs on a device of type
  * @p gpu_type, needs one tile in and one tile out, and both are transferred
  * because every tile starts on the host and is written back to its
- * descriptor. Nothing moves between devices, nothing is evicted, no task is
+ * descriptor. Nothing moves between devices, nothing is evicted, not even ahead of the need, no task is
  * rejected, and the other devices move no data and run no task. The executed
  * tasks of the devices that are not accelerators are not checked: the PTG
  * startup tasks run on the CPU device, and how many there are is up to the
