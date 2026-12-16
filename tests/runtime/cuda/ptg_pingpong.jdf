@@ -182,6 +182,18 @@ int device_of_token(int k)
     return tokens[k].device;
 }
 
+/* The last task of the taskpool is often completed by the thread that manages a
+ * device, or by the one that progresses the communications. The completion callback is user
+ * code: it is not called from there, and it is called before the wait returns. */
+static volatile int completion_callbacks_called, completion_callback_in_critical_section;
+static int on_completion(parsec_taskpool_t *tp, void *data)
+{
+    (void)tp; (void)data;
+    if( parsec_my_execution_stream()->runtime_critical > 0 ) completion_callback_in_critical_section = 1;
+    completion_callbacks_called++;
+    return 0;
+}
+
 int main( int argc, char** argv )
 {
     parsec_ptg_pingpong_taskpool_t* tp;
@@ -313,11 +325,18 @@ int main( int argc, char** argv )
     tp->arenas_datatypes[PARSEC_ptg_pingpong_DEFAULT_ADT_IDX] = adt;
     PARSEC_OBJ_RETAIN(adt.arena);
 
+    parsec_taskpool_set_complete_callback( (parsec_taskpool_t*)tp, on_completion, NULL );
     rc = parsec_context_add_taskpool( parsec, (parsec_taskpool_t*)tp );
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
     rc = parsec_context_wait(parsec);
     parsec_taskpool_free(&tp->super);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    if( 1 != completion_callbacks_called || completion_callback_in_critical_section ) {
+        fprintf(stderr, "rank %d: the completion callback was called %d times (expected 1)%s\n", rank,
+                completion_callbacks_called,
+                completion_callback_in_critical_section ? ", from a runtime-critical section" : "");
+        nb_err++;
+    }
 
     parsec_data_free(dist.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dist);

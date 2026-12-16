@@ -1680,9 +1680,27 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
     return NULL;
 }
 
+static int
+remote_dep_dequeue_nothread_progress_impl(parsec_execution_stream_t* es,
+                                          int cycles);
+
+/* The progress of the communication engine is a runtime-critical section: what
+ * is user code, and may block or wait for the progress to go on, must not be
+ * called from it (see parsec_taskpool_termination_detected()). */
 int
 remote_dep_dequeue_nothread_progress(parsec_execution_stream_t* es,
                                      int cycles)
+{
+    int ret;
+    es->runtime_critical++;
+    ret = remote_dep_dequeue_nothread_progress_impl(es, cycles);
+    es->runtime_critical--;
+    return ret;
+}
+
+static int
+remote_dep_dequeue_nothread_progress_impl(parsec_execution_stream_t* es,
+                                          int cycles)
 {
     parsec_context_t* context = es->virtual_process->parsec_context;
     parsec_list_item_t *items;

@@ -69,7 +69,7 @@ extern "C" %{
 static parsec_context_t *context;
 static parsec_taskpool_t *tpB;
 static volatile int32_t ran_b;
-static volatile int parked_at_callback, other_stream_ran_it, b_ended_in_callback;
+static volatile int parked_at_callback, other_stream_ran_it, b_ended_in_callback, callback_in_critical_section;
 /* Set on the stream that parked B's task, for the length of its nested wait.
  * B's on_enter_wait callback also runs on any other stream that enters a wait
  * for B (the main thread in parsec_context_wait(), for instance, when the
@@ -117,6 +117,9 @@ static int on_enter_wait_b(parsec_taskpool_t *tp, void *data)
 static int a_complete(parsec_taskpool_t *tp, void *data)
 {
     (void)tp; (void)data;
+    /* A completion callback is user code: the runtime does not call it from the progress of
+     * the communication engine, nor from the management of a device */
+    callback_in_critical_section = (parsec_my_execution_stream()->runtime_critical > 0);
     /* The stream parks the task it selected while it publishes, and this
      * callback runs inside that: is B's task there? (Otherwise the callback
      * came from another path, with B's task wherever the scheduler has it.) */
@@ -153,7 +156,7 @@ int main(int argc, char *argv[])
     while( 0 == exercised && 0 == errors && attempts < MAX_ATTEMPTS ) {
         int32_t ran_a = 0;
         ran_b = 0;
-        parked_at_callback = other_stream_ran_it = b_ended_in_callback = 0;
+        parked_at_callback = other_stream_ran_it = b_ended_in_callback = callback_in_critical_section = 0;
         attempts++;
 
         parsec_taskpool_t *tpA = (parsec_taskpool_t *)
@@ -170,6 +173,10 @@ int main(int argc, char *argv[])
         rc = parsec_context_wait(context);
         PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
+        if( callback_in_critical_section ) {
+            fprintf(stderr, "A's completion callback was called from a runtime-critical section\n");
+            errors++;
+        }
         if( 1 != ran_a || 1 != ran_b || !b_ended_in_callback ) {
             fprintf(stderr, "tasks ran: A %d, B %d (expected 1 and 1), B %s inside A's completion callback\n",
                     ran_a, ran_b, b_ended_in_callback ? "ended" : "did not end");
