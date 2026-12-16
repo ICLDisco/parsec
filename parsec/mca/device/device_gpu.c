@@ -4322,7 +4322,12 @@ parsec_device_release_copy_now(parsec_device_gpu_module_t *gpu_device, parsec_da
     parsec_list_item_ring_chop((parsec_list_item_t*)copy);
     PARSEC_LIST_ITEM_SINGLETON(copy);
     if( NULL != copy->device_private ) {
+#if defined(PARSEC_GPU_ALLOC_PER_TILE)
+        /* Per-tile memory comes from the driver, not from a zone. */
+        gpu_device->memory_free( gpu_device, copy->device_private );
+#else
         zone_free( (zone_malloc_t*)copy->arena_chunk, copy->device_private );
+#endif
         copy->device_private = NULL;
     }
     copy->arena_chunk = NULL;
