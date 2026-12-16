@@ -30,6 +30,11 @@
  *   late_flush_new  as late_flush, with such a tile
  *   late_gpu_read   a GPU task on the other GPU reads the array
  *   late_gpu_write  a GPU task on the other GPU reads and updates the array
+ *   late_flush_evicted
+ *                   as late_flush, with tasks that need so much of the memory
+ *                   of the GPU in between that its copy of the array is taken
+ *                   back (it needs the memory of the GPU to be small, for
+ *                   instance --mca device_cuda_memory_number_of_blocks 4)
  *
  * The last two need two GPUs. When the GPUs cannot read each other's memory
  * (--mca device_cuda_nvlink_mask 0), the value can only reach the second one
@@ -193,9 +198,9 @@ static int fill_on_cuda(parsec_device_gpu_module_t *gpu_device,
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
 typedef enum { LATE_READ, LATE_WRITE, LATE_FLUSH, LATE_READ_TWICE, LATE_REMOTE,
-               LATE_READ_NEW, LATE_FLUSH_NEW, LATE_GPU_READ, LATE_GPU_WRITE, NB_SCENARIOS } scenario_t;
+               LATE_READ_NEW, LATE_FLUSH_NEW, LATE_GPU_READ, LATE_GPU_WRITE, LATE_FLUSH_EVICTED, NB_SCENARIOS } scenario_t;
 static const char *scenario_name[NB_SCENARIOS] = { "late_read", "late_write", "late_flush", "late_read_twice", "late_remote",
-                                                   "late_read_new", "late_flush_new", "late_gpu_read", "late_gpu_write" };
+                                                   "late_read_new", "late_flush_new", "late_gpu_read", "late_gpu_write", "late_flush_evicted" };
 static int needs_two_gpus(scenario_t scenario) { return (LATE_GPU_READ == scenario) || (LATE_GPU_WRITE == scenario); }
 /* The tile of these scenarios starts with no memory, and the first task is the GPU one that writes it. */
 static int starts_without_host_memory(scenario_t scenario) { return (LATE_READ_NEW == scenario) || (LATE_FLUSH_NEW == scenario); }
@@ -244,9 +249,13 @@ static void wait_everywhere(parsec_taskpool_t *dtd_tp, parsec_task_class_t *nop_
 }
 #define PROGRESS(what) do { if( verbose ) { fprintf(stderr, "[rank %d] %s trial %d: %s\n", my_rank, scenario_name[scenario], trial, what); } } while(0)
 
+/* How many tiles late_flush_evicted writes on the GPU to take the copy of the array back */
+#define EVICTING_TILES 16
+
 static void run_scenario(parsec_context_t *parsec, scenario_t scenario, int trial)
 {
     parsec_taskpool_t *dtd_tp = parsec_dtd_taskpool_new();
+    parsec_dtd_tile_t *pressure_tiles[EVICTING_TILES] = { NULL, };
     int rc;
 
     parsec_context_add_taskpool(parsec, dtd_tp);
@@ -291,7 +300,7 @@ static void run_scenario(parsec_context_t *parsec, scenario_t scenario, int tria
 
     parsec_dtd_tile_t *tile = parsec_dtd_tile_new(dtd_tp, 0);
     /* The test looks at the array through the tile once everything is over. */
-    PARSEC_OBJ_RETAIN(tile);
+    parsec_dtd_tile_retain(tile);
     step_has_run = 0;
     host_saw_count = 0;
     host_saw_lowest = host_saw_highest = -1;
@@ -364,6 +373,20 @@ static void run_scenario(parsec_context_t *parsec, scenario_t scenario, int tria
     case LATE_FLUSH:
     case LATE_FLUSH_NEW:
         break;
+    case LATE_FLUSH_EVICTED:
+        /* More tiles written on the GPU than it has memory for: the copy of the
+         * array, which is not needed by anything that is known, is taken back. */
+        for( int pressure_index = 0; pressure_index < EVICTING_TILES; pressure_index++ ) {
+            pressure_tiles[pressure_index] = parsec_dtd_tile_new(dtd_tp, 0);
+            parsec_dtd_insert_task_with_task_class(dtd_tp, init_tc, 0, PARSEC_DEV_CPU,
+                    PARSEC_DTD_EMPTY_FLAG, &home_rank,
+                    PARSEC_DTD_EMPTY_FLAG, pressure_tiles[pressure_index], PARSEC_DTD_ARG_END);
+            parsec_dtd_insert_task_with_task_class(dtd_tp, step_tc, 0, PARSEC_DEV_CUDA,
+                    PARSEC_DTD_EMPTY_FLAG, &home_rank,
+                    PARSEC_DTD_EMPTY_FLAG, pressure_tiles[pressure_index], PARSEC_DTD_ARG_END);
+        }
+        wait_everywhere(dtd_tp, nop_tc);
+        break;
     case LATE_GPU_READ:
         /* The first GPU has the only current value, and the second must get it. */
         prefer_gpu(tile, 1);
@@ -415,6 +438,11 @@ static void run_scenario(parsec_context_t *parsec, scenario_t scenario, int tria
     /* However it went, the last value of the array has to reach the host. */
     parsec_dtd_data_flush(dtd_tp, tile);
     wait_everywhere(dtd_tp, nop_tc);
+    for( int pressure_index = 0; pressure_index < EVICTING_TILES; pressure_index++ ) {
+        if( NULL == pressure_tiles[pressure_index] ) continue;
+        parsec_dtd_data_flush(dtd_tp, pressure_tiles[pressure_index]);
+    }
+    wait_everywhere(dtd_tp, nop_tc);
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
@@ -428,7 +456,7 @@ static void run_scenario(parsec_context_t *parsec, scenario_t scenario, int tria
             expect(home_rank, "an element of the array after the flush", trial, scenario, host_array[elem], expected_final);
         }
     }
-    PARSEC_OBJ_RELEASE(tile);
+    parsec_dtd_tile_release(tile);
 
     parsec_dtd_task_class_release(dtd_tp, init_tc);
     parsec_dtd_task_class_release(dtd_tp, fill_tc);
