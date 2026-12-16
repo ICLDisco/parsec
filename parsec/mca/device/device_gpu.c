@@ -1729,7 +1729,12 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                          * reserving for, which gave it a reader when it found the
                          * copy already on the device. Giving the reader back files
                          * the copy again once it is the last: it is not ours to
-                         * push back as well, or it would be on the list twice. */
+                         * push back as well, or it would be on the list twice.
+                         * It was our marker, though, and it is gone from the
+                         * list: re-arm the detector, or the search never sees
+                         * the marker again and spins on whatever copies keep
+                         * being pushed back. */
+                        gpu_mem_lru_cycling = NULL;
                         goto find_another_data;
                     }
                     temp_loc[i] = lru_gpu_elem;  /* save it such that it gets pushed back into the LRU */
