@@ -253,28 +253,27 @@ parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
  *
  * The parent may not have worked on the data of the tile at all: a task whose
  * input was received from another rank works in place on the copy the engine
- * created for it, which belongs to no data of the tile. Its output is then the
- * latest version, and what the data of the tile holds is older than the one
- * the parent was handed. @p parent_out is the output of the parent: if it is
- * not a copy of the data of the tile it is returned by the callers' fallback,
- * and the data is not read.
+ * created for it, or on a device copy of it, which belongs to no data of the
+ * tile. That copy holds the latest version, and what the data of the tile holds
+ * is older. The parent still holds the copy it was handed (@p parent_in), so it
+ * is the data of that copy that is read: the data of the tile in the usual case,
+ * the data the engine received into otherwise.
  *
  * @return the copy, to be given back with parsec_dtd_release_data_copy(); NULL
  *         if there is none to read, and the callers fall back on the parent's
  *         data_out, which nobody has kept.
  */
 static parsec_data_copy_t *
-parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_out,
-                                   const parsec_data_copy_t *parent_in)
+parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_in)
 {
     parsec_data_t *data = ((NULL != tile) && (NULL != tile->data_copy)) ? tile->data_copy->original : NULL;
     parsec_data_copy_t *latest = NULL;
 
     if( NULL == data ) return NULL;
-    /* The output of the parent can only be looked at if the parent holds it, which it
-     * does when that is the copy it was handed: a device copy it wrote is not held, and
-     * may be gone, or the memory of another data by now. */
-    if( (NULL != parent_out) && (parent_out == parent_in) && (parent_out->original != data) ) return NULL;
+    /* The output of the parent is not looked at: a device copy it wrote is not held, and may be
+     * gone, or the memory of another data by now. The copy it was handed is, and tells which data
+     * the latest version is the one of. */
+    if( (NULL != parent_in) && (NULL != parent_in->original) ) data = parent_in->original;
 
     parsec_atomic_lock(&data->lock);
     for( uint32_t device = 0; device < parsec_nb_devices; device++ ) {
@@ -453,7 +452,6 @@ parsec_dtd_activate_remote_successor(parsec_execution_stream_t *es,
     /* The producer completed: read the value from the data. The host copy goes
      * first, as the communication engine reads it without a write-back. */
     parsec_data_copy_t *latest = parsec_dtd_tile_retain_latest_copy(FLOW_OF(parent_task, parent_flow_index)->tile,
-                                                                    parent_task->super.data[parent_flow_index].data_out,
                                                                     parent_task->super.data[parent_flow_index].data_in);
     parsec_data_copy_t *copy = (NULL != latest) ? latest : parent_task->super.data[parent_flow_index].data_out;
 
@@ -518,8 +516,7 @@ parsec_dtd_activate_successor_of_completed_writer(parsec_execution_stream_t *es,
     {
         parsec_data_copy_t *latest = NULL;
         if( parsec_dtd_task_is_local(parent_task) ) {
-            latest = parsec_dtd_tile_retain_latest_copy(tile, parent_task->super.data[parent_flow_index].data_out,
-                                                        parent_task->super.data[parent_flow_index].data_in);
+            latest = parsec_dtd_tile_retain_latest_copy(tile, parent_task->super.data[parent_flow_index].data_in);
         }
         parsec_dtd_activate_successor_of_completed(es, parent_task, action_mask, latest);
         if( NULL != latest ) {
