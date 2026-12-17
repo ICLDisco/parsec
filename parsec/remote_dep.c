@@ -813,7 +813,12 @@ parsec_remote_dep_context_t parsec_remote_dep_context;
 int parsec_remote_dep_inited = 0;
 
 /* THIS FUNCTION MUST NOT BE CALLED WHILE REMOTE DEP IS ON.
- * NOT THREAD SAFE (AND SHOULD NOT BE) */
+ * NOT THREAD SAFE (AND SHOULD NOT BE)
+ * In a single-process run remote_dep_dequeue_on() calls it, through
+ * remote_dep_ce_reconfigure(), each time the engine is turned on, possibly
+ * with commands already queued. That is safe because every call asks for the
+ * same sizes (nb_nodes and MAX_PARAM_COUNT): only the first one allocates, and
+ * the later ones change nothing. */
 void remote_deps_allocation_init(int np, int max_output_deps)
 {
     /* First, if we have already allocated the list but it is now too tight,
