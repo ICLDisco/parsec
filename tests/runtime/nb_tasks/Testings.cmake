@@ -7,6 +7,10 @@ parsec_addtest_cmd(runtime/nb_tasks/nested_wait_callback ${SHM_TEST_CMD_LIST} ru
 set_tests_properties(runtime/nb_tasks/nested_wait_callback PROPERTIES TIMEOUT 120)
 parsec_addtest_cmd(runtime/nb_tasks/nested_wait_other_stream ${SHM_TEST_CMD_LIST} runtime/nb_tasks/nested_wait_other_stream)
 set_tests_properties(runtime/nb_tasks/nested_wait_other_stream PROPERTIES TIMEOUT 400)
+# Every task goes through the scheduler: A ends while the communication engine handles its registration (one process,
+# the main thread progresses it), and its callback, which waits for B, must not run there
+parsec_addtest_cmd(runtime/nb_tasks/nested_wait_other_stream:keep_none ${SHM_TEST_CMD_LIST} runtime/nb_tasks/nested_wait_other_stream --mca runtime_keep_highest_priority_task 0)
+set_tests_properties(runtime/nb_tasks/nested_wait_other_stream:keep_none PROPERTIES TIMEOUT 400)
 parsec_addtest_cmd(runtime/nb_tasks/callback_adds_taskpool ${SHM_TEST_CMD_LIST} runtime/nb_tasks/callback_adds_taskpool)
 set_tests_properties(runtime/nb_tasks/callback_adds_taskpool PROPERTIES TIMEOUT 120)
 parsec_addtest_cmd(runtime/nb_tasks/complete_outside_loop ${SHM_TEST_CMD_LIST} runtime/nb_tasks/complete_outside_loop)

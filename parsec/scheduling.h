@@ -173,6 +173,14 @@ int parsec_taskpool_update_runtime_nbtask(parsec_taskpool_t *tp, int32_t nb_task
 void parsec_taskpool_termination_detected(parsec_taskpool_t *tp);
 
 /**
+ * Run the completion callbacks that threads in a runtime-critical section (the
+ * progress of the communication engine, the management of a device) left for a
+ * compute stream, and return how many were run. Does nothing from such a
+ * section itself. Called from the loops that wait for work.
+ */
+int parsec_context_complete_deferred(parsec_execution_stream_t *es);
+
+/**
  * Loads the scheduler as selected using the MCA logic
  * You better not call this while computations are in progress,
  *  i.e. it should be safe to call this when the main thread is

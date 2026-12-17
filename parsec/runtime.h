@@ -583,6 +583,26 @@ parsec_taskpool_set_complete_callback(parsec_taskpool_t* parsec_tp,
                                       void* complete_data);
 
 /**
+ * The completion callback never blocks, never waits for another taskpool and
+ * never takes long: the runtime may call it from the thread that progresses the
+ * communications or manages a device. Without this flag, the callback is only
+ * called from a compute thread, outside the runtime-critical operations: it
+ * may run later than the completion that triggered it, but before the wait on
+ * the taskpool (or on its context) returns.
+ */
+#define PARSEC_TASKPOOL_CB_NONBLOCKING 0x1
+
+/**
+ * @brief Same as parsec_taskpool_set_complete_callback(), and tell what the
+ *        callback is allowed to do (PARSEC_TASKPOOL_CB_*).
+ */
+int
+parsec_taskpool_set_complete_callback_ex(parsec_taskpool_t* parsec_tp,
+                                         parsec_event_cb_t complete_cb,
+                                         void* complete_data,
+                                         uint32_t flags);
+
+/**
  * @brief Get the current completion callback associated with a PaRSEC taskpool
  *
  * @details

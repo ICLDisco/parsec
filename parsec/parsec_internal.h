@@ -177,6 +177,11 @@ struct parsec_taskpool_s {
     void*                       on_enqueue_data; /**< Data to pass to on_enqueue when called */
     parsec_event_cb_t           on_complete;     /**< Callback called when the taskpool is completed */
     void*                       on_complete_data;/**< Data to pass to on_complete when called */
+    uint32_t                    on_complete_flags; /**< PARSEC_TASKPOOL_CB_* flags of on_complete */
+    volatile int32_t            completion_pending; /**< The completion was handed to a compute stream, and is not
+                                                     *   done: the taskpool is not over, whatever its termination
+                                                     *   detector says */
+    struct parsec_taskpool_s*   deferred_completion_next; /**< Link of the context list of deferred completions */
     parsec_event_cb_t           on_enter_wait;   /**< Callback called when the taskpool enters blocking wait */
     void*                       on_enter_wait_data;
     parsec_event_cb_t           on_leave_wait;   /**< Callback called when the taskpool leaves blocking wait */
