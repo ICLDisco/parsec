@@ -205,6 +205,15 @@ struct parsec_reshape_promise_description_s {
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... );
 /* assumed: void **in_data, parsec_execution_stream_t *es, parsec_task_t *task */
 
+/**
+ * Move the data of @p src into @p dst (a host copy) through the layouts of
+ * @p layout, with the communication engine. Data held only by a device cannot
+ * be read by the engine: this is fatal (see the definition).
+ */
+int parsec_reshape_copy(struct parsec_execution_stream_s *es,
+                        struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,
+                        const struct parsec_dep_type_description_s *layout);
+
 struct remote_dep_output_param_s {
     /** Never change this structure without understanding the
      *   "subtle" relation with remote_deps_allocation_init in
@@ -550,6 +559,23 @@ static inline void parsec_dep_wire_receive(parsec_dep_wire_description_t *wire,
 }
 extern int parsec_param_comm_thread_multiple;
 
+/**
+ * What the runtime counts about the data it receives from other processes,
+ * whatever the DSL: every received version of a data goes in the memory of its
+ * data collection (in place, which only DTD does, and only for the owner) or in
+ * a new copy. The counts are for the process, since it started.
+ */
+typedef enum parsec_remote_dep_statistic_e {
+    PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE = 0,  /**< received in the memory of the data collection */
+    PARSEC_REMOTE_DEP_STAT_RECV_COPIED,        /**< received in a new copy */
+    PARSEC_REMOTE_DEP_STAT_COUNT
+} parsec_remote_dep_statistic_t;
+
+PARSEC_DECLSPEC void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which);
+PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT]);
+/** Print the statistics of the remote dependencies of this process */
+PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
+
 #ifdef DISTRIBUTED
 
 typedef struct {
@@ -577,22 +603,6 @@ int remote_dep_dequeue_nothread_progress(parsec_execution_stream_t* es, int cycl
 /* This returns the deps to the freelist, no use counter */
 void remote_deps_free(parsec_remote_deps_t* deps);
 
-/**
- * What the runtime counts about the data it receives from other processes,
- * whatever the DSL: every received version of a data goes in the memory of its
- * data collection (in place, which only DTD does, and only for the owner) or in
- * a new copy. The counts are for the process, since it started.
- */
-typedef enum parsec_remote_dep_statistic_e {
-    PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE = 0,  /**< received in the memory of the data collection */
-    PARSEC_REMOTE_DEP_STAT_RECV_COPIED,        /**< received in a new copy */
-    PARSEC_REMOTE_DEP_STAT_COUNT
-} parsec_remote_dep_statistic_t;
-
-PARSEC_DECLSPEC void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which);
-PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT]);
-/** Print the statistics of the remote dependencies of this process */
-PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
 
 int parsec_remote_dep_init(parsec_context_t* context);
 int parsec_remote_dep_fini(parsec_context_t* context);
@@ -656,6 +666,13 @@ int remote_dep_bcast_group_size(int nb_outputs);
 #endif
 
 #else
+/* Memcpy a particular data using datatype specification: with no communication
+ * thread to hand it to, the calling thread does it. */
+void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
+                              parsec_taskpool_t* tp,
+                              parsec_data_copy_t *dst,
+                              parsec_data_copy_t *src,
+                              parsec_dep_data_description_t* data);
 #define parsec_remote_dep_init(ctx)            0
 #define parsec_remote_dep_fini(ctx)            0
 #define parsec_remote_dep_on(ctx)              0

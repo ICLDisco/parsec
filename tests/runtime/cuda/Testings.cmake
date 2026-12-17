@@ -134,6 +134,13 @@ if(PARSEC_HAVE_CUDA)
                          TIMEOUT 60
                          PASS_REGULAR_EXPRESSION "TEST PASSED: 64 of 64 CUDA bodies ran")
   endif()
+  if(TARGET gpu_reshape)
+    # Reshaping a value that only a device holds needs the communication engine
+    # to take device memory, which a process without MPI never does and an MPI
+    # without CUDA support does not either. The test leaves that chain out
+    # then, so the same entry works with every MPI library.
+    parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1)
+  endif()
   if(TARGET ptg_pingpong)
     parsec_addtest_cmd(runtime/cuda/ptg_pingpong:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/ptg_pingpong --mca device_cuda_enabled 2 --mca device_show_statistics 1)
     set_tests_properties(runtime/cuda/ptg_pingpong:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)

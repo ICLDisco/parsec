@@ -99,6 +99,30 @@ size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const par
     return (0 == count) ? 1 : count;
 }
 
+static volatile int64_t parsec_remote_dep_statistics[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which)
+{
+    parsec_atomic_fetch_inc_int64(&parsec_remote_dep_statistics[which]);
+}
+
+void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT])
+{
+    for(int i = 0; i < PARSEC_REMOTE_DEP_STAT_COUNT; i++)
+        stats[i] = (uint64_t)parsec_remote_dep_statistics[i];
+}
+
+void parsec_remote_dep_print_statistics(parsec_context_t* context)
+{
+    uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT];
+
+    parsec_remote_dep_get_statistics(stats);
+    (void)context;
+    parsec_inform("remote data received: %"PRIu64" versions in the memory of the data collection, "
+                  "%"PRIu64" in a new copy",
+                  stats[PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE], stats[PARSEC_REMOTE_DEP_STAT_RECV_COPIED]);
+}
+
 #ifdef DISTRIBUTED
 
 /* comm_yield mode: see valid values in the corresponding mca_register */
@@ -185,21 +209,6 @@ remote_dep_dec_flying_messages(parsec_taskpool_t *handle)
 
 /* Mark that ncompleted of the remote deps are finished, and return the remote dep to
  * the free items queue if it is now done */
-void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
-                                     const parsec_data_copy_t *from,
-                                     const parsec_data_copy_t *to)
-{
-    /* Two copies of the same data hold the same value, which is what makes one
-     * readable in place of the other, but the DSL is free to give them
-     * different shapes. What to send was described against the copy we asked
-     * for, so it only carries over to the one we got while the two agree on a
-     * layout; otherwise the substitute has to be described by its own. */
-    if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    layout->datatype = to->dtt;
-    layout->count    = 1;
-    layout->displ    = 0;
-}
-
 int
 remote_dep_complete_and_cleanup(parsec_remote_deps_t** deps,
                                 int ncompleted)
@@ -414,30 +423,6 @@ int parsec_remote_dep_reconfigure(parsec_context_t* context)
     if(context->nb_nodes > 1)
         context->remote_dep_fw_mask_sizeof = ((context->nb_nodes + 31) / 32) * sizeof(uint32_t);
     return PARSEC_SUCCESS;
-}
-
-static volatile int64_t parsec_remote_dep_statistics[PARSEC_REMOTE_DEP_STAT_COUNT];
-
-void parsec_remote_dep_count_statistic(parsec_remote_dep_statistic_t which)
-{
-    parsec_atomic_fetch_inc_int64(&parsec_remote_dep_statistics[which]);
-}
-
-void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT])
-{
-    for(int i = 0; i < PARSEC_REMOTE_DEP_STAT_COUNT; i++)
-        stats[i] = (uint64_t)parsec_remote_dep_statistics[i];
-}
-
-void parsec_remote_dep_print_statistics(parsec_context_t* context)
-{
-    uint64_t stats[PARSEC_REMOTE_DEP_STAT_COUNT];
-
-    parsec_remote_dep_get_statistics(stats);
-    (void)context;
-    parsec_inform("remote data received: %"PRIu64" versions in the memory of the data collection, "
-                  "%"PRIu64" in a new copy",
-                  stats[PARSEC_REMOTE_DEP_STAT_RECV_IN_PLACE], stats[PARSEC_REMOTE_DEP_STAT_RECV_COPIED]);
 }
 
 int parsec_remote_dep_fini(parsec_context_t* context)
