@@ -272,7 +272,7 @@ int main(int argc, char **argv)
     for( int array_index = 0; array_index < nb_arrays; array_index++ ) {
         tiles[array_index] = parsec_dtd_tile_new(dtd_tp, 0);
         /* The test looks at the array through the tile once everything is over. */
-        PARSEC_OBJ_RETAIN(tiles[array_index]);
+        parsec_dtd_tile_retain(tiles[array_index]);
         insert(dtd_tp, init_class, PARSEC_DEV_CPU, 0, tiles[array_index], array_index, 0, 0);
     }
 
@@ -335,7 +335,7 @@ int main(int argc, char **argv)
            reader_found_other_iteration, reader_array_changed, writer_started_among_readers, writer_found_other_value);
 
     for( int array_index = 0; array_index < nb_arrays; array_index++ ) {
-        PARSEC_OBJ_RELEASE(tiles[array_index]);
+        parsec_dtd_tile_release(tiles[array_index]);
     }
     parsec_dtd_task_class_release(dtd_tp, init_class);
     parsec_dtd_task_class_release(dtd_tp, write_host_class);

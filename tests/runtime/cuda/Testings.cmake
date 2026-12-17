@@ -160,6 +160,8 @@ if(PARSEC_HAVE_CUDA)
   if(TARGET dtd_gpu_late_successor)
     parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10)
     set_tests_properties(runtime/cuda/dtd_gpu_late_successor:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:gpu:small ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 4)
+    set_tests_properties(runtime/cuda/dtd_gpu_late_successor:gpu:small PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     # The GPUs cannot read each other's memory: a task on the second one can
     # only get what the first wrote through the host.
     parsec_addtest_cmd(runtime/cuda/dtd_gpu_late_successor:gpu:nopeer ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_late_successor --mca device_cuda_enabled 2 --mca device_cuda_memory_use 10 --mca device_cuda_nvlink_mask 0)

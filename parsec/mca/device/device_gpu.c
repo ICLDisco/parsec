@@ -1336,7 +1336,14 @@ parsec_device_memory_release( parsec_device_gpu_module_t* gpu_device )
          * once it is gone would fail far from the actual mistake. */
         int32_t nb_in_use = parsec_obj_freelist_destruct(&gpu_device->data_copy_freelist);
         if( 0 != nb_in_use ) {
-            parsec_fatal("GPU[%d:%s]: %d data copies allocated by the device are still in use",
+            /* The copies that were on the device lists are gone by now, and with them the
+             * ones that belonged to a data that was destroyed. What is left is held by a
+             * data nobody destroyed (a tile or a data that was leaked, or released the wrong
+             * way), or by a task or a communication that is still using it. A copy that was
+             * evicted and left as a placeholder is on no list, so it ends up here. */
+            parsec_fatal("GPU[%d:%s]: %d data copies allocated by the device were not released before it was torn down. "
+                         "The data they belong to was never destroyed (e.g. a tile or a data collection leaked or "
+                         "released with the wrong call), or something still uses them.",
                          gpu_device->super.device_index, gpu_device->super.name, nb_in_use);
         }
     }

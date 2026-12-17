@@ -475,6 +475,16 @@ parsec_dtd_remote_task_release( parsec_dtd_task_t *this_task );
 parsec_hook_return_t
 parsec_dtd_release_local_task( parsec_dtd_task_t *this_task );
 
+/**
+ * Activate a successor inserted after its parent completed, from the data as
+ * it stands (see insert_function.c). At least one of them has to be local.
+ */
+void
+parsec_dtd_activate_successor_of_completed_writer(parsec_execution_stream_t *es,
+                                                  parsec_dtd_tile_t *tile,
+                                                  parsec_dtd_task_t *parent_task, int parent_flow_index,
+                                                  parsec_dtd_task_t *successor, int successor_flow_index);
+
 void
 parsec_dtd_tile_retain( parsec_dtd_tile_t *tile );
 
