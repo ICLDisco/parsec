@@ -490,15 +490,17 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
     assert(gpu_task->task_type == PARSEC_GPU_TASK_TYPE_D2HTRANSFER);
     for( int i = 0; i < task->locals[0].value; i++ ) {
         gpu_copy = task->data[i].data_out;
-        parsec_atomic_lock(&gpu_copy->original->lock);
+        /* The reader this transfer holds on the copy is what keeps the copy
+         * attached to its data, and it is given up right below. Read the data
+         * once, while that holds: this loop does not ask the copy again. */
+        original = gpu_copy->original;
+        parsec_atomic_lock(&original->lock);
         (void)parsec_atomic_fetch_dec_int32(&gpu_copy->readers);
         gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
         /* Whoever asked for this value gets it now, or asks again. */
         gpu_copy->flags &= ~PARSEC_DATA_FLAG_WRITEBACK_REQUESTED;
-        gpu_device->super.data_out_to_host += gpu_copy->original->span; /* TODO: not hardcoded, use datatype size */
+        gpu_device->super.data_out_to_host += original->span; /* TODO: not hardcoded, use datatype size */
         assert(gpu_copy->readers >= 0);
-
-        original = gpu_copy->original;
 
         cpu_copy = original->device_copies[0];
 
@@ -546,7 +548,12 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
         (void)parsec_atomic_fetch_add_int32(&cpu_copy->readers,
                                             PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
-        parsec_atomic_unlock(&gpu_copy->original->lock);
+        /* A reader that waited for the mirror runs from here on, and the last
+         * user of the data destroys it: the copy is then detached without this
+         * lock (parsec_data_release_copies), and no longer names its data. The
+         * data itself waits for this lock before it goes (parsec_data_destruct),
+         * so it is still there to be unlocked. */
+        parsec_atomic_unlock(&original->lock);
     }
 
     /* Whoever waits for the host to hold these values can go on. This is after
