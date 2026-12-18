@@ -233,6 +233,32 @@ parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
 }
 
 /**
+ * The copy of @p data that holds its latest version, with a reference taken
+ * for the caller, or NULL if none can be read: the highest readable version,
+ * on the lowest device (the host, if it holds it). See
+ * parsec_dtd_tile_retain_latest_copy() for what the reference protects.
+ */
+static parsec_data_copy_t *
+parsec_dtd_data_retain_latest_copy(parsec_data_t *data)
+{
+    parsec_data_copy_t *latest = NULL;
+
+    parsec_atomic_lock(&data->lock);
+    for( uint32_t device = 0; device < parsec_nb_devices; device++ ) {
+        parsec_data_copy_t *copy = data->device_copies[device];
+        if( !parsec_dtd_copy_is_readable(copy) ) continue;
+        if( (NULL == latest) || (copy->version > latest->version) ) {
+            latest = copy;
+        }
+    }
+    if( NULL != latest ) {
+        parsec_dtd_retain_data_copy(latest);
+    }
+    parsec_atomic_unlock(&data->lock);
+    return latest;
+}
+
+/**
  * The copy that holds the latest version of the data of @p tile, with a
  * reference taken for the caller.
  *
@@ -267,7 +293,7 @@ static parsec_data_copy_t *
 parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_in)
 {
     parsec_data_t *data = ((NULL != tile) && (NULL != tile->data_copy)) ? tile->data_copy->original : NULL;
-    parsec_data_copy_t *latest = NULL;
+    parsec_data_copy_t *latest;
 
     if( NULL == data ) return NULL;
     /* The output of the parent is not looked at: a device copy it wrote is not held, and may be
@@ -275,18 +301,7 @@ parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_co
      * the latest version is the one of. */
     if( (NULL != parent_in) && (NULL != parent_in->original) ) data = parent_in->original;
 
-    parsec_atomic_lock(&data->lock);
-    for( uint32_t device = 0; device < parsec_nb_devices; device++ ) {
-        parsec_data_copy_t *copy = data->device_copies[device];
-        if( !parsec_dtd_copy_is_readable(copy) ) continue;
-        if( (NULL == latest) || (copy->version > latest->version) ) {
-            latest = copy;
-        }
-    }
-    if( NULL != latest ) {
-        parsec_dtd_retain_data_copy(latest);
-    }
-    parsec_atomic_unlock(&data->lock);
+    latest = parsec_dtd_data_retain_latest_copy(data);
     if( NULL == latest ) {
         /* Not expected: the callers fall back on a copy that may be gone. */
         static volatile int32_t reported = 0;
@@ -2769,6 +2784,24 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
             parsec_dtd_tile_t *tile = (FLOW_OF(current_task, current_dep))->tile;
             if( (NULL != tile) && (parsec_dtd_tile_reader_count(tile) > 0) ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
+            }
+            /* A fence of a PARSEC_ATOMIC_WRITE run touches no data: what it hands to its successors is
+             * what the run wrote. The readers the epilogue waited for were the tasks of the run, and the
+             * copy it was handed when it was inserted, before they executed, may not be the one they
+             * wrote: a run on the CPU writes the host copy even when it was handed one on a device. The
+             * run is over: take the latest copy of the data the fence was handed, which is not the data
+             * of the tile on a rank that does not own it (a received copy belongs to a data of its own).
+             * For a prologue, which only follows readers, nothing is newer. */
+            if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)this_task->task_class) &&
+                (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) ) {
+                parsec_data_copy_t *latest = parsec_dtd_data_retain_latest_copy(copy->original);
+                if( (NULL != latest) && (latest->version > copy->version) ) {
+                    current_task->super.data[current_dep].data_in = latest;
+                    parsec_dtd_release_data_copy(copy);
+                    copy = latest;
+                } else if( NULL != latest ) {
+                    parsec_dtd_release_data_copy(latest);
+                }
             }
             /* Whatever else reads the copy (a message in flight, a task body)
              * also keeps the writer out. That holds for a copy on a device as
