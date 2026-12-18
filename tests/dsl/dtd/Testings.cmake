@@ -74,6 +74,11 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
   set_tests_properties(dsl/dtd/new_tile:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   parsec_addtest_cmd(dsl/dtd/atomic_write:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
   set_tests_properties(dsl/dtd/atomic_write:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  # CPU writers between GPU writers of the same tiles, inserted with parsec_dtd_insert_task() or (:chore) with a task class.
+  parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
+  parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:atomic ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --mca device_cuda_enabled 1 --mca device cuda)
+  parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:atomic:chore ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --chore --mca device_cuda_enabled 1 --mca device cuda)
+  set_tests_properties(dsl/dtd/cpu_writer_after_gpu dsl/dtd/cpu_writer_after_gpu:atomic dsl/dtd/cpu_writer_after_gpu:atomic:chore PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   # The readers and the writers of an array spread over the host and two GPUs.
   foreach(where cpu gpu mix)
     parsec_addtest_cmd(dsl/dtd/war_loop:${where}:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
@@ -239,6 +244,11 @@ if( MPI_C_FOUND )
                                                                                           TIMEOUT 120)
     parsec_addtest_cmd(dsl/dtd/atomic_write_matrix:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_matrix --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/atomic_write_matrix:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # The CPU writers of cpu_writer_after_gpu on the rank after the owner of the tile, which works on a received copy.
+    parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:mp:atomic:remote ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --remote --mca device_cuda_enabled 1 --mca device cuda)
+    parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:mp:atomic:chore:remote ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --chore --remote --mca device_cuda_enabled 1 --mca device cuda)
+    set_tests_properties(dsl/dtd/cpu_writer_after_gpu:mp:atomic:remote dsl/dtd/cpu_writer_after_gpu:mp:atomic:chore:remote
+                         PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 60)
     parsec_addtest_cmd(dsl/dtd/war_loop:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS}
                        dsl/dtd/dtd_test_war_loop --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10
                        -- -w mix -d mix)
