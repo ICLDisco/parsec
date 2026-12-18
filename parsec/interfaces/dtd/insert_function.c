@@ -4260,9 +4260,17 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
                 incarnations[0].hook = parsec_dtd_gpu_task_submit;
                 dtd_tc->gpu_func_ptr = (parsec_advance_task_function_t)fpointer;
             }
+            else if( (parsec_dtd_funcptr_t *)fake_first_out_body == fpointer ) {
+                /* A placeholder for what the tile went through before: it takes nothing */
+                incarnations[0].hook = fpointer;
+                dtd_tc->cpu_func_ptr = fpointer;
+            }
             else {
-                /* Default case: the user-provided function is directly the hook to call */
-                incarnations[0].hook = fpointer; // We can directly call the CPU hook
+                /* As for a chore added with parsec_dtd_task_class_add_chore(): the
+                 * submit takes the ownership of what the task writes back from a
+                 * GPU before the user function runs, or the next GPU task keeps
+                 * its old copy; it also bumps the version of an ATOMIC_WRITE flow. */
+                incarnations[0].hook = parsec_dtd_cpu_task_submit;
                 dtd_tc->cpu_func_ptr = fpointer;
             }
             incarnations[1].type = PARSEC_DEV_NONE;
