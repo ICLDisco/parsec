@@ -112,6 +112,14 @@
  * @details for more details, see `PARSEC_PROFILING_EVENT_TIME_AT_START`.
  */
 #define PARSEC_PROFILING_EVENT_TIME_AT_END      (0<<3)
+
+/* Task parameters are recorded at entry, before the task can change hands.
+ * The signed hook result travels in the high byte of the end event's flags.
+ * Older traces carry the result in the payload instead. */
+#define PARSEC_PROFILING_EVENT_HAS_RESULT       (1<<4)
+#define PARSEC_PROFILING_EVENT_RESULT(rc)       (PARSEC_PROFILING_EVENT_HAS_RESULT | ((uint8_t)(rc) << 8))
+#define PARSEC_PROFILING_EVENT_GET_RESULT(flags) ((int8_t)((flags) >> 8))
+
 /**
  * @brief Constant to use when no handle/object ID can be associated
  *        with an event

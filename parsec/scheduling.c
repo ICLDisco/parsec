@@ -9,7 +9,7 @@
 #include "parsec/mca/mca_repository.h"
 #include "parsec/mca/sched/sched.h"
 #include "parsec/mca/device/device.h"
-#include "parsec/profiling.h"
+#include "parsec/profiling_internal.h"
 #include "datarepo.h"
 #include "parsec/execution_stream.h"
 #include "parsec/vpmap.h"
@@ -291,33 +291,44 @@ int __parsec_execute( parsec_execution_stream_t* es,
      */
     parsec_device_module_t *dev = task->selected_device;
     assert( NULL != dev );
+#if defined(PARSEC_PROF_TRACE) && defined(PARSEC_PROF_PINS)
+    /* A hook can run another task on this stream before it returns. */
+    parsec_profiling_stream_t *stream = es->es_profile;
+    parsec_exec_profile_t outer;
+    if( NULL != stream ) {
+        outer = stream->exec;
+        stream->exec.end_key = -1;
+    }
+#endif
     PARSEC_PINS(es, EXEC_BEGIN, task);
     rc = hook( es, task );
-    /* A body that declines is not reading anything either, and will pin again
-     * when tried afresh. One that returns ASYNC is not done reading yet, so it
-     * keeps its pins until the task is completed.
-     */
-    if( PARSEC_HOOK_RETURN_ASYNC != rc ) {
-        parsec_task_unpin_inputs(task);
+#if defined(PARSEC_PROF_TRACE) && defined(PARSEC_PROF_PINS)
+    if( NULL != stream ) {
+        parsec_profile_exec_end(stream, rc, PARSEC_PROFILING_EVENT_TIME_AT_START);
+        stream->exec = outer;
     }
-#if defined(PARSEC_PROF_TRACE)
-    /* A task that went ASYNC belongs to whoever took it, and may have been
-     * completed and released by now: it is not ours to write to. */
-    if( PARSEC_HOOK_RETURN_ASYNC != rc )
-        task->prof_info.task_return_code = rc;
 #endif
-    /* Record EXEC_END event to ensure the EXEC_BEGIN is completed
-     * return code was stored in task_return_code */
+    /* On ASYNC another thread may already have released the task. No
+     * callback that needs the task itself can run here (#908). */
+    if( PARSEC_HOOK_RETURN_ASYNC == rc )
+        return rc;
+
+    /* A body that declines is not reading anything either, and will pin again
+     * when tried afresh. A body that returned ASYNC is still reading, and is
+     * not handled here: its pins stay until the task is completed.
+     */
+    parsec_task_unpin_inputs(task);
+#if defined(PARSEC_PROF_TRACE)
+    task->prof_info.task_return_code = rc;
+#endif
     PARSEC_PINS(es, EXEC_END, task);
 
     assert( PARSEC_HOOK_RETURN_NEXT != rc );
-    if( PARSEC_HOOK_RETURN_ASYNC != rc ) {
-        /* Let's assume everything goes just fine */
-        task->status = PARSEC_TASK_STATUS_COMPLETE;
-        if(!PARSEC_DEV_IS_GPU(dev->type)) {
-            /* accelerators count their own executed tasks */
-            parsec_atomic_fetch_inc_int64((int64_t*)&dev->executed_tasks);
-        }
+    /* Let's assume everything goes just fine */
+    task->status = PARSEC_TASK_STATUS_COMPLETE;
+    if(!PARSEC_DEV_IS_GPU(dev->type)) {
+        /* accelerators count their own executed tasks */
+        parsec_atomic_fetch_inc_int64((int64_t*)&dev->executed_tasks);
     }
 
     return rc;

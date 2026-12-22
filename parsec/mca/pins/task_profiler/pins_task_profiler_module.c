@@ -9,7 +9,7 @@
 #include "parsec/parsec_config.h"
 #include "parsec/mca/pins/pins.h"
 #include "pins_task_profiler.h"
-#include "parsec/profiling.h"
+#include "parsec/profiling_internal.h"
 #include "parsec/execution_stream.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/parsec_binary_profile.h"
@@ -73,9 +73,6 @@ static void task_profiler_schedule_end(struct parsec_execution_stream_s*     es,
 static void task_profiler_exec_count_begin(struct parsec_execution_stream_s*   es,
                                            struct parsec_task_s*               task,
                                            struct parsec_pins_next_callback_s* cb_data);
-static void task_profiler_exec_count_end(struct parsec_execution_stream_s*     es,
-                                         struct parsec_task_s*                 task,
-                                         struct parsec_pins_next_callback_s*   cb_data);
 
 const parsec_pins_module_t parsec_pins_task_profiler_module = {
     &parsec_pins_task_profiler_component,
@@ -187,8 +184,6 @@ static void pins_thread_init_task_profiler(struct parsec_execution_stream_s * es
     if (PARSEC_PINS_FLAG_ENABLED(EXEC_BEGIN)) {
         event_cb = (parsec_pins_next_callback_t*)malloc(sizeof(parsec_pins_next_callback_t));
         PARSEC_PINS_REGISTER(es, EXEC_BEGIN, task_profiler_exec_count_begin, event_cb);
-        event_cb = (parsec_pins_next_callback_t*)malloc(sizeof(parsec_pins_next_callback_t));
-        PARSEC_PINS_REGISTER(es, EXEC_END, task_profiler_exec_count_end, event_cb);
     }
 
     if (PARSEC_PINS_FLAG_ENABLED(RELEASE_DEPS_BEGIN)) {
@@ -247,8 +242,6 @@ static void pins_thread_fini_task_profiler(struct parsec_execution_stream_s * es
 
     if (PARSEC_PINS_FLAG_ENABLED(EXEC_BEGIN)) {
         PARSEC_PINS_UNREGISTER(es, EXEC_BEGIN, task_profiler_exec_count_begin, &event_cb);
-        free(event_cb);
-        PARSEC_PINS_UNREGISTER(es, EXEC_END, task_profiler_exec_count_end, &event_cb);
         free(event_cb);
     }
 
@@ -497,26 +490,25 @@ task_profiler_exec_count_begin(struct parsec_execution_stream_s*   es,
                                struct parsec_task_s*               task,
                                struct parsec_pins_next_callback_s* cb_data)
 {
-    if (NULL != task->taskpool->profiling_array &&
-        task->task_class->task_class_id < task->taskpool->nb_task_classes)
-        PARSEC_TASK_PROF_TRACE_FLAGS(es->es_profile,
-                               task->taskpool->profiling_array[START_KEY(task->task_class->task_class_id)],
-                               task,
-                               PARSEC_PROFILING_EVENT_TIME_AT_END, 0);
+    const parsec_task_class_t *task_class = task->task_class;
     (void)cb_data;
-}
+    if( !parsec_profile_enabled || NULL == es->es_profile || NULL == task->taskpool->profiling_array ||
+        task_class->task_class_id >= task->taskpool->nb_task_classes )
+        return;
 
-static void
-task_profiler_exec_count_end(struct parsec_execution_stream_s*   es,
-                             struct parsec_task_s*               task,
-                             struct parsec_pins_next_callback_s* cb_data)
-{
-    if (NULL != task->taskpool->profiling_array &&
-        task->task_class->task_class_id < task->taskpool->nb_task_classes)
-        PARSEC_TASK_PROF_TRACE_FLAGS(es->es_profile,
-                               task->taskpool->profiling_array[END_KEY(task->task_class->task_class_id)],
-                               task,
-                               PARSEC_PROFILING_EVENT_TIME_AT_START, 1);
-    (void)cb_data;
+    parsec_exec_profile_t *profile = &es->es_profile->exec;
+    int start_key = PARSEC_PROF_FUNC_KEY_START(task->taskpool, task_class->task_class_id);
+    int end_key = PARSEC_PROF_FUNC_KEY_END(task->taskpool, task_class->task_class_id);
+    if( start_key < 2 || end_key < 2 )
+        return;
+    profile->event_id = task_class->key_functions->key_hash(
+        task_class->make_key(task->taskpool, task->locals), NULL);
+    profile->taskpool_id = task->taskpool->taskpool_id;
+    profile->end_key = end_key;
+    /* Never report a previous attempt's result in the entry payload. */
+    task->prof_info.task_return_code = -1;
+    parsec_profiling_trace_flags_info_fn(es->es_profile, start_key, profile->event_id,
+                                         profile->taskpool_id, task_class->profile_info, task,
+                                         PARSEC_PROFILING_EVENT_TIME_AT_END);
 }
 

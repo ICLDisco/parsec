@@ -127,6 +127,10 @@ for k in range(NB):
             first = aes.iloc[0]
             second = aes.iloc[1]
             ref = fa.iloc[0]
+            if first.trc != -4 or second.trc != 0:  # PARSEC_HOOK_RETURN_ASYNC, then DONE
+                print("Error: ASYNC({}) returned {} then {}".format(k, first.trc, second.trc),
+                      file=sys.stderr)
+                error += 1
             if first.end < ref.begin or first.end > ref.end:
                 print("Error: first occurrence of ASYNC({}) should end within FULL_ASYNC({})".format(k, k),
                       file=sys.stderr)
