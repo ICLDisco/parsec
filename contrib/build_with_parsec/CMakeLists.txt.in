@@ -18,7 +18,7 @@ if(POLICY CMP0104)
 endif()
 
 set(PaRSEC_ROOT "@CMAKE_INSTALL_PREFIX@" CACHE PATH "Location of the PaRSEC installation")
-find_package(PaRSEC REQUIRED)
+find_package(PaRSEC @PARSEC_VERSION_MAJOR@.@PARSEC_VERSION_MINOR@.@PARSEC_VERSION_RELEASE@ EXACT CONFIG REQUIRED)
 if(NOT TARGET PaRSEC::parsec AND NOT TARGET PaRSEC::parsec_ptgpp)
   message(FATAL_ERROR "User requested PaRSEC with PaRSEC_ROOT=${PaRSEC_ROOT} not found")
 endif()
