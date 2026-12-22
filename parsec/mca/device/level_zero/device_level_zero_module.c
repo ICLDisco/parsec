@@ -529,7 +529,7 @@ parsec_level_zero_module_fini(parsec_device_module_t* device)
     ze_result_t status;
     int j, k;
 
-    /* Release the registered memory */
+    parsec_device_gpu_release_infos(gpu_device);
     parsec_device_memory_release(gpu_device);
 
     /* Release pending queue and heap */
@@ -567,9 +567,6 @@ parsec_level_zero_module_fini(parsec_device_module_t* device)
         //parsec_sycl_wrapper_queue_destroy(level_zero_stream->swq);
         level_zero_stream->swq = NULL;
         free(exec_stream->name);
-
-        /* Release Info object array */
-        PARSEC_OBJ_DESTRUCT(&exec_stream->infos);
     }
     // All exec_stream_t are allocated in a single malloc in gpu_device->exec_stream[0]
     free(gpu_device->exec_stream[0]);

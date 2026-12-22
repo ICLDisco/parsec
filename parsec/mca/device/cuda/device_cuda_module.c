@@ -749,7 +749,7 @@ parsec_cuda_module_fini(parsec_device_module_t* device)
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_device_fini) cudaSetDevice", status,
                             {continue;} );
 
-    /* Release the registered memory */
+    parsec_device_gpu_release_infos(gpu_device);
     parsec_device_memory_release(gpu_device);
 
     /* Release pending queue and heap */
@@ -783,9 +783,6 @@ parsec_cuda_module_fini(parsec_device_module_t* device)
         /* Release the stream */
         cudaStreamDestroy( cuda_stream->cuda_stream );
         free(exec_stream->name);
-
-        /* Release Info object array */
-        PARSEC_OBJ_DESTRUCT(&exec_stream->infos);
     }
     // All exec streams are stored in a single malloc block at exec_stream[0]
     free(gpu_device->exec_stream[0]);
