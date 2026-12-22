@@ -68,18 +68,21 @@ else(FLEX_FOUND AND BISON_FOUND)
   set(FLEX_keyval_flex_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/utils/keyval_lex.l.c)
   set(FLEX_show_help_flex_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/utils/show_help_lex.l.c)
   # Copy from cold storage, and fail the compilation if sources get modified
+  # tar preserves old timestamps, so refresh the outputs for incremental builds.
   add_custom_command(
     OUTPUT ${FLEX_keyval_flex_OUTPUTS}
-    DEPENDS ${PARSEC_PERGEN_FLEX_BISON_ARCHIVE} utils/keyval_lex.l # force reexecution if .l file changed (to check status)
+    DEPENDS ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} utils/keyval_lex.l # force reexecution if .l file changed (to check status)
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
     COMMAND ${CMAKE_COMMAND} -Dsrcdir=${CMAKE_CURRENT_SOURCE_DIR} -Dsource=utils/keyval_lex.l -Dmissing=FLEX_FOUND -P ${PROJECT_SOURCE_DIR}/cmake_modules/pregen_flex_bison.cmake
-    COMMAND ${CMAKE_COMMAND} -E tar x ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} -- parsec/utils/keyval_lex.l.c)
+    COMMAND ${CMAKE_COMMAND} -E tar x ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} -- parsec/utils/keyval_lex.l.c
+    COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${FLEX_keyval_flex_OUTPUTS})
   add_custom_command(
     OUTPUT ${FLEX_show_help_flex_OUTPUTS}
     DEPENDS ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} utils/show_help_lex.l # force reexecution if .l file changed (to check status)
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
     COMMAND ${CMAKE_COMMAND} -Dsrcdir=${CMAKE_CURRENT_SOURCE_DIR} -Dsource=utils/show_help_lex.l -Dmissing=FLEX_FOUND -P ${PROJECT_SOURCE_DIR}/cmake_modules/pregen_flex_bison.cmake
-    COMMAND ${CMAKE_COMMAND} -E tar x ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} -- parsec/utils/show_help_lex.l.c)
+    COMMAND ${CMAKE_COMMAND} -E tar x ${PARSEC_PREGEN_FLEX_BISON_ARCHIVE} -- parsec/utils/show_help_lex.l.c
+    COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${FLEX_show_help_flex_OUTPUTS})
 endif(FLEX_FOUND AND BISON_FOUND)
 
 list(APPEND BASE_SOURCES ${FLEX_keyval_flex_OUTPUTS} ${FLEX_show_help_flex_OUTPUTS})
