@@ -715,6 +715,9 @@ cdef construct_stream(builder, skeleton_only, dbp_multifile_reader_t * dbp, dbp_
                                 except:
                                     print('Failed to extract info from the stop event (taskpoolid {0} event_id {1})'.format(taskpool_id, event_id))
 
+                        if dbp_event_get_flags(event_e) & PARSEC_PROFILING_EVENT_HAS_RESULT:
+                            event['trc'] = PARSEC_PROFILING_EVENT_GET_RESULT(dbp_event_get_flags(event_e))
+
                         # 'end' and 'begin' are unsigned, so subtraction is invalid if they are
                         if end >= begin and (end - begin) <= th_duration:
                             # VALID EVENT FOUND

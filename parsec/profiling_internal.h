@@ -50,12 +50,30 @@ typedef struct parsec_profiling_key_s {
 
 #define PARSEC_PROFILING_MAX_SUBSTRATES 8
 
+/* All that survives a task handoff on the submitting stream. */
+typedef struct {
+    uint64_t event_id;
+    uint32_t taskpool_id;
+    int end_key;
+} parsec_exec_profile_t;
+
 struct parsec_profiling_stream_s {
     parsec_list_item_t       super;
     char                    *hr_id;
     parsec_profiling_info_t *infos;
     void                    *substrate_data[PARSEC_PROFILING_MAX_SUBSTRATES];
+    parsec_exec_profile_t    exec;
 };
+
+/* Close at GPU handoff or hook return, whichever comes first. */
+static inline void parsec_profile_exec_end(parsec_profiling_stream_t *stream, int rc, uint16_t flags)
+{
+    if( NULL != stream && stream->exec.end_key >= 2 ) {
+        parsec_profiling_trace_flags(stream, stream->exec.end_key, stream->exec.event_id,
+                                     stream->exec.taskpool_id, NULL, flags | PARSEC_PROFILING_EVENT_RESULT(rc));
+        stream->exec.end_key = -1;
+    }
+}
 
 /** One event, as given to the substrates */
 typedef struct parsec_profiling_trace_event_s {

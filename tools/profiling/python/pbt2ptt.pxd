@@ -2,6 +2,11 @@
 cdef extern from "parsec/parsec_config.h":
     pass
 
+cdef extern from "parsec/profiling.h":
+   enum:
+      PARSEC_PROFILING_EVENT_HAS_RESULT
+   int PARSEC_PROFILING_EVENT_GET_RESULT(int flags)
+
 cdef extern from "parsec/parsec_binary_profile.h":
    ctypedef struct parsec_profiling_stream_t:
       pass

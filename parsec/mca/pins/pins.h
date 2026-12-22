@@ -35,7 +35,7 @@ typedef enum PARSEC_PINS_FLAG {
     DATA_FLUSH_BEGIN,
     DATA_FLUSH_END,
     EXEC_BEGIN,          // called before thread executes a task
-    EXEC_END,            // called after thread executes a task
+    EXEC_END,            // called after the hook returns unless ASYNC transferred ownership of the task
     COMPLETE_EXEC_BEGIN, // called before scheduler adds a newly-enabled task
     COMPLETE_EXEC_END,   // called after scheduler adds a newly-enabled task
     SCHEDULE_BEGIN,      // called before scheduling a ring of tasks

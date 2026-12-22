@@ -8,6 +8,7 @@
 #undef PARSEC_HAVE_MPI
 
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <inttypes.h>
@@ -41,7 +42,7 @@ static void output(const char *format, ...)
     va_end(ap);
 }
 
-static void dump_info(FILE *tracefile, const dbp_event_t *e, const dbp_file_t *file)
+static void dump_info(FILE *tracefile, const dbp_event_t *e, const dbp_file_t *file, int end_flags)
 {
     static char *infostr = NULL;
     static int infostr_len = 0;
@@ -52,8 +53,13 @@ static void dump_info(FILE *tracefile, const dbp_event_t *e, const dbp_file_t *f
         infostr = realloc(infostr, 3 * len + 1);
         infostr_len = 3*len+1;
     }
+    /* Keep the combined INFO record in the original task dictionary layout. */
+    int32_t result = PARSEC_PROFILING_EVENT_GET_RESULT(end_flags);
     for(k = 0; k < len; k++) {
-        snprintf(infostr + 3*k, 4, "%02X ", nfo[k]);
+        size_t offset = (size_t)k - offsetof(parsec_task_prof_info_t, task_return_code);
+        unsigned char byte = (end_flags & PARSEC_PROFILING_EVENT_HAS_RESULT) && offset < sizeof(result)
+                           ? ((unsigned char *)&result)[offset] : nfo[k];
+        snprintf(infostr + 3*k, 4, "%02X ", byte);
     }
     fprintf(tracefile, "                     <INFO><![CDATA[%s]]></INFO>\n", infostr);
 }
@@ -104,10 +110,10 @@ static void dump_one_xml(FILE *tracefile, const dbp_file_t *file, int t)
                             start, end);
 
                     if( dbp_event_get_flags( e ) & PARSEC_PROFILING_EVENT_HAS_INFO ) {
-                        dump_info(tracefile, e, file);
+                        dump_info(tracefile, e, file, dbp_event_get_flags(g));
                     }
                     if( dbp_event_get_flags( g ) & PARSEC_PROFILING_EVENT_HAS_INFO ) {
-                        dump_info(tracefile, g, file);
+                        dump_info(tracefile, g, file, 0);
                     }
                     fprintf(tracefile, "                  </EVENT>\n");
 
@@ -162,8 +168,11 @@ static void dump_one_xml_raw(FILE *tracefile, const dbp_file_t *file, int thid)
                 t);
 
         if( dbp_event_get_flags( e ) & PARSEC_PROFILING_EVENT_HAS_INFO ) {
-            dump_info(tracefile, e, file);
+            dump_info(tracefile, e, file, 0);
         }
+        if( dbp_event_get_flags(e) & PARSEC_PROFILING_EVENT_HAS_RESULT )
+            fprintf(tracefile, "                     <RETURN_CODE>%d</RETURN_CODE>\n",
+                    PARSEC_PROFILING_EVENT_GET_RESULT(dbp_event_get_flags(e)));
         fprintf(tracefile, "                  </EVENT>\n");
         dbp_iterator_next(it);
     }
