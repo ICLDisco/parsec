@@ -109,6 +109,12 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(gpu_shift_completion PRIVATE "gpu_shift_completion.jdf")
   target_link_libraries(gpu_shift_completion PRIVATE tests_runtime_common)
 
+  # The application registers the memory of a collection, a taskpool only checks it
+  parsec_addtest_executable(C dc_memory_register)
+  target_include_directories(dc_memory_register PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(dc_memory_register PRIVATE "dc_memory_register.jdf")
+  target_link_libraries(dc_memory_register PRIVATE tests_runtime_common)
+
   # A flow that reads and writes data the runtime creates: RW <- NEW
   parsec_addtest_executable(C gpu_rw_new)
   target_include_directories(gpu_rw_new PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)

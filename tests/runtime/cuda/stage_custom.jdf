@@ -11,7 +11,7 @@ extern "C" %{
 
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 
 #include <assert.h>
 #include <stdarg.h>
@@ -307,10 +307,8 @@ parsec_taskpool_t* testing_stage_custom_New( parsec_context_t *ctx, int M, int N
                               ctx->my_rank, MB, NB, M, N, 0, 0,
                               M, N, P, ctx->nb_nodes/P, KP, KQ, 0, 0);
 
-    int nelems = descA->super.nb_local_tiles * descA->super.bsiz;
-
-    descA->mat = parsec_data_allocate( (size_t) nelems *
-                                       (size_t)parsec_datadist_getsizeoftype(descA->super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(descA);
+    descA->mat = parsec_data_allocate(mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)descA, "descA");
 
     parsec_matrix_block_cyclic_t *descB;
@@ -318,8 +316,7 @@ parsec_taskpool_t* testing_stage_custom_New( parsec_context_t *ctx, int M, int N
     parsec_matrix_block_cyclic_init(descB, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK,
                               ctx->my_rank, MB, NB, M, N, 0, 0,
                               M, N, P, ctx->nb_nodes/P, KP, KQ, 0, 0);
-    descB->mat = parsec_data_allocate( (size_t) nelems *
-                                       (size_t)parsec_datadist_getsizeoftype(descB->super.mtype));
+    descB->mat = parsec_data_allocate(mat_bytes);
     assert(NULL != descB->mat);
     parsec_data_collection_set_key((parsec_data_collection_t*)descB, "descB");
 
@@ -352,6 +349,11 @@ parsec_taskpool_t* testing_stage_custom_New( parsec_context_t *ctx, int M, int N
 //            &((double*)descB->mat)[i], ((double*)descB->mat)[i]);
 //    }
 
+    int rc = parsec_data_collection_register_memory(&descA->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register descA");
+    rc = parsec_data_collection_register_memory(&descB->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register descB");
+
     testing_handle = parsec_stage_custom_new((parsec_tiled_matrix_t*)descA, (parsec_tiled_matrix_t*)descB, ret);
 
     return &testing_handle->super;
@@ -363,6 +365,10 @@ __parsec_taskpool_stage_custom_destructor(parsec_stage_custom_taskpool_t *stage_
     parsec_matrix_block_cyclic_t *descA = (parsec_matrix_block_cyclic_t*)stage_custom_taskpool->_g_descA;
     parsec_matrix_block_cyclic_t *descB = (parsec_matrix_block_cyclic_t*)stage_custom_taskpool->_g_descB;
 
+    int rc = parsec_data_collection_unregister_memory(&descA->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister descA");
+    rc = parsec_data_collection_unregister_memory(&descB->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister descB");
     parsec_data_free(descA->mat);
     parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)stage_custom_taskpool->_g_descA );
     parsec_data_free(descB->mat);

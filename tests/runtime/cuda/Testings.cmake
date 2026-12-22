@@ -120,7 +120,12 @@ if(PARSEC_HAVE_CUDA)
     parsec_addtest_cmd(runtime/cuda/gemm_small_tiles:gpu:shift ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gemm_small_tiles -b 16 -m 16 -n 16 -k 8 -- --mca device_cuda_enabled 2 --mca device_shift_completion 1)
     set_tests_properties(runtime/cuda/gemm_small_tiles:gpu:shift PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
-  foreach(_name gpu_rw_new gpu_writeback_other)
+  if(TARGET dc_memory_register)
+    # Self-checking: the result is the exit code. One registration serves every device.
+    parsec_addtest_cmd(runtime/cuda/dc_memory_register:gpu:multi ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dc_memory_register --mca device_cuda_enabled 4)
+    set_tests_properties(runtime/cuda/dc_memory_register:gpu:multi PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  endif()
+  foreach(_name dc_memory_register gpu_rw_new gpu_writeback_other)
     if(TARGET ${_name})
       # Self-checking: the result is the exit code.
       parsec_addtest_cmd(runtime/cuda/${_name}:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/${_name})

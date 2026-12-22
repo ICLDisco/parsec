@@ -9,18 +9,19 @@
 #include "parsec/execution_stream.h"
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 
 #include "stress.h"
 
 static void __parsec_stress_destructor( parsec_taskpool_t *tp )
 {
     parsec_stress_taskpool_t *stress_taskpool = (parsec_stress_taskpool_t *)tp;
-    parsec_matrix_block_cyclic_t *dcA;
+    parsec_matrix_block_cyclic_t *dcA = stress_taskpool->_g_descA;
     parsec_matrix_arena_datatype_destruct_free_type( & stress_taskpool->arenas_datatypes[PARSEC_stress_DEFAULT_ADT_IDX] );
-    parsec_data_free(stress_taskpool->_g_descA->mat);
-    dcA = stress_taskpool->_g_descA;
-    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)stress_taskpool->_g_descA );
+    int rc = parsec_data_collection_unregister_memory(&dcA->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    parsec_data_free(dcA->mat);
+    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)dcA );
     free(dcA);
     free(stress_taskpool->_g_cuda_device_index);
 }
@@ -64,14 +65,15 @@ parsec_taskpool_t* testing_stress_New( parsec_context_t *ctx, int depth, int mb 
                               1, ctx->nb_nodes,
                               1, 1,
                               0, 0);
-    dcA->mat = parsec_data_allocate((size_t)dcA->super.nb_local_tiles *
-                                    (size_t)dcA->super.bsiz *
-                                    (size_t)parsec_datadist_getsizeoftype(dcA->super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(dcA);
+    dcA->mat = parsec_data_allocate(mat_bytes);
     assert(NULL != dcA->mat);
     parsec_data_collection_set_key((parsec_data_collection_t*)dcA, "A");
 
     for(i = 0; i < dcA->super.nb_local_tiles * mb * mb; i++)
         ((double*)dcA->mat)[i] = (double)rand() / (double)RAND_MAX;
+    int rc = parsec_data_collection_register_memory(&dcA->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     testing_handle = parsec_stress_new(dcA, ctx->nb_nodes, nb, dev_index);
 

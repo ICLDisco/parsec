@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/execution_stream.h"
 #include "parsec/class/info.h"
 
@@ -63,18 +63,20 @@ static void
 __parsec_nvlink_destructor( parsec_nvlink_taskpool_t* nvlink_taskpool)
 {
     int g, dev;
-    parsec_matrix_block_cyclic_t *userM;
-    parsec_matrix_block_cyclic_t *dcA;
+    parsec_matrix_block_cyclic_t *userM = nvlink_taskpool->_g_userM;
+    parsec_matrix_block_cyclic_t *dcA = nvlink_taskpool->_g_descA;
     parsec_matrix_arena_datatype_destruct_free_type( & nvlink_taskpool->arenas_datatypes[PARSEC_nvlink_DEFAULT_ADT_IDX] );
-    parsec_data_free(nvlink_taskpool->_g_descA->mat);
+    int rc = parsec_data_collection_unregister_memory(&dcA->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister dcA");
+    rc = parsec_data_collection_unregister_memory(&userM->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister userM");
+    parsec_data_free(dcA->mat);
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
     /* Only CUDA/CUBLAS needs a handle per stream */
     parsec_info_unregister(&parsec_per_stream_infos, nvlink_taskpool->_g_CuHI, NULL);
 #endif
-    dcA = nvlink_taskpool->_g_descA;
-    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)nvlink_taskpool->_g_descA );
+    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)dcA );
 
-    userM = nvlink_taskpool->_g_userM;
     for(g = 0, dev = 0; dev < (int)parsec_nb_devices; dev++) {
         parsec_device_module_t *device = parsec_mca_device_get(dev);
         if( TARGET_DEVICE_TYPE & device->type ) {
@@ -97,7 +99,8 @@ __parsec_nvlink_destructor( parsec_nvlink_taskpool_t* nvlink_taskpool)
             g++;
         }
     }
-    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)nvlink_taskpool->_g_userM );
+    parsec_data_free(userM->mat);
+    parsec_tiled_matrix_destroy( (parsec_tiled_matrix_t*)userM );
 
     free(dcA);
     free(userM);
@@ -145,9 +148,8 @@ parsec_taskpool_t* testing_nvlink_New( parsec_context_t *ctx, int depth, int mb 
                               depth*mb, ctx->nb_nodes*mb,
                               1, ctx->nb_nodes, 1, 1,
                               0, 0);
-    dcA->mat = parsec_data_allocate((size_t)dcA->super.nb_local_tiles *
-                                    (size_t)dcA->super.bsiz *
-                                    (size_t)parsec_datadist_getsizeoftype(dcA->super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(dcA);
+    dcA->mat = parsec_data_allocate(mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)dcA, "A");
 
     for(i = 0; i < dcA->super.nb_local_tiles * mb * mb; i++)
@@ -171,11 +173,13 @@ parsec_taskpool_t* testing_nvlink_New( parsec_context_t *ctx, int depth, int mb 
                               1, 1,
                               1, 1,
                               0, 0);
-    size_t userMlsize = (size_t)userM->super.nb_local_tiles *
-        (size_t)userM->super.bsiz *
-        (size_t)parsec_datadist_getsizeoftype(userM->super.mtype);
-    userM->mat = parsec_data_allocate(userMlsize);
-    memset(userM->mat, 0, userMlsize);
+    const size_t user_bytes = test_tile_storage_bytes(userM);
+    userM->mat = parsec_data_allocate(user_bytes);
+    memset(userM->mat, 0, user_bytes);
+    int rc = parsec_data_collection_register_memory(&dcA->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register dcA");
+    rc = parsec_data_collection_register_memory(&userM->super.super, user_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register userM");
 
     /* Now, we create a GPU version of each tile. As these tiles will be accessed RW
      * in the JDF, this also pins the task on the GPU that we chose to host the tile */

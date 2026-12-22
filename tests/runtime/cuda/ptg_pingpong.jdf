@@ -303,6 +303,8 @@ int main( int argc, char** argv )
                       (size_t)parsec_datadist_getsizeoftype(dist.super.mtype);
     dist.mat = parsec_data_allocate(distSize);
     memset(dist.mat, 0, distSize);
+    rc = parsec_data_collection_register_memory(&dist.super.super, distSize, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
     parsec_translate_matrix_type(PARSEC_MATRIX_INTEGER, &dt);
     PARSEC_OBJ_CONSTRUCT(&adt, parsec_arena_datatype_t);
     parsec_matrix_adt_define_rect(&adt, dt, dist.super.mb, dist.super.nb, dist.super.mb);
@@ -338,6 +340,8 @@ int main( int argc, char** argv )
         nb_err++;
     }
 
+    rc = parsec_data_collection_unregister_memory(&dist.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(dist.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&dist);
     PARSEC_OBJ_RELEASE(adt.arena);

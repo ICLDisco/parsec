@@ -9,7 +9,7 @@
 #include "parsec/arena.h"
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/include/parsec/execution_stream.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/utils/mca_param.h"
@@ -214,9 +214,8 @@ int main(int argc, char *argv[])
                                     frags * mb, parsec->nb_nodes * nb,
                                     1, parsec->nb_nodes, 1, 1,
                                     0, 0);
-    dcA->mat = parsec_data_allocate((size_t)dcA->super.nb_local_tiles *
-                                    (size_t)dcA->super.bsiz *
-                                    (size_t)parsec_datadist_getsizeoftype(dcA->super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(dcA);
+    dcA->mat = parsec_data_allocate(mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
 
     parsec_type_create_contiguous(mb * nb, parsec_datatype_uint8_t, &block);
@@ -225,6 +224,8 @@ int main(int argc, char *argv[])
     parsec_apply(parsec, PARSEC_MATRIX_FULL,
                  (parsec_tiled_matrix_t *)dcA,
                  (parsec_tiled_matrix_unary_op_t)matrix_init_ops, NULL);
+    int rc = parsec_data_collection_register_memory(&dcA->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
 
     if( do_sleep ) {
@@ -260,6 +261,8 @@ int main(int argc, char *argv[])
         printf("%d\t%d\t%d\t%zu\t%08.4g s\t%4.8g GiB/s\n", nb_runs, frags, loops, msg_size*sizeof(uint8_t), t, bw);
     }
 
+    rc = parsec_data_collection_unregister_memory(&dcA->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(dcA->mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)dcA);
     free(dcA);

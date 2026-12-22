@@ -35,7 +35,7 @@ extern "C" %{
 
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/execution_stream.h"
 #include "parsec/class/info.h"
@@ -244,10 +244,13 @@ static void init_matrix(parsec_matrix_block_cyclic_t *desc, int rank, int np,
                                     1, np, 1, 1,
                                     0, 0);
     size_t nb_elems = (size_t)desc->super.nb_local_tiles * (size_t)desc->super.bsiz;
-    desc->mat = parsec_data_allocate(nb_elems * parsec_datadist_getsizeoftype(TYPE));
+    const size_t mat_bytes = test_tile_storage_bytes(desc);
+    desc->mat = parsec_data_allocate(mat_bytes);
     for( size_t i = 0; i < nb_elems; i++ )
         ((double*)desc->mat)[i] = value;
     parsec_data_collection_set_key((parsec_data_collection_t*)desc, key);
+    int rc = parsec_data_collection_register_memory(&desc->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 }
 
 int main(int argc, char *argv[])
@@ -363,6 +366,12 @@ int main(int argc, char *argv[])
 
     /* Releasing a data consults the device modules, so the matrices have to go
      * before parsec_fini takes those down. */
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    rc = parsec_data_collection_unregister_memory(&descB.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    rc = parsec_data_collection_unregister_memory(&descC.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(descA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
     parsec_data_free(descB.mat);

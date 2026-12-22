@@ -30,7 +30,7 @@ extern "C" %{
 
 #include "parsec/parsec_config.h"
 #include "parsec.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/parsec_internal.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/utils/mca_param.h"
@@ -189,12 +189,13 @@ int main(int argc, char **argv)
                                     TILE_NB, TILE_NB, TILE_NB, nb_tiles * TILE_NB,
                                     0, 0, TILE_NB, nb_tiles * TILE_NB,
                                     1, 1, 1, 1, 0, 0);
-    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
-                                     (size_t)descA.super.bsiz * sizeof(double));
+    const size_t mat_bytes = test_tile_storage_bytes(&descA);
+    descA.mat = parsec_data_allocate(mat_bytes);
     assert(NULL != descA.mat);
-    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles *
-                         (size_t)descA.super.bsiz * sizeof(double));
+    memset(descA.mat, 0, mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu-shift-completion");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     taskpool = parsec_gpu_shift_completion_new(&descA);
     assert(NULL != taskpool);
@@ -231,6 +232,8 @@ int main(int argc, char **argv)
 
     parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_shift_completion_DEFAULT_ADT_IDX]);
     parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(descA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
     rc = parsec_tests_context_fini(&parsec);

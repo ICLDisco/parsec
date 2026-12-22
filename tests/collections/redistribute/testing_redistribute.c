@@ -236,6 +236,13 @@ testing_redistribute_allocate_storage(testing_redistribute_matrix_t *matrix)
                     bytes, redistribute_memory_location_name(matrix->memory_location));
             return PARSEC_ERROR;
         }
+        /* Register the host allocation once, before making any submatrix views. */
+        int rc = parsec_data_collection_register_memory(&matrix->desc->super, bytes, PARSEC_DEVICES_ALL);
+        if( PARSEC_SUCCESS != rc ) {
+            parsec_data_free(*matrix->mat);
+            *matrix->mat = NULL;
+            return rc;
+        }
     }
 
     return PARSEC_SUCCESS;
@@ -253,6 +260,8 @@ testing_redistribute_free_storage(testing_redistribute_matrix_t *matrix)
         (void)cudaFree(*matrix->mat);
 #endif
     } else {
+        int rc = parsec_data_collection_unregister_memory(&matrix->desc->super, PARSEC_DEVICES_ALL);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
         parsec_data_free(*matrix->mat);
     }
     *matrix->mat = NULL;
@@ -972,14 +981,14 @@ cleanup_all:
     testing_redistribute_free_view(&dcT);
     testing_redistribute_free_view(&dcY);
     if( NULL != dcT.desc ) {
+        testing_redistribute_free_storage(&dcT);
         parsec_tiled_matrix_destroy(dcT.desc);
     }
-    testing_redistribute_free_storage(&dcT);
 
     if( NULL != dcY.desc ) {
+        testing_redistribute_free_storage(&dcY);
         parsec_tiled_matrix_destroy(dcY.desc);
     }
-    testing_redistribute_free_storage(&dcY);
 
     cleanup_parsec(parsec, iparam, dparam);
     if( PARSEC_ERR_DEVICE == rc ) {

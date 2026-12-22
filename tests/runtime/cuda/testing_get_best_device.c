@@ -6,6 +6,7 @@
  */
 
 #include "cuda_test_internal.h"
+#include "tests/tests_data.h"
 
 /* Timing */
 double sync_time_elapsed = 0.0;
@@ -142,15 +143,18 @@ int main(int argc, char *argv[])
     parsec_matrix_block_cyclic_init(&dcA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
                                 rank, NB, NB, N, N, 0, 0,
                                 N, N, P, nodes/P, KP, KQ, 0, 0); 
-    dcA.mat = parsec_data_allocate((size_t)dcA.super.nb_local_tiles *
-                                   (size_t)dcA.super.bsiz *
-                                   (size_t)parsec_datadist_getsizeoftype(dcA.super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(&dcA);
+    dcA.mat = parsec_data_allocate(mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)&dcA, "dcA");
 
     /* Init dcA to symmetric positive definite */ 
     parsec_apply( parsec, PARSEC_MATRIX_FULL,
                   (parsec_tiled_matrix_t *)&dcA,
                   (parsec_tiled_matrix_unary_op_t)matrix_init_ops, NULL);
+    if( PARSEC_SUCCESS != parsec_data_collection_register_memory(&dcA.super.super, mat_bytes, PARSEC_DEVICES_ALL) ) {
+        fprintf(stderr, "Failed to register the memory of dcA\n");
+        exit(1);
+    }
 
     /* Main routines */
     SYNC_TIME_START(parsec);
@@ -164,6 +168,8 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Result is Wrong (info %d) !!!\n", info);
     }
 
+    rc = parsec_data_collection_unregister_memory(&dcA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(dcA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&dcA);
 
