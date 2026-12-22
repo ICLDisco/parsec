@@ -204,7 +204,7 @@ parsec_cuda_memory_lookup(parsec_device_module_t* device, const void* ptr,
                           uintptr_t* base, size_t* size)
 {
     parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)device;
-    CUdeviceptr range_base;
+    CUdeviceptr range_base = 0;
     CUresult lookup_status;
     cudaError_t status;
     int caller_device, rc;
@@ -216,8 +216,21 @@ parsec_cuda_memory_lookup(parsec_device_module_t* device, const void* ptr,
 
     lookup_status = cuMemGetAddressRange(&range_base, size, (CUdeviceptr)(uintptr_t)ptr);
     if( CUDA_SUCCESS == lookup_status ) {
-        *base = (uintptr_t)range_base;
-        rc = 1;
+        /* ROCm can return a valid size but a NULL base for hipHostRegister.
+         * Keep the size_t extent: the HIP range-size attribute is only 32 bits. */
+        if( 0 == range_base ) {
+            lookup_status = cuPointerGetAttribute(&range_base, CU_POINTER_ATTRIBUTE_RANGE_START_ADDR,
+                                                  (CUdeviceptr)(uintptr_t)ptr);
+        }
+        if( (CUDA_SUCCESS != lookup_status) || (0 == range_base) ) {
+            /* A known range with an unknown base is not safe to register again. */
+            parsec_warning("%s:%d (parsec_cuda_memory_lookup) cannot determine range start for %p (status %d)",
+                           __FILE__, __LINE__, ptr, (int)lookup_status);
+            rc = PARSEC_ERROR;
+        } else {
+            *base = (uintptr_t)range_base;
+            rc = 1;
+        }
     } else if( (CUDA_ERROR_NOT_FOUND == lookup_status) || (CUDA_ERROR_INVALID_VALUE == lookup_status) ) {
         rc = 0;
     } else {
