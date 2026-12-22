@@ -675,6 +675,7 @@ int parsec_device_taskpool_register(parsec_device_module_t* device, parsec_taskp
 int parsec_device_taskpool_unregister(parsec_device_module_t* device, parsec_taskpool_t* tp);
 int parsec_device_data_advise(parsec_device_module_t *dev, parsec_data_t *data, int advice);
 int parsec_device_flush_lru( parsec_device_module_t *device );
+void parsec_device_gpu_release_infos( parsec_device_gpu_module_t* gpu_device );
 int parsec_device_memory_release( parsec_device_gpu_module_t* gpu_device );
 
 /**

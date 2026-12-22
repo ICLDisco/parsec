@@ -1293,6 +1293,18 @@ parsec_device_gpu_drop_pending(parsec_device_gpu_module_t *gpu_device)
     (void)nb_unexpected;
 }
 
+void
+parsec_device_gpu_release_infos( parsec_device_gpu_module_t* gpu_device )
+{
+    /* Stream callbacks may use device infos. Both may use any stream and
+     * the device memory pool, so keep all of them alive until we return. */
+    for( int j = 0; j < gpu_device->num_exec_streams; j++ ) {
+        PARSEC_OBJ_DESTRUCT(&gpu_device->exec_stream[j]->infos);
+    }
+    /* parsec_mca_device_remove() owns the device array itself. */
+    parsec_info_object_array_fini(&gpu_device->super.infos);
+}
+
 /**
  * This function release the GPU memory reserved for this device.
  *

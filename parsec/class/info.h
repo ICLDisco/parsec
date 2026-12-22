@@ -107,8 +107,8 @@ struct parsec_info_entry_s {
 struct parsec_info_object_array_s {
     parsec_list_item_t     list_item;    /**< IOAs are chained together, so the info_t can iterate over them to
                                           *   call the destructor */
-    parsec_atomic_rwlock_t rw_lock;      /**< R/W lock to redimension info_entries and info_objects when needed */
-    int                    known_infos;  /**< Size of the arrays below */
+    parsec_atomic_rwlock_t rw_lock;      /**< Protects reallocation of info_objects */
+    int                    known_infos;  /**< Number of slots in info_objects. -1 before init. */
     parsec_info_t         *infos;        /**< Back pointer to the collection of infos */
     void                 **info_objects; /**< Info objects are stored in this array indexed by
                                           *   info_entry->iid */
@@ -159,7 +159,9 @@ parsec_info_id_t parsec_info_register(parsec_info_t *nfo, const char *name,
  *   @param[IN]   info_id: the identifier of the info to unregister
  *   @param[OUT] pcb_data: set the cb_data passed at info_register in pcb_data, if it is not NULL
  *   @return      info_id if it is unregistered, PARSEC_INFO_ID_UNDEFINED
- *                if the info could not be found
+ *                if the info could not be found.
+ *                Every object-array slot for this id is cleared. With no
+ *                destructor the pointer is dropped and not freed.
  */
 parsec_info_id_t parsec_info_unregister(parsec_info_t *nfo, parsec_info_id_t info_id,
                                         void **pcb_data);
@@ -191,6 +193,12 @@ parsec_info_id_t parsec_info_lookup(parsec_info_t *nfo, const char *name, void *
  */
 void parsec_info_object_array_init(parsec_info_object_array_t *oa, parsec_info_t *nfo,
                                    void *cons_obj);
+
+/**
+ * Detach the array and run its callbacks before the resources they use
+ * are released. The owner must still destruct the array itself.
+ */
+void parsec_info_object_array_fini(parsec_info_object_array_t *oa);
 
 /**
  * @brief Set an info in an array of objects
@@ -228,7 +236,7 @@ void *parsec_info_test_and_set(parsec_info_object_array_t *oa, parsec_info_id_t 
  * @details
  *   @param[IN]  oa: the info object array from which to get the info
  *   @param[IN] iid: the index of the info to get
- *   @return the value of the info, or PARSEC_INFO_ID_UNDEFINED if a parameter is invalid.
+ *   @return the stored pointer, or NULL if the id is invalid, unknown, or no object is stored.
  *
  * @remark obj should belong to a descendant of the class that registered the
  *    info with this iid

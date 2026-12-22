@@ -78,6 +78,9 @@ if(PARSEC_HAVE_CUDA)
   if(TARGET cuda_rtt)
     parsec_addtest_cmd(runtime/cuda/rtt:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/cuda_rtt -g 1 -l 10 -m 4096 -- --mca device_cuda_enabled 1 --mca device_show_statistics 1)
   endif()
+  if(TARGET gpu_info_fini)
+    parsec_addtest_cmd(runtime/cuda/gpu_info_fini:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_info_fini --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 32)
+  endif()
   if(TARGET gpu_body_error)
     # The device takes a task whose body failed off itself, so the task comes
     # back from its hook with no device. The run must stop in parsec_fatal(),
