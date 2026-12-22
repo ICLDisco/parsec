@@ -214,6 +214,14 @@ int parsec_reshape_copy(struct parsec_execution_stream_s *es,
                         struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,
                         const struct parsec_dep_type_description_s *layout);
 
+/**
+ * The memory of @p tile, the host copy of a tile, was given the value of
+ * @p source, a copy of another data: make it a new version of the tile, owned
+ * by the host (see the definition).
+ */
+void parsec_reshape_copy_written_back(struct parsec_data_copy_s *tile,
+                                      const struct parsec_data_copy_s *source);
+
 struct remote_dep_output_param_s {
     /** Never change this structure without understanding the
      *   "subtle" relation with remote_deps_allocation_init in

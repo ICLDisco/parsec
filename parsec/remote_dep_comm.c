@@ -684,7 +684,11 @@ static int remote_dep_inline_reshape(parsec_execution_stream_t *es,
     /* The source is held and read by the reshape, which looks for the copy that
      * holds its value where the engine can read it. */
     rc = parsec_reshape_copy(es, dst, src, layout);
-    if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
+    if( pin_dst ) {
+        /* An existing tile was written: a new version of it (a new copy has its own, set by the caller) */
+        if( 0 == rc ) parsec_reshape_copy_written_back(dst, src);
+        parsec_device_data_copy_unpin_reader(dst);
+    }
     return rc;
 }
 
@@ -2131,6 +2135,11 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
 
     int rc = parsec_reshape_copy(es, cmd->memcpy.destination, cmd->memcpy.source, &cmd->memcpy.layout);
 
+    /* A write-back to an existing tile (parsec_remote_dep_memcpy) made a new version
+     * of it. The copy of a reshape is a new one, and gets its version from the caller. */
+    if( (DEP_MEMCPY == item->action) && (0 == rc) ) {
+        parsec_reshape_copy_written_back(cmd->memcpy.destination, cmd->memcpy.source);
+    }
     if( pinned_dst ) parsec_device_data_copy_unpin_reader(cmd->memcpy.destination);
 
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);

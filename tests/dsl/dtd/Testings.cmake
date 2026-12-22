@@ -220,6 +220,8 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/dtd/template_counter:mp ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_template_counter)
   parsec_addtest_cmd(dsl/dtd/new_tile:mp:cpu ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_new_tile --mca device_cuda_enabled 0)
   parsec_addtest_cmd(dsl/dtd/new_copy:mp:cpu ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_new_copy --mca device_cuda_enabled 0)
+  # a tile written in turn by its owner and by another rank
+  parsec_addtest_cmd(dsl/dtd/tile_remote_writer:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_tile_remote_writer --mca device_cuda_enabled 0)
   if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
     # The tiles cross processes, so the readers receive them.
     parsec_addtest_cmd(dsl/dtd/new_copy:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_new_copy --require-gpu --gpu-writer --mca device_cuda_enabled 1 --mca device cuda --mca device_show_statistics 1)
@@ -242,6 +244,9 @@ if( MPI_C_FOUND )
     parsec_addtest_cmd(dsl/dtd/late_recv_gpu:mp:gpu:off ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_late_recv_gpu --require-gpu --mca device_cuda_enabled 1 --mca device cuda --mca dtd_recv_inplace 0)
     set_tests_properties(dsl/dtd/late_recv_gpu:mp:gpu dsl/dtd/late_recv_gpu:mp:gpu:off PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run
                                                                                           TIMEOUT 120)
+    # The owner has a copy on its GPU when a value written on another rank comes home.
+    parsec_addtest_cmd(dsl/dtd/tile_remote_writer:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_tile_remote_writer --gpu --mca device_cuda_enabled 1 --mca device cuda)
+    set_tests_properties(dsl/dtd/tile_remote_writer:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     # A GPU writer placed off the tile's home rank, then a local reader, a remote reader and a flush
     # inserted after it completed. The device is given a handful of blocks so the copies written in
     # between take the writer's copy back before those late tasks are inserted.
