@@ -229,7 +229,6 @@ typedef struct parsec_dtd_tile_user_s {
 typedef struct parsec_dtd_tile_atomic_write_s {
     int32_t          last_access;  /**< access type of the last tracked access inserted */
     int32_t          rank;         /**< rank of the open run, -1 if none */
-    int32_t          gpu;          /**< a task of the open run has a GPU chore */
     int32_t          run;          /**< last run started, 0 if none */
     volatile int64_t latch;        /**< device of a run, picked by its first task selected (see atomic_write.c) */
 } parsec_dtd_tile_atomic_write_t;
@@ -239,7 +238,6 @@ parsec_dtd_tile_atomic_write_init(parsec_dtd_tile_atomic_write_t *atomic_write)
 {
     atomic_write->last_access = 0;
     atomic_write->rank = -1;
-    atomic_write->gpu = 0;
     atomic_write->run = 0;
     atomic_write->latch = 0;
 }

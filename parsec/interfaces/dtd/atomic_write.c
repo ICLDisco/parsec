@@ -259,21 +259,14 @@ parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, pars
             if( 0 == ++atomic_write->run ) {  /* 0 is for the tasks that are not part of a run */
                 atomic_write->run = 1;
             }
-            atomic_write->gpu = 0;
         }
         atomic_write->rank = this_task->rank;
-        for( int chore = 0; NULL != tc->incarnations[chore].hook; chore++ ) {
-            if( (this_task->super.chore_mask & (1 << chore)) && PARSEC_DEV_IS_GPU(tc->incarnations[chore].type) ) {
-                atomic_write->gpu = 1;
-            }
-        }
         in_run = 1;
     } else {
         /* The epilogue of the run executes on the device of the run, to push the data out of it.
          * Any other access ends the run. */
         in_run = run_is_open && parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)tc);
         atomic_write->rank = -1;
-        atomic_write->gpu = 0;
     }
     if( in_run && parsec_dtd_task_is_local(this_task) ) {
         this_task->atomic_write.run = atomic_write->run;
@@ -285,10 +278,10 @@ parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, pars
 /**
  * Close the open run of a tile about to be flushed. The flush copies the data of the last writer to
  * the owner, which is the epilogue after a run, but the epilogue is not always needed: not when the
- * run left the data in the host memory of the owner, that is when
- *  - the run executed on the owner, after a writer (if any) that was on the owner too: the tasks
- *    updated that writer's copy, and the flush waits for them like for any write;
- *  - no task of the run can execute on a GPU: otherwise only the epilogue can push the result out.
+ * run executed on the owner, after a writer (if any) that was on the owner too. The flush, like a
+ * fence, takes the latest copy the owner has (see data_lookup_of_dtd_task()), wherever the run left
+ * it. The epilogue is needed when the run, or the writer before it, is on another rank: it is the
+ * last writer, the task that sends the data on. The decision rests on ranks every rank knows.
  */
 void
 parsec_dtd_atomic_write_close_run(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile_t *tile)
@@ -302,7 +295,7 @@ parsec_dtd_atomic_write_close_run(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile
     READ_FROM_TILE(last_writer, tile->last_writer);
     parsec_dtd_last_user_unlock(&(tile->last_user));
 
-    if( tile->atomic_write.rank == tile->rank && !tile->atomic_write.gpu &&
+    if( tile->atomic_write.rank == tile->rank &&
         (NULL == last_writer.task || last_writer.task->rank == tile->rank) ) {
         return;
     }
