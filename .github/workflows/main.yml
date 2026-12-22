@@ -8,6 +8,29 @@ on:
     branches: [ master ]
 
 jobs:
+  pregen_flex_bison:
+    name: Check Flex/Bison archive
+    if: github.event_name == 'pull_request'
+    runs-on: [ "cpu", self-hosted ]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # Compare the PR merge commit with its first parent (the base branch).
+        fetch-depth: 2
+    - name: Require an archive update when grammar sources change
+      shell: bash
+      run: |
+        if [[ ! -e .git ]] || ! command -v git >/dev/null; then
+          exit 0
+        fi
+        grammars=$(git diff --name-only --no-renames HEAD^1 HEAD -- '*.l' '*.y')
+        archive=$(git diff --name-only --diff-filter=AM HEAD^1 HEAD -- contrib/pregen_flex_bison.tar)
+        if [[ -n "$grammars" && -z "$archive" ]]; then
+          echo "$grammars"
+          echo "::error::Regenerate and commit contrib/pregen_flex_bison.tar with cmake --build . --target parsec_pregen_flex_bison"
+          exit 1
+        fi
+
   all:
     timeout-minutes: 45
     strategy:
