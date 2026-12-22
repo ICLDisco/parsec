@@ -203,25 +203,19 @@ parsec_matrix_sbc_count_local_tiles(const parsec_matrix_sbc_t *dc)
     return total;
 }
 
-static int parsec_matrix_sbc_memory_register(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static void *parsec_matrix_sbc_memory_base(parsec_data_collection_t *desc)
 {
-    parsec_matrix_sbc_t *sbc = (parsec_matrix_sbc_t *)desc;
-    if( (NULL == sbc->mat) || (0 == sbc->super.nb_local_tiles) ) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_register(device, desc,
-                                   sbc->mat,
-                                   ((size_t)sbc->super.nb_local_tiles * (size_t)sbc->super.bsiz *
-                                   (size_t)parsec_datadist_getsizeoftype(sbc->super.mtype)));
+    return ((parsec_matrix_sbc_t *)desc)->mat;
 }
 
-static int parsec_matrix_sbc_memory_unregister(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static int parsec_matrix_sbc_memory_range(parsec_data_collection_t* desc, void **ptr, size_t *length)
 {
-    parsec_matrix_sbc_t *sbc = (parsec_matrix_sbc_t *)desc;
-    if( (NULL == sbc->mat) || (0 == sbc->super.nb_local_tiles) ) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_unregister(device, desc, sbc->mat);
+    const parsec_tiled_matrix_t *matrix = (parsec_tiled_matrix_t *)desc;
+    if( (NULL == ptr) || (NULL == length) ) return PARSEC_ERR_BAD_PARAM;
+    *ptr = parsec_matrix_sbc_memory_base(desc);
+    *length = (NULL == *ptr || 0 == matrix->nb_local_tiles) ? 0 :
+              (size_t)matrix->nb_local_tiles * (size_t)matrix->bsiz * (size_t)parsec_datadist_getsizeoftype(matrix->mtype);
+    return PARSEC_SUCCESS;
 }
 
 static uint32_t parsec_matrix_sbc_rank_of(parsec_data_collection_t * desc, ...)
@@ -397,8 +391,8 @@ int parsec_matrix_sbc_init( parsec_matrix_sbc_t * dc,
     o->data_of     = parsec_matrix_sbc_data_of;
     o->data_of_key = parsec_matrix_sbc_data_of_key;
 
-    o->register_memory   = parsec_matrix_sbc_memory_register;
-    o->unregister_memory = parsec_matrix_sbc_memory_unregister;
+    o->memory_base  = parsec_matrix_sbc_memory_base;
+    o->memory_range = parsec_matrix_sbc_memory_range;
 
     dc->super.nb_local_tiles = parsec_matrix_sbc_count_local_tiles(dc);
     dc->super.data_map = (parsec_data_t**)calloc(dc->super.nb_local_tiles, sizeof(parsec_data_t*));

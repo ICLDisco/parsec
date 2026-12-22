@@ -14,44 +14,29 @@
 #include "parsec/constants.h"
 #include "parsec/mca/device/template/device_template.h"
 
+/* A device that needs no registration accepts any memory. */
 static int
 parsec_template_memory_register(parsec_device_module_t* device,
-                                parsec_data_collection_t* desc,
                                 void* ptr, size_t length)
 {
-    int rc = PARSEC_ERROR;
-
-    /* Memory needs to be registered only once with the device. One registration = one deregistration */
-    if (desc->memory_registration_status == MEMORY_STATUS_UNREGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
-    }
-
-    rc = PARSEC_SUCCESS;
-    desc->memory_registration_status = MEMORY_STATUS_UNREGISTERED;
-
     (void)device; (void)ptr; (void)length;
-    return rc;
+    return PARSEC_SUCCESS;
 }
 
 static int
 parsec_template_memory_unregister(parsec_device_module_t* device,
-                                  parsec_data_collection_t* desc,
-                                  void* ptr)
+                                  void* ptr, size_t length)
 {
-    int rc = PARSEC_ERROR;
+    (void)device; (void)ptr; (void)length;
+    return PARSEC_SUCCESS;
+}
 
-    /* Memory needs to be registered only once with the device. One registration = one deregistration */
-    if (desc->memory_registration_status == MEMORY_STATUS_UNREGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
-    }
-
-    rc = PARSEC_SUCCESS;
-    desc->memory_registration_status = MEMORY_STATUS_UNREGISTERED;
-
-    (void)device; (void)ptr;
-    return rc;
+static int
+parsec_template_memory_is_registered(parsec_device_module_t* device,
+                                     const void* ptr, size_t length)
+{
+    (void)device; (void)ptr; (void)length;
+    return 1;
 }
 
 /**
@@ -168,6 +153,7 @@ parsec_device_template_module_init( int deviceid, parsec_device_module_t** modul
     device->super.detach              = (parsec_device_detach_f)parsec_device_template_detach;
     device->super.memory_register     = parsec_template_memory_register;
     device->super.memory_unregister   = parsec_template_memory_unregister;
+    device->super.memory_is_registered = parsec_template_memory_is_registered;
     device->super.taskpool_register   = parsec_template_taskpool_register;
     device->super.taskpool_unregister = parsec_template_taskpool_unregister;
 

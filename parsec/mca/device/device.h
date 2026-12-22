@@ -128,8 +128,30 @@ typedef int   (*parsec_device_attach_f)(parsec_device_module_t*, parsec_context_
 typedef int   (*parsec_device_detach_f)(parsec_device_module_t*, parsec_context_t*);
 typedef int   (*parsec_device_taskpool_register_f)(parsec_device_module_t*, parsec_taskpool_t*);
 typedef int   (*parsec_device_taskpool_unregister_f)(parsec_device_module_t*, parsec_taskpool_t*);
-typedef int   (*parsec_device_memory_register_f)(parsec_device_module_t*, parsec_data_collection_t*, void*, size_t);
-typedef int   (*parsec_device_memory_unregister_f)(parsec_device_module_t*, parsec_data_collection_t*, void*);
+/**
+ * The driver side of the registration of memory, called by the registration cache:
+ * memory_register registers [ptr, ptr + length) with the device, and
+ * memory_unregister undoes that registration. memory_is_registered returns 1 if
+ * [ptr, ptr + length) lies within a single registration usable by the device,
+ * whoever made it, 0 if not, and a negative error code if it cannot tell.
+ */
+typedef int   (*parsec_device_memory_register_f)(parsec_device_module_t*, void*, size_t);
+typedef int   (*parsec_device_memory_unregister_f)(parsec_device_module_t*, void*, size_t);
+typedef int   (*parsec_device_memory_is_registered_f)(parsec_device_module_t*, const void*, size_t);
+
+/**
+ * One process-wide entry per non-overlapping allocation. The registration
+ * holds one reference, and each taskpool using the range holds one more,
+ * regardless of how many devices or views use it.
+ */
+typedef struct parsec_device_memory_entry_s {
+    struct parsec_device_memory_entry_s *next;
+    void                                *ptr;
+    size_t                               length;
+    uint32_t                             devices_mask; /**< Logical registrations requested by the application */
+    uint32_t                             owner_mask;   /**< Driver registrations made by PaRSEC, not the application */
+    int32_t                              refcount;
+} parsec_device_memory_entry_t;
 typedef int   (*parsec_device_memory_release_f)(parsec_device_module_t*);
 
 /**
@@ -192,6 +214,8 @@ struct parsec_device_module_s {
     parsec_device_taskpool_unregister_f    taskpool_unregister;
     parsec_device_memory_register_f        memory_register;
     parsec_device_memory_unregister_f      memory_unregister;
+    parsec_device_memory_is_registered_f   memory_is_registered;
+    uint32_t                              memory_registration_mask; /**< Devices served by one driver registration */
     parsec_device_memory_release_f         memory_release;
     parsec_device_data_advise_f            data_advise;
     parsec_device_find_function_f          find_function;
@@ -560,6 +584,79 @@ static inline int parsec_mca_device_enabled(void)
  */
 PARSEC_DECLSPEC void parsec_mca_device_taskpool_restrict( parsec_taskpool_t *tp,
                                                           uint8_t            device_type );
+
+/**
+ * Check the full extent of @p dc and retain its registration once for @p tp.
+ * The lookup and retain are atomic with respect to unregister. Memory pinned
+ * directly by the application is checked with the driver on a cache miss.
+ *
+ * @param[in,out] devices_mask requested device indexes, reduced to the ones
+ *   that can use this collection. Devices requiring no registration stay enabled.
+ *   Pass the result to the next collection of the same taskpool.
+ */
+PARSEC_DECLSPEC void parsec_mca_device_taskpool_retain_dc( parsec_taskpool_t *tp,
+                                                          parsec_data_collection_t *dc,
+                                                          uint32_t *devices_mask );
+
+/**
+ * Release the cache entries retained by taskpool @p tp.
+ */
+PARSEC_DECLSPEC void parsec_mca_device_taskpool_release_memory( parsec_taskpool_t *tp );
+
+/**
+ * @brief Register a range on the requested devices. An exact match extends
+ *   the existing mask. Any other overlap is rejected across all devices.
+ *
+ * @param[in,out] devices_mask requested devices, reduced to the requested
+ *   registrations present on return, including those already in the cache.
+ * @return PARSEC_SUCCESS if a registration was added or none was required;
+ *   PARSEC_ERR_EXISTS for an overlap or a duplicate; otherwise the first error.
+ */
+PARSEC_DECLSPEC int parsec_device_memory_register_devices( void *ptr, size_t length, uint32_t *devices_mask );
+
+/** Register [ptr, ptr + length) with a single device. */
+PARSEC_DECLSPEC int parsec_device_memory_register( parsec_device_module_t *device,
+                                                   void *ptr, size_t length );
+
+/**
+ * @brief Remove one device from an exact registered range. The driver
+ *   registration stays until the last device using it is removed.
+ */
+PARSEC_DECLSPEC int parsec_device_memory_unregister( parsec_device_module_t *device,
+                                                     void *ptr, size_t length );
+
+/**
+ * @brief Remove the selected device bits from the registration starting at
+ *   @p ptr. An interior pointer does not match. A retained entry cannot be
+ *   changed, even if only a subset of its devices is selected.
+ *
+ * @return PARSEC_SUCCESS, also when no selected device registers memory;
+ *   PARSEC_ERR_NOT_FOUND if no selected device holds the range; PARSEC_ERR_BUSY;
+ *   or the first error of the driver.
+ */
+PARSEC_DECLSPEC int parsec_device_memory_unregister_devices( void *ptr, uint32_t devices_mask );
+
+/**
+ * @brief Find the global entry containing [ptr, ptr + length). If a device
+ *   is specified, it must be in the registration mask.
+ *
+ * @return the entry, or NULL. The entry is not retained: use
+ *   parsec_device_memory_entry_retain() to keep it from being unregistered.
+ */
+PARSEC_DECLSPEC parsec_device_memory_entry_t *
+parsec_device_memory_find( parsec_device_module_t *device, const void *ptr, size_t length );
+
+/** Check the cached range and device bit, or query the driver for uncached memory. */
+PARSEC_DECLSPEC int parsec_device_memory_is_registered( parsec_device_module_t *device,
+                                                        const void *ptr, size_t length );
+
+/**
+ * @brief Intersect the requested mask with the registration mask and retain
+ *   once if the result is nonempty. A release can only give back a retain:
+ *   PARSEC_ERR_BAD_PARAM if the entry holds no retain.
+ */
+PARSEC_DECLSPEC void parsec_device_memory_entry_retain( parsec_device_memory_entry_t *entry, uint32_t *devices_mask );
+PARSEC_DECLSPEC int  parsec_device_memory_entry_release( parsec_device_memory_entry_t *entry );
 
 /**
  * Release all additional memory allocated on device.

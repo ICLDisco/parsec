@@ -45,7 +45,7 @@ extern "C" %{
 #include "parsec/parsec_config.h"
 #include "parsec.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/parsec_comm_engine.h"
 #include "tests/tests_runtime.h"
@@ -271,9 +271,12 @@ int main(int argc, char *argv[])
     parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
                                     rank, RS_NB, RS_NB, RS_NT * RS_NB, 2 * RS_NCHAINS * RS_NB,
                                     0, 0, RS_NT * RS_NB, 2 * RS_NCHAINS * RS_NB, world, 1, 1, 1, 0, 0);
-    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz * sizeof(double));
-    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz * sizeof(double));
+    const size_t mat_bytes = test_tile_storage_bytes(&descA);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    memset(descA.mat, 0, mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu_reshape");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     /* Chain GG reshapes a value that only a device holds: it needs the communication engine to read device memory */
     nb_gg = (0 != (parsec_comm_buffer_device_types & PARSEC_DEV_CUDA)) ? RS_NT : 0;
@@ -320,6 +323,8 @@ int main(int argc, char *argv[])
         errors++;
     }
 
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(descA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
     rc = parsec_tests_context_fini(&parsec);

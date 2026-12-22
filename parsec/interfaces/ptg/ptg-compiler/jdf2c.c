@@ -1006,24 +1006,6 @@ static char *dump_globals_init(void **elem, void *arg)
 }
 
 /**
- * dump_data_name
- *  Takes a pointer to a global variables and generate the code used to initialize
- *  the global variable during *_New. If the variable has a default value or is
- *  marked as hidden the output code will not be generated.
- */
-static char *dump_data_name(void **elem, void *arg)
-{
-     jdf_global_entry_t* global = (jdf_global_entry_t*)elem;
-     string_arena_t *sa = (string_arena_t*)arg;
-
-     if( NULL == global->data ) return NULL;
-
-     string_arena_init(sa);
-     string_arena_add_string(sa, "%s", global->name);
-     return string_arena_get_string(sa);
-}
-
-/**
  * Print global variables that have (or not) a certain property.
  */
 typedef struct typed_globals_info {
@@ -4525,56 +4507,41 @@ static void jdf_generate_priority_prototypes( const jdf_t *jdf )
 
 static void jdf_generate_startup_hook( const jdf_t *jdf )
 {
-    string_arena_t *sa1 = string_arena_new(64);
-    string_arena_t *sa2 = string_arena_new(64);
-
     coutput("static void %s_startup(parsec_context_t *context, __parsec_%s_internal_taskpool_t *__parsec_tp, parsec_list_item_t ** ready_tasks)\n"
             "{\n"
-            "  uint32_t i, supported_dev = 0;\n"
-            " \n"
-            "  for( i = 0; i < parsec_nb_devices; i++ ) {\n"
-            "    if( !(__parsec_tp->super.super.devices_index_mask & (1<<i)) ) continue;\n"
-            "    parsec_device_module_t* device = parsec_mca_device_get(i);\n"
-            "    parsec_data_collection_t* parsec_dc;\n"
-            " \n"
-            "    if(NULL == device) continue;\n"
-            "    if(NULL != device->taskpool_register)\n"
-            "      if( PARSEC_SUCCESS != device->taskpool_register(device, (parsec_taskpool_t*)__parsec_tp) ) {\n"
-            "        parsec_debug_verbose(10, parsec_debug_output, \"Device %%s refused to register taskpool %%p\", device->name, __parsec_tp);\n"
-            "        __parsec_tp->super.super.devices_index_mask &= ~(1 << device->device_index);\n"
-            "        continue;\n"
-            "      }\n"
-            "    if(NULL != device->memory_register) {  /* Register all the data */\n"
-            "%s"
-            "    }\n"
-            "    supported_dev |= device->type;\n"
-            "  }\n",
-            jdf_basename, jdf_basename,
-            UTIL_DUMP_LIST(sa1, jdf->globals, next,
-                           dump_data_name, sa2, "",
-                           "      parsec_dc = (parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_",
-                           ";\n"
-                           "      if( (NULL != parsec_dc->register_memory) &&\n"
-                           "          (PARSEC_SUCCESS != parsec_dc->register_memory(parsec_dc, device)) ) {\n"
-                           "        parsec_debug_verbose(3, parsec_debug_output, \"Device %s refused to register memory for data %s (%p) from taskpool %p\",\n"
-                           "                     device->name, parsec_dc->key_base, parsec_dc, __parsec_tp);\n"
-                           "        __parsec_tp->super.super.devices_index_mask &= ~(1 << device->device_index);\n"
-                           "      }\n",
-                           ";\n"
-                           "      if( (NULL != parsec_dc->register_memory) &&\n"
-                           "          (PARSEC_SUCCESS != parsec_dc->register_memory(parsec_dc, device)) ) {\n"
-                           "        parsec_debug_verbose(3, parsec_debug_output, \"Device %s refused to register memory for data %s (%p) from taskpool %p\",\n"
-                           "                     device->name, parsec_dc->key_base, parsec_dc, __parsec_tp);\n"
-                           "        __parsec_tp->super.super.devices_index_mask &= ~(1 << device->device_index);\n"
-                           "      }\n"));
+            "  parsec_taskpool_t *__parsec_base = &__parsec_tp->super.super;\n"
+            "  uint32_t i, __parsec_devices_mask = 0, supported_dev = 0;\n"
+            "  for( i = 0; i < parsec_nb_devices && i < 32; i++ ) {\n"
+            "    if( !(__parsec_base->devices_index_mask & (1u << i)) ) continue;\n"
+            "    parsec_device_module_t *device = parsec_mca_device_get(i);\n"
+            "    if( NULL == device ) continue;\n"
+            "    if( NULL != device->taskpool_register && PARSEC_SUCCESS != device->taskpool_register(device, __parsec_base) ) continue;\n"
+            "    __parsec_devices_mask |= 1u << i;\n"
+            "  }\n"
+            "  __parsec_base->devices_index_mask = __parsec_devices_mask;\n",
+            jdf_basename, jdf_basename);
+
+    for( const jdf_global_entry_t *global = jdf->globals; NULL != global; global = global->next ) {
+        if( NULL == global->data ) continue;
+        coutput("  parsec_mca_device_taskpool_retain_dc(__parsec_base, (parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_%s, &__parsec_devices_mask);\n",
+                global->name);
+    }
+
+    coutput("  for( i = 0; i < parsec_nb_devices && i < 32; i++ ) {\n"
+            "    if( !(__parsec_base->devices_index_mask & (1u << i)) ) continue;\n"
+            "    parsec_device_module_t *device = parsec_mca_device_get(i);\n"
+            "    if( __parsec_devices_mask & (1u << i) ) supported_dev |= device->type;\n"
+            "    else if( NULL != device->taskpool_unregister ) device->taskpool_unregister(device, __parsec_base);\n"
+            "  }\n"
+            "  __parsec_base->devices_index_mask = __parsec_devices_mask;\n");
     coutput("  /* Remove all the chores without a backend device. A task class that would be\n"
             "   * left with none keeps them and warns; there is nothing startup can do about\n"
             "   * it here, so the count is dropped. */\n"
-            "  (void)parsec_taskpool_drop_chores(&__parsec_tp->super.super, NULL, ~supported_dev & PARSEC_DEV_ANY_TYPE);\n"
+            "  (void)parsec_taskpool_drop_chores(__parsec_base, NULL, ~supported_dev & PARSEC_DEV_ANY_TYPE);\n"
             "  for( i = 0; i < PARSEC_%s_NB_TASK_CLASSES; i++ ) {\n"
             "    /* Create the initialization tasks for each taskclass */\n"
             "    parsec_task_t* task = (parsec_task_t*)parsec_thread_mempool_allocate(context->virtual_processes[0]->execution_streams[0]->context_mempool);\n"
-            "    task->taskpool = (parsec_taskpool_t *)__parsec_tp;\n"
+            "    task->taskpool = __parsec_base;\n"
             "    task->chore_mask = PARSEC_DEV_CPU;\n"
             "    memset(&task->locals, 0, sizeof(parsec_assignment_t) * MAX_LOCAL_COUNT);\n"
             "    PARSEC_LIST_ITEM_SINGLETON(task);\n"
@@ -4585,21 +4552,11 @@ static void jdf_generate_startup_hook( const jdf_t *jdf )
             "    else ready_tasks[where] = parsec_list_item_ring_push(ready_tasks[where], &task->super);\n"
             "  }\n",
             jdf_basename, jdf_basename);
-    /**
-     *  Takes a pointer to a function and if the function can generate startup tasks
-     *  creates a single task to iterate over the entire execution space and generate
-     *  the startup tasks.
-     */
     coutput("}\n");
-
-    string_arena_free(sa1);
-    string_arena_free(sa2);
 }
 
 static void jdf_generate_destructor( const jdf_t *jdf )
 {
-    string_arena_t *sa = string_arena_new(64);
-    string_arena_t *sa1 = string_arena_new(64);
     jdf_function_entry_t* f;
 
     coutput("static void __parsec_%s_internal_destructor( __parsec_%s_internal_taskpool_t *__parsec_tp )\n"
@@ -4683,21 +4640,6 @@ static void jdf_generate_destructor( const jdf_t *jdf )
                 "#endif\n");
     }
 
-    coutput("  /* Unregister all the data */\n"
-            "  uint32_t _i;\n"
-            "  for( _i = 0; _i < parsec_nb_devices; _i++ ) {\n"
-            "    parsec_device_module_t* device;\n"
-            "    parsec_data_collection_t* parsec_dc;\n"
-            "    if(!(__parsec_tp->super.super.devices_index_mask & (1 << _i))) continue;\n"
-            "    if((NULL == (device = parsec_mca_device_get(_i))) || (NULL == device->memory_unregister)) continue;\n"
-            "  %s"
-            "}\n",
-            UTIL_DUMP_LIST(sa, jdf->globals, next,
-                           dump_data_name, sa1, "",
-                           "  parsec_dc = (parsec_data_collection_t*)"TASKPOOL_GLOBAL_PREFIX"_g_",
-                           ";\n  if( NULL != parsec_dc->unregister_memory ) { (void)parsec_dc->unregister_memory(parsec_dc, device); };\n",
-                           ";\n  if( NULL != parsec_dc->unregister_memory ) { (void)parsec_dc->unregister_memory(parsec_dc, device); };\n"));
-
     coutput("  /* Unregister the taskpool from the devices */\n"
             "  for( i = 0; i < parsec_nb_devices; i++ ) {\n"
             "    if(!(__parsec_tp->super.super.devices_index_mask & (1 << i))) continue;\n"
@@ -4707,12 +4649,12 @@ static void jdf_generate_destructor( const jdf_t *jdf )
             "    if( PARSEC_SUCCESS != device->taskpool_unregister(device, &__parsec_tp->super.super) ) continue;\n"
             "  }\n");
 
+    /* The user destructor runs next, before the base taskpool destructor.
+     * It may unregister and free collections owned by this taskpool. */
+    coutput("  parsec_mca_device_taskpool_release_memory(&__parsec_tp->super.super);\n");
     coutput("  free(__parsec_tp->super.super.taskpool_name); __parsec_tp->super.super.taskpool_name = NULL;\n");
 
     coutput("}\n\n");
-
-    string_arena_free(sa);
-    string_arena_free(sa1);
 }
 
 static void jdf_generate_constructor( const jdf_t* jdf )
@@ -4733,7 +4675,7 @@ static void jdf_generate_constructor( const jdf_t* jdf )
     string_arena_init(sa1);
 
     coutput("  __parsec_tp->super.super.nb_task_classes = PARSEC_%s_NB_TASK_CLASSES;\n"
-            "  __parsec_tp->super.super.devices_index_mask = PARSEC_DEVICES_ALL;\n"
+            "  __parsec_tp->super.super.devices_index_mask = PARSEC_TASKPOOL_DEVICES_ALL;\n"
             "  __parsec_tp->super.super.taskpool_name = strdup(\"%s\");\n"
             "%s\n"
             "  __parsec_tp->super.super.tdm.module->monitor_taskpool(&__parsec_tp->super.super,\n"

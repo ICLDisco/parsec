@@ -39,25 +39,19 @@
 #define UINT_MAX (~0UL)
 #endif
 
-static int sym_twoDBC_memory_register(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static void *sym_twoDBC_memory_base(parsec_data_collection_t *desc)
 {
-    parsec_matrix_sym_block_cyclic_t * sym_twodbc = (parsec_matrix_sym_block_cyclic_t *)desc;
-    if( NULL == sym_twodbc->mat ) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_register(device, desc,
-                                   sym_twodbc->mat,
-                                   ((size_t)sym_twodbc->super.nb_local_tiles * (size_t)sym_twodbc->super.bsiz *
-                                   (size_t)parsec_datadist_getsizeoftype(sym_twodbc->super.mtype)));
+    return ((parsec_matrix_sym_block_cyclic_t *)desc)->mat;
 }
 
-static int sym_twoDBC_memory_unregister(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static int sym_twoDBC_memory_range(parsec_data_collection_t* desc, void **ptr, size_t *length)
 {
-    parsec_matrix_sym_block_cyclic_t * sym_twodbc = (parsec_matrix_sym_block_cyclic_t *)desc;
-    if( NULL == sym_twodbc->mat ) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_unregister(device, desc, sym_twodbc->mat);
+    const parsec_tiled_matrix_t *matrix = (parsec_tiled_matrix_t *)desc;
+    if( (NULL == ptr) || (NULL == length) ) return PARSEC_ERR_BAD_PARAM;
+    *ptr = sym_twoDBC_memory_base(desc);
+    *length = (NULL == *ptr || 0 == matrix->nb_local_tiles) ? 0 :
+              (size_t)matrix->nb_local_tiles * (size_t)matrix->bsiz * (size_t)parsec_datadist_getsizeoftype(matrix->mtype);
+    return PARSEC_SUCCESS;
 }
 
 static uint32_t sym_twoDBC_rank_of(parsec_data_collection_t * desc, ...)
@@ -261,8 +255,8 @@ void parsec_matrix_sym_block_cyclic_init(parsec_matrix_sym_block_cyclic_t * dc,
     o->data_of     = sym_twoDBC_data_of;
     o->data_of_key = sym_twoDBC_data_of_key;
 
-    o->register_memory   = sym_twoDBC_memory_register;
-    o->unregister_memory = sym_twoDBC_memory_unregister;
+    o->memory_base  = sym_twoDBC_memory_base;
+    o->memory_range = sym_twoDBC_memory_range;
 
     if(nodes < P) {
         parsec_warning("Block Cyclic Distribution:\tThere are not enough nodes (%d) to make a process grid with P=%d", nodes, P);

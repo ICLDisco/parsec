@@ -7,6 +7,7 @@
 #include "parsec/parsec_config.h"
 #include "parsec/data_distribution.h"
 #include "parsec/utils/debug.h"
+#include "parsec/mca/device/device.h"
 
 #if defined(PARSEC_HAVE_STDARG_H)
 #include <stdarg.h>
@@ -110,8 +111,59 @@ parsec_data_collection_init(parsec_data_collection_t *d,
     d->nodes  = nodes;
     d->myrank = myrank;
     d->tile_h_table = NULL;
-    d->memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
     d->default_dtt = PARSEC_DATATYPE_NULL;
+}
+
+int
+parsec_data_collection_memory_range(parsec_data_collection_t *dc, void **ptr, size_t *length)
+{
+    if( (NULL == ptr) || (NULL == length) ) return PARSEC_ERR_BAD_PARAM;
+    if( NULL == dc->memory_range ) return PARSEC_ERR_NOT_SUPPORTED;
+    return dc->memory_range(dc, ptr, length);
+}
+
+int
+parsec_data_collection_register_memory(parsec_data_collection_t *dc, size_t length, uint32_t devices_mask)
+{
+    if( NULL == dc->memory_base ) return PARSEC_ERR_NOT_SUPPORTED;
+    if( 0 == length ) return PARSEC_SUCCESS;
+    return parsec_device_memory_register_devices(dc->memory_base(dc), length, &devices_mask);
+}
+
+int
+parsec_data_collection_unregister_memory(parsec_data_collection_t *dc, uint32_t devices_mask)
+{
+    void *ptr;
+
+    if( NULL == dc->memory_base ) return PARSEC_ERR_NOT_SUPPORTED;
+    ptr = dc->memory_base(dc);
+    if( NULL == ptr ) return PARSEC_SUCCESS;
+    return parsec_device_memory_unregister_devices(ptr, devices_mask);
+}
+
+parsec_device_memory_entry_t *
+parsec_data_collection_memory_find(parsec_data_collection_t *dc,
+                                   parsec_device_module_t *device)
+{
+    size_t length;
+    void *ptr;
+
+    if( (PARSEC_SUCCESS != parsec_data_collection_memory_range(dc, &ptr, &length)) || (0 == length) )
+        return NULL;
+    return parsec_device_memory_find(device, ptr, length);
+}
+
+int
+parsec_data_collection_memory_is_registered(parsec_data_collection_t *dc,
+                                            parsec_device_module_t *device)
+{
+    size_t length;
+    void *ptr;
+
+    if( NULL == device->memory_is_registered ) return 1;
+    if( (PARSEC_SUCCESS != parsec_data_collection_memory_range(dc, &ptr, &length)) || (0 == length) )
+        return 1;
+    return parsec_device_memory_is_registered(device, ptr, length);
 }
 
 void

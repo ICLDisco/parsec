@@ -1,0 +1,590 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * The application registers the memory of a data collection, a PTG taskpool
+ * only checks it and retains the registration while it lives (#906). Each run
+ * sets every tile of a matrix, with a GPU body if the taskpool kept the device
+ * and a CPU body otherwise, and the test checks which one ran and what the tiles
+ * hold:
+ *  - unregistered memory: the device is dropped, the CPU body runs;
+ *  - the application registers a padded allocation: the full collection fits,
+ *    a second registration fails, and unregister matches the base address
+ *    and fails while a taskpool holds it;
+ *  - a registration one byte short does not cover the collection;
+ *  - a submatrix of a registered matrix finds the registration of the matrix and
+ *    uses the device;
+ *  - the global registration cache, through the pointer and length calls:
+ *    overlaps, find, retain and release, and the driver registration shared by
+ *    the devices;
+ *  - the device mask: a collection registered with some devices only, then
+ *    with all, which fills in the others, and unregistered one device at a time;
+ *  - memory the application page-locked itself is accepted, and stays registered
+ *    after PaRSEC unregisters it;
+ *  - memory registered only in part is not.
+ *
+ * Select the backend with -b cuda or -b hip. Without a matching device the test skips.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+#include "test_gpu_backend.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include <cuda_runtime.h>
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+#include <hip/hip_runtime.h>
+#endif
+
+#define TILE_NB 64
+#define NB_TILES 8
+
+static volatile int32_t gpu_runs = 0;
+static volatile int32_t cpu_runs = 0;
+
+%}
+
+descA [type = "parsec_tiled_matrix_t*"]
+tile_byte [type = "int"]
+
+SET(k)
+
+k = 0 .. descA->nt-1
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> descA(0, k)
+
+BODY [type=CUDA]
+{
+    cudaError_t status = cudaMemsetAsync(A, tile_byte, (size_t)descA->bsiz * sizeof(double),
+                                         parsec_body.stream);
+    if(cudaSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+    __atomic_fetch_add(&gpu_runs, 1, __ATOMIC_RELAXED);
+}
+END
+
+BODY [type=HIP]
+{
+    hipError_t status = hipMemsetAsync(A, tile_byte, (size_t)descA->bsiz * sizeof(double),
+                                       parsec_body.stream);
+    if(hipSuccess != status) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+    __atomic_fetch_add(&gpu_runs, 1, __ATOMIC_RELAXED);
+}
+END
+
+BODY
+{
+    memset(A, tile_byte, (size_t)descA->bsiz * sizeof(double));
+    __atomic_fetch_add(&cpu_runs, 1, __ATOMIC_RELAXED);
+}
+END
+
+extern "C" %{
+
+static int errors = 0;
+static uint8_t gpu_type;
+
+/* Pin through the application's runtime, bypassing PaRSEC's cache. */
+static int app_pin(void *ptr, size_t bytes)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if( PARSEC_DEV_CUDA == gpu_type )
+        return cudaHostRegister(ptr, bytes, cudaHostRegisterPortable);
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if( PARSEC_DEV_HIP == gpu_type )
+        return hipHostRegister(ptr, bytes, hipHostRegisterPortable);
+#endif
+    return PARSEC_ERR_DEVICE;
+}
+
+static int app_unpin(void *ptr)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if( PARSEC_DEV_CUDA == gpu_type ) return cudaHostUnregister(ptr);
+#endif
+#if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
+    if( PARSEC_DEV_HIP == gpu_type ) return hipHostUnregister(ptr);
+#endif
+    return PARSEC_ERR_DEVICE;
+}
+
+static parsec_dc_memory_register_taskpool_t *set_new(parsec_tiled_matrix_t *dc, int value)
+{
+    parsec_dc_memory_register_taskpool_t *tp = parsec_dc_memory_register_new(dc, value);
+    assert(NULL != tp);
+    parsec_matrix_adt_define_square(&tp->arenas_datatypes[PARSEC_dc_memory_register_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_NB);
+    return tp;
+}
+
+static void set_free(parsec_dc_memory_register_taskpool_t *tp)
+{
+    parsec_matrix_arena_datatype_destruct_free_type(&tp->arenas_datatypes[PARSEC_dc_memory_register_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)tp);
+}
+
+static void run(parsec_context_t *parsec, parsec_dc_memory_register_taskpool_t **tps, int nb_tps)
+{
+    int rc;
+    for( int i = 0; i < nb_tps; i++ ) {
+        rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)tps[i]);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    }
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+}
+
+/* Check who ran the tasks since the last check, and that the nb_tiles tiles from first hold value */
+static void check(const char *what, parsec_matrix_block_cyclic_t *A, int first, int nb_tiles,
+                  int value, int expected_gpu, int expected_cpu)
+{
+    const unsigned char *tiles = (const unsigned char*)A->mat;
+    size_t tile_bytes = (size_t)A->super.bsiz * sizeof(double);
+    int gpu = __atomic_exchange_n(&gpu_runs, 0, __ATOMIC_RELAXED);
+    int cpu = __atomic_exchange_n(&cpu_runs, 0, __ATOMIC_RELAXED);
+
+    if( (gpu != expected_gpu) || (cpu != expected_cpu) ) {
+        fprintf(stderr, "TEST FAILED: %s: %d tasks ran on the GPU and %d on the CPU, expected %d and %d\n",
+                what, gpu, cpu, expected_gpu, expected_cpu);
+        errors++;
+    }
+    for( int k = first; k < first + nb_tiles; k++ ) {
+        for( size_t i = 0; i < tile_bytes; i++ ) {
+            if( tiles[(size_t)k * tile_bytes + i] != (unsigned char)value ) {
+                fprintf(stderr, "TEST FAILED: %s: tile %d holds 0x%02x at byte %zu, not 0x%02x\n",
+                        what, k, tiles[(size_t)k * tile_bytes + i], i, value);
+                errors++;
+                break;
+            }
+        }
+    }
+}
+
+/* One registration serves every device of the selected backend. */
+static void check_registered(const char *what, parsec_matrix_block_cyclic_t *A, int expected)
+{
+    for( uint32_t d = 0; d < parsec_nb_devices; d++ ) {
+        parsec_device_module_t *device = parsec_mca_device_get(d);
+        if( (NULL == device) || !(gpu_type & device->type) ) continue;
+        int registered = parsec_data_collection_memory_is_registered(&A->super.super, device);
+        if( registered != expected ) {
+            fprintf(stderr, "TEST FAILED: %s: the memory is %sregistered with %s (%d)\n",
+                    what, (1 == registered) ? "" : "not ", device->name, registered);
+            errors++;
+        }
+    }
+}
+
+static void check_rc(const char *what, int rc, int expected)
+{
+    if( rc != expected ) {
+        fprintf(stderr, "TEST FAILED: %s returned %d, expected %d\n", what, rc, expected);
+        errors++;
+    }
+}
+
+/* All GPUs must see the same entry, with one reference per taskpool. */
+static void check_retained(const char *what, parsec_matrix_block_cyclic_t *A, int refcount)
+{
+    parsec_device_memory_entry_t *shared = parsec_data_collection_memory_find(&A->super.super, NULL);
+    for( uint32_t d = 0; d < parsec_nb_devices; d++ ) {
+        parsec_device_module_t *device = parsec_mca_device_get(d);
+        parsec_device_memory_entry_t *entry;
+        if( (NULL == device) || !(gpu_type & device->type) ) continue;
+        entry = parsec_data_collection_memory_find(&A->super.super, device);
+        if( NULL == entry ) {
+            fprintf(stderr, "TEST FAILED: %s: no cache entry on %s\n", what, device->name);
+            errors++;
+        } else if( entry != shared ) {
+            fprintf(stderr, "TEST FAILED: %s: separate cache entry on %s\n", what, device->name);
+            errors++;
+        } else if( entry->refcount != refcount ) {
+            fprintf(stderr, "TEST FAILED: %s: the entry on %s has %d references, expected %d\n",
+                    what, device->name, (int)entry->refcount, refcount);
+            errors++;
+        }
+    }
+}
+
+/* The pointer and length calls of the registration cache, on a buffer of its own */
+static void check_cache(parsec_device_module_t **devices, int nb_devices)
+{
+    size_t length = 1 << 20;
+    char *buffer = (char*)malloc(2 * length);
+    parsec_device_memory_entry_t *entry;
+    assert(NULL != buffer);
+    memset(buffer, 0, 2 * length);
+
+    check_rc("register", parsec_device_memory_register(devices[0], buffer, length), PARSEC_SUCCESS);
+    check_rc("register again", parsec_device_memory_register(devices[0], buffer, length), PARSEC_ERR_EXISTS);
+    check_rc("register an overlap", parsec_device_memory_register(devices[0], buffer + length / 2, length),
+             PARSEC_ERR_EXISTS);
+    check_rc("unregister a part", parsec_device_memory_unregister(devices[0], buffer, length / 2),
+             PARSEC_ERR_NOT_FOUND);
+    entry = parsec_device_memory_find(devices[0], buffer + 64, 64);
+    uint32_t first = UINT32_C(1) << devices[0]->device_index;
+    if( (NULL == entry) || (entry->ptr != buffer) || (entry->length != length) ||
+        (first != entry->owner_mask) || (first != entry->devices_mask) ) {
+        fprintf(stderr, "TEST FAILED: find did not return the owner entry of the range\n");
+        errors++;
+    }
+    if( NULL != parsec_device_memory_find(devices[0], buffer + length / 2, length) ) {
+        fprintf(stderr, "TEST FAILED: find returned an entry for a range out of the cache\n");
+        errors++;
+    }
+    if( NULL != entry ) {
+        uint32_t requested = PARSEC_DEVICES_ALL;
+        parsec_device_memory_entry_retain(entry, &requested);
+        check_rc("retain only registered devices", requested, first);
+        check_rc("unregister a retained range", parsec_device_memory_unregister(devices[0], buffer, length),
+                 PARSEC_ERR_BUSY);
+        check_rc("release", parsec_device_memory_entry_release(entry), PARSEC_SUCCESS);
+        check_rc("release the registration", parsec_device_memory_entry_release(entry), PARSEC_ERR_BAD_PARAM);
+    }
+
+    if( nb_devices > 1 ) {
+        uint32_t second = UINT32_C(1) << devices[1]->device_index;
+        check_rc("overlap across devices", parsec_device_memory_register(devices[1], buffer + 64, length),
+                 PARSEC_ERR_EXISTS);
+        check_rc("register on a second device", parsec_device_memory_register(devices[1], buffer, length),
+                 PARSEC_SUCCESS);
+        if( (NULL == entry) || (entry != parsec_device_memory_find(devices[1], buffer, length)) ||
+            (entry->devices_mask != (first | second)) || (entry->owner_mask != first) ) {
+            fprintf(stderr, "TEST FAILED: devices do not share one entry and driver registration\n");
+            errors++;
+        }
+        check_rc("unregister on the first device", parsec_device_memory_unregister(devices[0], buffer, length),
+                 PARSEC_SUCCESS);
+        if( (NULL == entry) || (entry->devices_mask != second) || (entry->owner_mask != first) ) {
+            fprintf(stderr, "TEST FAILED: removing the first device changed the driver registration\n");
+            errors++;
+        }
+        check_rc("still registered", devices[1]->memory_is_registered(devices[1], buffer, length), 1);
+        check_rc("unregister on the second device", parsec_device_memory_unregister(devices[1], buffer, length),
+                 PARSEC_SUCCESS);
+    } else {
+        check_rc("unregister", parsec_device_memory_unregister(devices[0], buffer, length), PARSEC_SUCCESS);
+    }
+    check_rc("unregistered", devices[0]->memory_is_registered(devices[0], buffer, length), 0);
+    check_rc("unregister again", parsec_device_memory_unregister(devices[0], buffer, length),
+             PARSEC_ERR_NOT_FOUND);
+    free(buffer);
+}
+
+static int fail_lookup(parsec_device_module_t *device, const void *ptr, size_t length)
+{
+    (void)device; (void)ptr; (void)length;
+    return PARSEC_ERR_DEVICE;
+}
+
+static void check_masks(parsec_matrix_block_cyclic_t *matrix, size_t bytes,
+                        parsec_device_module_t *first, parsec_device_module_t *second)
+{
+    uint32_t first_bit = UINT32_C(1) << first->device_index;
+    uint32_t second_bit = UINT32_C(1) << second->device_index;
+    uint32_t mask = first_bit | second_bit;
+    parsec_data_collection_t *dc = &matrix->super.super;
+    parsec_matrix_block_cyclic_t view = *matrix;
+    parsec_taskpool_t probe = {0};
+
+    /* Simulate a driver error before the next device gets a chance to register. */
+    parsec_device_memory_is_registered_f saved_lookup = first->memory_is_registered;
+    first->memory_is_registered = fail_lookup;
+    int rc = parsec_device_memory_register_devices(matrix->mat, bytes, &mask);
+    first->memory_is_registered = saved_lookup;
+    check_rc("continue after failure", rc, PARSEC_SUCCESS);
+    check_rc("registration result mask", mask, second_bit);
+    check_rc("portable pin does not restore a failed bit", parsec_data_collection_memory_is_registered(dc, first), 0);
+
+    mask = first_bit | second_bit | 1u; /* Include CPU. */
+    parsec_mca_device_taskpool_retain_dc(&probe, dc, &mask);
+    check_rc("retain usable devices", mask, second_bit | 1u);
+    view.mat = (char *)matrix->mat + sizeof(double);
+    parsec_mca_device_taskpool_retain_dc(&probe, &view.super.super, &mask);
+    check_rc("alias retained once", probe.nb_memory_entries, 1);
+    check_rc("register missing device", parsec_data_collection_register_memory(dc, bytes, first_bit), PARSEC_SUCCESS);
+    parsec_mca_device_taskpool_retain_dc(&probe, dc, &mask);
+    check_rc("retain never adds a device", mask, second_bit | 1u);
+    check_rc("partial unregister while retained", parsec_data_collection_unregister_memory(dc, first_bit),
+             PARSEC_ERR_BUSY);
+
+    view.mat = malloc(bytes);
+    assert(NULL != view.mat);
+    check_rc("register disjoint device set",
+             parsec_data_collection_register_memory(&view.super.super, bytes, first_bit), PARSEC_SUCCESS);
+    parsec_mca_device_taskpool_retain_dc(&probe, &view.super.super, &mask);
+    check_rc("intersection leaves only CPU", mask, 1);
+    check_rc("CPU fallback releases previous entries", probe.nb_memory_entries, 0);
+    parsec_mca_device_taskpool_release_memory(&probe);
+    check_rc("unregister second range",
+             parsec_data_collection_unregister_memory(&view.super.super, first_bit), PARSEC_SUCCESS);
+    free(view.mat);
+    check_rc("unregister shared range", parsec_data_collection_unregister_memory(dc, PARSEC_DEVICES_ALL),
+             PARSEC_SUCCESS);
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_dc_memory_register_taskpool_t *tps[2];
+    const char *gpu_name;
+    int rank = 0, world = 1, rc;
+
+    gpu_type = parse_backend(&argc, argv, &gpu_name);
+    if( PARSEC_DEV_NONE == gpu_type ) {
+        fprintf(stderr, "dc_memory_register: unknown backend '%s', use -b cuda or -b hip\n", gpu_name);
+        return EXIT_FAILURE;
+    }
+    /* The multi-device tests override the selected backend's count with --mca. */
+    parsec_setenv_mca_param("device_cuda_enabled", (PARSEC_DEV_CUDA == gpu_type) ? "1" : "0", &environ);
+    parsec_setenv_mca_param("device_hip_enabled", (PARSEC_DEV_HIP == gpu_type) ? "1" : "0", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, gpu_type) <= 0 ) {
+        parsec_warning("This test requires at least one %s device", gpu_name);
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, NB_TILES * TILE_NB,
+                                    0, 0, TILE_NB, NB_TILES * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    const size_t collection_bytes = (size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz * sizeof(double);
+    const size_t mat_bytes = collection_bytes + 4096;
+    descA.mat = parsec_data_allocate(mat_bytes);
+    assert(NULL != descA.mat);
+    memset(descA.mat, 0, mat_bytes);
+    parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "A");
+
+    /* A range query always returns both the address and the collection extent. */
+    {
+        parsec_data_collection_t *collection = &descA.super.super;
+        void *base = NULL;
+        size_t extent = 0;
+        check_rc("matrix range without length", collection->memory_range(collection, &base, NULL),
+                 PARSEC_ERR_BAD_PARAM);
+        check_rc("collection range without length", parsec_data_collection_memory_range(collection, &base, NULL),
+                 PARSEC_ERR_BAD_PARAM);
+        check_rc("collection range", parsec_data_collection_memory_range(collection, &base, &extent),
+                 PARSEC_SUCCESS);
+        if( (base != descA.mat) || (extent != collection_bytes) ) {
+            fprintf(stderr, "TEST FAILED: incorrect matrix base address or extent\n");
+            errors++;
+        }
+    }
+
+    /* Unregistered: the taskpool drops the device */
+    check_registered("unregistered", &descA, 0);
+    tps[0] = set_new(&descA.super, 1);
+    run(parsec, tps, 1);
+    set_free(tps[0]);
+    check("unregistered", &descA, 0, NB_TILES, 1, 0, NB_TILES);
+
+    /* Register the supplied range, but check the full extent for taskpool use. */
+    check_rc("register one byte short",
+             parsec_data_collection_register_memory(&descA.super.super, collection_bytes - 1, PARSEC_DEVICES_ALL),
+             PARSEC_SUCCESS);
+    check_registered("one byte short", &descA, 0);
+    tps[0] = set_new(&descA.super, 7);
+    run(parsec, tps, 1);
+    set_free(tps[0]);
+    check("one byte short", &descA, 0, NB_TILES, 7, 0, NB_TILES);
+    check_rc("unregister the short range",
+             parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL),
+             PARSEC_SUCCESS);
+
+    /* Registered by the application: two taskpools alive at the same time */
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+    {
+        parsec_matrix_block_cyclic_t interior = descA;
+        interior.mat = (char *)descA.mat + sizeof(double);
+        check_registered("covered interior range", &interior, 1);
+        check_rc("unregister from inside the allocation",
+                 parsec_data_collection_unregister_memory(&interior.super.super, PARSEC_DEVICES_ALL),
+                 PARSEC_ERR_NOT_FOUND);
+    }
+    check_rc("register the collection again",
+             parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL),
+             PARSEC_ERR_EXISTS);
+    check_registered("registered", &descA, 1);
+    check_retained("registered", &descA, 1);
+    tps[0] = set_new(&descA.super, 2);
+    run(parsec, tps, 1);
+    tps[1] = set_new(&descA.super, 3);
+    check("registered", &descA, 0, NB_TILES, 2, NB_TILES, 0);
+    check_retained("a taskpool alive", &descA, 2);
+    check_rc("unregister while a taskpool holds the memory",
+             parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL), PARSEC_ERR_BUSY);
+    set_free(tps[0]);
+    check_retained("the first taskpool destroyed", &descA, 1);
+    run(parsec, &tps[1], 1);
+    check_retained("the second taskpool", &descA, 2);
+    set_free(tps[1]);
+    check("registered, the second taskpool", &descA, 0, NB_TILES, 3, NB_TILES, 0);
+    check_retained("both taskpools destroyed", &descA, 1);
+
+    /* A submatrix finds the registration of the matrix, and cannot register again */
+    {
+        parsec_tiled_matrix_t *sub = parsec_tiled_matrix_submatrix(&descA.super, 0, 2 * TILE_NB,
+                                                                   TILE_NB, 4 * TILE_NB);
+        assert(NULL != sub);
+        check_rc("register the submatrix",
+                 parsec_data_collection_register_memory(&sub->super, mat_bytes, PARSEC_DEVICES_ALL),
+                 PARSEC_ERR_EXISTS);
+        check_registered("submatrix", (parsec_matrix_block_cyclic_t*)sub, 1);
+        tps[0] = set_new(sub, 4);
+        run(parsec, tps, 1);
+        check_retained("a submatrix taskpool alive", &descA, 2);
+        check_rc("unregister while a submatrix taskpool holds the memory",
+                 parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL), PARSEC_ERR_BUSY);
+        set_free(tps[0]);
+        free(sub);
+        check("submatrix", &descA, 2, 4, 4, 4, 0);
+        check_retained("submatrix done", &descA, 1);
+    }
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    check_registered("unregistered again", &descA, 0);
+    check_rc("unregister the collection again",
+             parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL),
+             PARSEC_ERR_NOT_FOUND);
+
+    /* The registration cache through the pointer and length calls */
+    {
+        parsec_device_module_t *gpu_devices[2];
+        int nb_gpu_devices = 0;
+        for( uint32_t d = 0; (d < parsec_nb_devices) && (nb_gpu_devices < 2); d++ ) {
+            parsec_device_module_t *device = parsec_mca_device_get(d);
+            if( (NULL != device) && (gpu_type & device->type) ) gpu_devices[nb_gpu_devices++] = device;
+        }
+        check_cache(gpu_devices, nb_gpu_devices);
+
+        /* The device mask: registered with one device only, then the collection fills in the others */
+        if( nb_gpu_devices > 1 ) {
+            check_masks(&descA, mat_bytes, gpu_devices[0], gpu_devices[1]);
+            uint32_t second_only = UINT32_C(1) << gpu_devices[1]->device_index;
+            check_rc("register the collection with the second device",
+                     parsec_data_collection_register_memory(&descA.super.super, mat_bytes, second_only), PARSEC_SUCCESS);
+            if( (NULL != parsec_data_collection_memory_find(&descA.super.super, gpu_devices[0])) ||
+                (NULL == parsec_data_collection_memory_find(&descA.super.super, gpu_devices[1])) ) {
+                fprintf(stderr, "TEST FAILED: the mask did not select the second device only\n");
+                errors++;
+            }
+            check_rc("register the collection with the second device again",
+                     parsec_data_collection_register_memory(&descA.super.super, mat_bytes, second_only), PARSEC_ERR_EXISTS);
+            tps[0] = set_new(&descA.super, 8);
+            run(parsec, tps, 1);
+            parsec_taskpool_t *taskpool = (parsec_taskpool_t *)tps[0];
+            check_rc("one shared retain", taskpool->nb_memory_entries, 1);
+            for( uint32_t i = 0; i < parsec_nb_devices; i++ ) {
+                parsec_device_module_t *device = parsec_mca_device_get(i);
+                if( (NULL == device) || !(device->type & gpu_type) ) continue;
+                check_rc("startup GPU mask", PARSEC_DEVICE_MASK_CONTAINS(taskpool->devices_index_mask, i),
+                         device == gpu_devices[1]);
+            }
+            set_free(tps[0]);
+            check("second GPU only", &descA, 0, NB_TILES, 8, NB_TILES, 0);
+            check_rc("register the collection on the other devices",
+                     parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL), PARSEC_SUCCESS);
+            check_retained("registered on every device", &descA, 1);
+            check_rc("register the collection once more",
+                     parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL), PARSEC_ERR_EXISTS);
+            check_rc("unregister the collection from the second device",
+                     parsec_data_collection_unregister_memory(&descA.super.super, second_only), PARSEC_SUCCESS);
+            if( (NULL == parsec_data_collection_memory_find(&descA.super.super, gpu_devices[0])) ||
+                (NULL != parsec_data_collection_memory_find(&descA.super.super, gpu_devices[1])) ) {
+                fprintf(stderr, "TEST FAILED: the mask did not unregister the second device only\n");
+                errors++;
+            }
+            check_rc("unregister the collection from the second device again",
+                     parsec_data_collection_unregister_memory(&descA.super.super, second_only), PARSEC_ERR_NOT_FOUND);
+            rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+            PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+            check_registered("registered in part, then unregistered", &descA, 0);
+
+            /* The device owning the driver registration need not be the first one. */
+            uint32_t first_only = UINT32_C(1) << gpu_devices[0]->device_index;
+            check_rc("register padded allocation",
+                     parsec_data_collection_register_memory(&descA.super.super, mat_bytes, second_only), PARSEC_SUCCESS);
+            check_rc("register shorter range at same address",
+                     parsec_data_collection_register_memory(&descA.super.super, collection_bytes, first_only), PARSEC_ERR_EXISTS);
+            check_rc("unregister original range by address",
+                     parsec_data_collection_unregister_memory(&descA.super.super, second_only), PARSEC_SUCCESS);
+            check_registered("original range removed", &descA, 0);
+        }
+    }
+
+    /* Page-locked by the application itself: PaRSEC keeps the driver registration as it is */
+    check_rc("application pin", app_pin(descA.mat, mat_bytes), 0);
+    check_registered("page-locked by the application", &descA, 1);
+    {
+        parsec_matrix_block_cyclic_t interior = descA;
+        interior.mat = (char *)descA.mat + (mat_bytes - collection_bytes);
+        check_registered("application pin covers interior range", &interior, 1);
+        interior.mat = (char *)interior.mat + sizeof(double);
+        check_registered("interior range extends past application pin", &interior, 0);
+    }
+    tps[0] = set_new(&descA.super, 5);
+    run(parsec, tps, 1);
+    set_free(tps[0]);
+    check("page-locked by the application", &descA, 0, NB_TILES, 5, NB_TILES, 0);
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+    check_retained("page-locked, then registered", &descA, 1);
+    parsec_device_memory_entry_t *entry = parsec_data_collection_memory_find(&descA.super.super, NULL);
+    if( NULL != entry ) check_rc("application owns the pin", entry->owner_mask, 0);
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    check_registered("page-locked, registered and unregistered", &descA, 1);
+    check_rc("application unpin", app_unpin(descA.mat), 0);
+    check_registered("unlocked by the application", &descA, 0);
+
+    /* Only the first half registered: the taskpool drops the device */
+    check_rc("application pin of first half", app_pin(descA.mat, collection_bytes / 2), 0);
+    check_registered("registered in part", &descA, 0);
+    tps[0] = set_new(&descA.super, 6);
+    run(parsec, tps, 1);
+    set_free(tps[0]);
+    check("registered in part", &descA, 0, NB_TILES, 6, 0, NB_TILES);
+    check_rc("application unpin of first half", app_unpin(descA.mat), 0);
+
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == errors ) fprintf(stderr, "TEST PASSED\n");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

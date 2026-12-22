@@ -27,7 +27,7 @@ extern "C" %{
 
 #include "parsec/parsec_config.h"
 #include "parsec.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/utils/mca_param.h"
 #include "parsec/utils/parsec_environ.h"
@@ -70,12 +70,13 @@ extern "C" %{
 
 static void init_tiles(parsec_matrix_block_cyclic_t *desc, int fill, const char *key)
 {
-    desc->mat = parsec_data_allocate((size_t)desc->super.nb_local_tiles *
-                                     (size_t)desc->super.bsiz * sizeof(double));
+    const size_t mat_bytes = test_tile_storage_bytes(desc);
+    desc->mat = parsec_data_allocate(mat_bytes);
     assert(NULL != desc->mat);
-    memset(desc->mat, fill, (size_t)desc->super.nb_local_tiles *
-                            (size_t)desc->super.bsiz * sizeof(double));
+    memset(desc->mat, fill, mat_bytes);
     parsec_data_collection_set_key((parsec_data_collection_t*)desc, key);
+    int rc = parsec_data_collection_register_memory(&desc->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 }
 
 int main(int argc, char **argv)
@@ -143,6 +144,10 @@ int main(int argc, char **argv)
 
     parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_writeback_other_DEFAULT_ADT_IDX]);
     parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    rc = parsec_data_collection_unregister_memory(&descB.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(descA.mat);
     parsec_data_free(descB.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);

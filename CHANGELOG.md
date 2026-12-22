@@ -117,6 +117,12 @@ Unreleased
    (every decrement is published at once). Applications must be recompiled.
  - Runtime: `scheduling.h` includes `parsec/parsec_internal.h` and
    `parsec/execution_stream.h`.
+ - Data collections (API and ABI): applications now register memory explicitly
+   (#906). Call `parsec_data_collection_register_memory(dc, length, devices_mask)`
+   before taskpool startup, using the local allocation size in bytes, and
+   `parsec_data_collection_unregister_memory(dc, devices_mask)` after destroying
+   the taskpools, before freeing the memory. Use `PARSEC_DEVICES_ALL` for all
+   devices. PTG taskpools skip devices missing a required registration.
 
 ### Fixed
 

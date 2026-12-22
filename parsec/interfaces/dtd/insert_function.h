@@ -436,13 +436,11 @@ void
 parsec_insert_dtd_task(parsec_task_t *this_task);
 
 /**
- * This function should be called anytime users
- * are using data in their parsec-dtd runs.
- * This functions initializes/cleans necessary
- * structures in a data-descriptor(dc). The
- * init should be called after a valid dc
- * has been acquired, and the fini before
- * the dc is cleaned.
+ * Initialize DTD dependency tracking before using a collection, and finalize
+ * it before destroying the collection. Device memory registration is separate:
+ * the application calls parsec_data_collection_register_memory() with the
+ * local allocation size before device use and parsec_data_collection_unregister_memory()
+ * after all users finish, before freeing the storage.
  */
 void
 parsec_dtd_data_collection_init( parsec_data_collection_t *dc );

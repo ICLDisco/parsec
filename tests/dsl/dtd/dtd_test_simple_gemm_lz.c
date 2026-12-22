@@ -12,7 +12,7 @@
 #include "parsec.h"
 #include "parsec/arena.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/mca/device/device.h"
 #include "tests/tests_runtime.h"
@@ -340,11 +340,12 @@ static parsec_matrix_block_cyclic_t *create_initialize_matrix(parsec_context_t *
                               0, 0);
     parsec_data_collection_t *A = &dc->super.super;
     parsec_data_collection_set_key(A, name);
-    dc->mat = parsec_data_allocate((size_t)dc->super.nb_local_tiles *
-                                   (size_t)dc->super.bsiz *
-                                   (size_t)parsec_datadist_getsizeoftype(dc->super.mtype));
+    const size_t mat_bytes = test_tile_storage_bytes(dc);
+    dc->mat = (0 == mat_bytes) ? NULL : parsec_data_allocate(mat_bytes);
     parsec_dtd_data_collection_init(A);
     initialize_matrix(parsec_context, rank, dc, seed, name, gpu_device_index, nbgpus);
+    int rc = parsec_data_collection_register_memory(A, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     return dc;
 }
@@ -354,6 +355,8 @@ static void destroy_matrix(parsec_matrix_block_cyclic_t *dc)
     parsec_data_collection_t *A = &dc->super.super;
     parsec_dtd_data_collection_fini(A);
     if( NULL != dc->mat ) {
+        int rc = parsec_data_collection_unregister_memory(A, PARSEC_DEVICES_ALL);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
         parsec_data_free(dc->mat);
     }
     parsec_tiled_matrix_destroy_data(&dc->super);

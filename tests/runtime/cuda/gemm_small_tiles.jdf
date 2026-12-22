@@ -27,7 +27,7 @@ extern "C" %{
 
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 
 #include <assert.h>
 #include <getopt.h>
@@ -106,16 +106,20 @@ static void create_matrix(parsec_matrix_block_cyclic_t *desc, int rank, int tile
                                     0, 0,
                                     nb_tile_rows * tile_size, nb_tile_cols * tile_size,
                                     1, 1, 1, 1, 0, 0);
-    desc->mat = parsec_data_allocate((size_t)desc->super.nb_local_tiles *
-                                     (size_t)desc->super.bsiz * sizeof(double));
+    const size_t mat_bytes = test_tile_storage_bytes(desc);
+    desc->mat = parsec_data_allocate(mat_bytes);
     assert(NULL != desc->mat);
     parsec_data_collection_set_key((parsec_data_collection_t*)desc, key);
     (void)key;
     init_tiles(desc, value);
+    int rc = parsec_data_collection_register_memory(&desc->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 }
 
 static void destroy_matrix(parsec_matrix_block_cyclic_t *desc)
 {
+    int rc = parsec_data_collection_unregister_memory(&desc->super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(desc->mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)desc);
 }

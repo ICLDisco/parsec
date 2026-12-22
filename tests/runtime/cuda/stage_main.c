@@ -78,10 +78,15 @@ int main(int argc, char *argv[])
         parsec_taskpool_free(tp);
     }
 
+    /* Reuse the same size so stale registrations can collide with a new allocation. */
     MB = NB = 40;
     M = N = 240;
-    tp = testing_stage_custom_New(parsec, M, N, MB, NB, P, &ret);
-    if( NULL != tp ) {
+    for(int round = 0; round < 6; round++) {
+        tp = testing_stage_custom_New(parsec, M, N, MB, NB, P, &ret);
+        if( NULL == tp ) {
+            ret++;
+            break;
+        }
         parsec_context_add_taskpool(parsec, tp);
         parsec_context_start(parsec);
         parsec_context_wait(parsec);

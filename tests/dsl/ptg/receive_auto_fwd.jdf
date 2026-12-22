@@ -328,9 +328,11 @@ int main(int argc, char **argv)
                                     rank, max_bytes, 1, nt * max_bytes, 1,
                                     0, 0, nt * max_bytes, 1,
                                     world, 1, 1, 1, 0, 0);
-    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
-                                     (size_t)descA.super.bsiz *
-                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE));
+    const size_t mat_bytes = (size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz *
+                             parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
     rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_int8_t, max_bytes, 1, max_bytes);
     PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
 
@@ -369,6 +371,8 @@ int main(int argc, char **argv)
 
     parsec_matrix_adt_free(&adt);
     free(own_argv);
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     parsec_data_free(descA.mat);
     parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
     rc = parsec_tests_context_fini(&parsec);

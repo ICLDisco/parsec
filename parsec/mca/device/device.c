@@ -37,6 +37,9 @@ uint32_t parsec_nb_devices = 0;
 static uint32_t parsec_nb_max_devices = 0;
 static uint32_t parsec_mca_device_are_freezed = 0;
 static parsec_atomic_lock_t parsec_devices_mutex = PARSEC_ATOMIC_UNLOCKED;
+static void parsec_device_memory_cache_fini(void);
+static uint32_t active_devices_mask = 0;
+static uint32_t memory_registering_devices = 0;
 static parsec_device_module_t** parsec_devices = NULL;
 
 static parsec_device_module_t* parsec_device_cpus = NULL;
@@ -838,6 +841,7 @@ int parsec_mca_device_fini(void)
     if( show_stats ) {
         parsec_mca_device_dump_and_reset_statistics(NULL);
     }
+    parsec_device_memory_cache_fini();
 
     parsec_device_module_t *module;
     mca_base_component_t *component;
@@ -1298,6 +1302,9 @@ int parsec_mca_device_add(parsec_context_t* context, parsec_device_module_t* dev
         parsec_devices = realloc(parsec_devices, parsec_nb_max_devices * sizeof(parsec_device_module_t*));
     }
     parsec_devices[parsec_nb_devices] = device;
+    device->memory_registration_mask = (parsec_nb_devices < 32) ? UINT32_C(1) << parsec_nb_devices : 0;
+    active_devices_mask |= device->memory_registration_mask;
+    if( NULL != device->memory_register ) memory_registering_devices |= device->memory_registration_mask;
     device->device_index = parsec_nb_devices;
     parsec_nb_devices++;
     device->context = context;
@@ -1334,6 +1341,10 @@ int parsec_mca_device_remove(parsec_device_module_t* device)
         rc = PARSEC_ERR_NOT_FOUND;
         goto unlock_and_return_rc;
     }
+    if( device->device_index < 32 ) {
+        active_devices_mask &= ~(UINT32_C(1) << device->device_index);
+        memory_registering_devices &= active_devices_mask;
+    }
     parsec_devices[device->device_index] = NULL;
     device->context = NULL;
     device->device_index = -1;
@@ -1358,13 +1369,324 @@ void parsec_mca_device_taskpool_restrict(parsec_taskpool_t *tp,
         device = parsec_mca_device_get(i);
         if ((NULL == device) || (device->type & device_type))
             continue;
-
-        /* Force unregistration for this type of device. This is not correct, as some of
-         * the memory related to the taskpool might still be registered with the
-         * devices we drop support. */
         tp->devices_index_mask &= ~(1 << device->device_index);
     }
     return;
+}
+
+/* One bit per device index: the refusal of that device has been reported as a warning. */
+static int32_t parsec_device_unregistered_memory_warned = 0;
+
+/* One lock protects the list, device masks and reference counts. */
+static parsec_atomic_lock_t memory_cache_lock = PARSEC_ATOMIC_UNLOCKED;
+static parsec_device_memory_entry_t *memory_cache = NULL;
+
+/* A partial overlap is not a miss: the driver's page-rounded range must not
+ * turn a short registration into a valid one. Called with the lock held. */
+static parsec_device_memory_entry_t *memory_cache_overlap(const void *ptr, size_t length)
+{
+    for( parsec_device_memory_entry_t *entry = memory_cache; NULL != entry; entry = entry->next ) {
+        if( ((uintptr_t)ptr < (uintptr_t)entry->ptr + entry->length) &&
+            ((uintptr_t)entry->ptr < (uintptr_t)ptr + length) )
+            return entry;
+    }
+    return NULL;
+}
+
+static int memory_cache_contains(const parsec_device_memory_entry_t *entry, const void *ptr, size_t length)
+{
+    return ((uintptr_t)entry->ptr <= (uintptr_t)ptr) &&
+           ((uintptr_t)ptr + length <= (uintptr_t)entry->ptr + entry->length);
+}
+
+/* A portable pin made by PaRSEC serves the entire driver group. An external
+ * pin might not be portable: ask the driver on each requested device. */
+static int memory_cache_register(parsec_device_memory_entry_t *entry, parsec_device_module_t *device)
+{
+    int rc;
+    if( entry->owner_mask & device->memory_registration_mask ) return PARSEC_SUCCESS;
+    if( NULL != device->memory_is_registered ) {
+        rc = device->memory_is_registered(device, entry->ptr, entry->length);
+        if( rc < 0 ) return rc;
+        if( 1 == rc ) return PARSEC_SUCCESS;
+    }
+    rc = device->memory_register(device, entry->ptr, entry->length);
+    if( PARSEC_SUCCESS == rc ) entry->owner_mask |= UINT32_C(1) << device->device_index;
+    return rc;
+}
+
+int parsec_device_memory_register_devices(void *ptr, size_t length, uint32_t *devices_mask)
+{
+    parsec_device_memory_entry_t *entry;
+    uint32_t requested = *devices_mask & memory_registering_devices;
+    int rc = PARSEC_SUCCESS;
+
+    *devices_mask = 0;
+    if( 0 == requested ) return PARSEC_SUCCESS;
+    if( (NULL == ptr) || (0 == length) || (length > UINTPTR_MAX - (uintptr_t)ptr) )
+        return PARSEC_ERR_BAD_PARAM;
+
+    parsec_atomic_lock(&memory_cache_lock);
+    entry = memory_cache_overlap(ptr, length);
+    if( NULL == entry ) {
+        entry = (parsec_device_memory_entry_t*)calloc(1, sizeof(*entry));
+        if( NULL == entry ) {
+            rc = PARSEC_ERR_OUT_OF_RESOURCE;
+            goto unlock;
+        }
+        entry->ptr = ptr;
+        entry->length = length;
+        entry->refcount = 1;
+    } else if( (entry->ptr != ptr) || (entry->length != length) ) {
+        rc = PARSEC_ERR_EXISTS;
+        goto unlock;
+    }
+
+    uint32_t previous = entry->devices_mask;
+    for( uint32_t i = 0; (i < parsec_nb_devices) && (i < 32); i++ ) {
+        uint32_t bit = UINT32_C(1) << i;
+        if( !(requested & ~previous & bit) ) continue;
+        parsec_device_module_t *device = parsec_devices[i];
+        int device_rc = memory_cache_register(entry, device);
+        if( PARSEC_SUCCESS == device_rc ) {
+            entry->devices_mask |= bit;
+        } else {
+            parsec_warning("Device %s failed to register memory at %p: %d", device->name, ptr, device_rc);
+            if( PARSEC_SUCCESS == rc ) rc = device_rc;
+        }
+    }
+    *devices_mask = entry->devices_mask & requested;
+    if( entry->devices_mask != previous ) rc = PARSEC_SUCCESS;
+    else if( PARSEC_SUCCESS == rc ) rc = PARSEC_ERR_EXISTS;
+    if( 0 == entry->devices_mask ) {
+        free(entry);
+    } else if( 0 == previous ) {
+        entry->next = memory_cache;
+        memory_cache = entry;
+    }
+  unlock:
+    parsec_atomic_unlock(&memory_cache_lock);
+    return rc;
+}
+
+int parsec_device_memory_register(parsec_device_module_t *device, void *ptr, size_t length)
+{
+    if( (NULL == device->memory_register) || (device->device_index >= 32) ) return PARSEC_ERR_NOT_SUPPORTED;
+    uint32_t mask = UINT32_C(1) << device->device_index;
+    return parsec_device_memory_register_devices(ptr, length, &mask);
+}
+
+/* The original driver owner need not be among the remaining logical users.
+ * Only the last user of that driver's pin triggers an unregister. */
+static int memory_cache_unregister(parsec_device_memory_entry_t **link, uint32_t devices_mask)
+{
+    parsec_device_memory_entry_t *entry = *link;
+    uint32_t remaining = entry->devices_mask & ~devices_mask;
+    int rc = PARSEC_SUCCESS;
+
+    if( remaining == entry->devices_mask ) return PARSEC_ERR_NOT_FOUND;
+    if( entry->refcount > 1 ) return PARSEC_ERR_BUSY;
+    for( uint32_t i = 0; (i < parsec_nb_devices) && (i < 32); i++ ) {
+        uint32_t bit = UINT32_C(1) << i;
+        if( !(entry->owner_mask & bit) ) continue;
+        parsec_device_module_t *device = parsec_devices[i];
+        if( remaining & device->memory_registration_mask ) continue;
+        int device_rc = device->memory_unregister(device, entry->ptr, entry->length);
+        if( PARSEC_SUCCESS == device_rc ) {
+            entry->owner_mask &= ~bit;
+        } else {
+            remaining |= entry->devices_mask & device->memory_registration_mask;
+            if( PARSEC_SUCCESS == rc ) rc = device_rc;
+        }
+    }
+    entry->devices_mask = remaining;
+    if( 0 == remaining ) {
+        *link = entry->next;
+        free(entry);
+    }
+    return rc;
+}
+
+static int memory_cache_remove(void *ptr, size_t length, uint32_t devices_mask)
+{
+    int rc = PARSEC_ERR_NOT_FOUND;
+    parsec_atomic_lock(&memory_cache_lock);
+    for( parsec_device_memory_entry_t **link = &memory_cache; NULL != *link; link = &(*link)->next ) {
+        if( (*link)->ptr != ptr ) continue;
+        if( (0 == length) || ((*link)->length == length) )
+            rc = memory_cache_unregister(link, devices_mask);
+        break;
+    }
+    parsec_atomic_unlock(&memory_cache_lock);
+    return rc;
+}
+
+int parsec_device_memory_unregister(parsec_device_module_t *device, void *ptr, size_t length)
+{
+    if( (0 == length) || (device->device_index >= 32) ) return PARSEC_ERR_NOT_FOUND;
+    return memory_cache_remove(ptr, length, UINT32_C(1) << device->device_index);
+}
+
+int parsec_device_memory_unregister_devices(void *ptr, uint32_t devices_mask)
+{
+    if( !(devices_mask & memory_registering_devices) ) return PARSEC_SUCCESS;
+    return memory_cache_remove(ptr, 0, devices_mask);
+}
+
+parsec_device_memory_entry_t *
+parsec_device_memory_find(parsec_device_module_t *device, const void *ptr, size_t length)
+{
+    parsec_device_memory_entry_t *entry;
+    if( (0 == length) || (length > UINTPTR_MAX - (uintptr_t)ptr) ) return NULL;
+    parsec_atomic_lock(&memory_cache_lock);
+    entry = memory_cache_overlap(ptr, length);
+    if( (NULL != entry) && (!memory_cache_contains(entry, ptr, length) ||
+        ((NULL != device) && !PARSEC_DEVICE_MASK_CONTAINS(entry->devices_mask, device->device_index))) )
+        entry = NULL;
+    parsec_atomic_unlock(&memory_cache_lock);
+    return entry;
+}
+
+void parsec_device_memory_entry_retain(parsec_device_memory_entry_t *entry, uint32_t *devices_mask)
+{
+    parsec_atomic_lock(&memory_cache_lock);
+    *devices_mask &= entry->devices_mask;
+    if( 0 != *devices_mask ) entry->refcount++;
+    parsec_atomic_unlock(&memory_cache_lock);
+}
+
+int parsec_device_memory_entry_release(parsec_device_memory_entry_t *entry)
+{
+    int rc = PARSEC_SUCCESS;
+    parsec_atomic_lock(&memory_cache_lock);
+    if( entry->refcount > 1 ) entry->refcount--;
+    else rc = PARSEC_ERR_BAD_PARAM;
+    parsec_atomic_unlock(&memory_cache_lock);
+    return rc;
+}
+
+/* Common validation for is_registered and taskpool startup. On a cache hit
+ * the entire device check is one mask intersection, with no driver calls. */
+static int memory_cache_check(const void *ptr, size_t length, uint32_t *mask,
+                              parsec_device_memory_entry_t **entry)
+{
+    int rc = PARSEC_SUCCESS;
+    if( (NULL == ptr) || (length > UINTPTR_MAX - (uintptr_t)ptr) ) {
+        *mask = 0;
+        *entry = NULL;
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    *entry = memory_cache_overlap(ptr, length);
+    if( NULL != *entry ) {
+        *mask &= memory_cache_contains(*entry, ptr, length) ? (*entry)->devices_mask : 0;
+        return PARSEC_SUCCESS;
+    }
+    for( uint32_t i = 0; (i < parsec_nb_devices) && (i < 32); i++ ) {
+        uint32_t bit = UINT32_C(1) << i;
+        if( !(*mask & bit) ) continue;
+        parsec_device_module_t *device = parsec_devices[i];
+        int status = (NULL == device->memory_is_registered) ? 0 :
+                     device->memory_is_registered(device, ptr, length);
+        if( 1 != status ) *mask &= ~bit;
+        if( (status < 0) && (PARSEC_SUCCESS == rc) ) rc = status;
+    }
+    return rc;
+}
+
+int parsec_device_memory_is_registered(parsec_device_module_t *device, const void *ptr, size_t length)
+{
+    parsec_device_memory_entry_t *entry;
+    if( NULL == device->memory_is_registered ) return 1;
+    if( device->device_index >= 32 ) return PARSEC_ERR_NOT_SUPPORTED;
+    uint32_t mask = UINT32_C(1) << device->device_index;
+    parsec_atomic_lock(&memory_cache_lock);
+    int rc = memory_cache_check(ptr, length, &mask, &entry);
+    parsec_atomic_unlock(&memory_cache_lock);
+    return (PARSEC_SUCCESS == rc) ? (0 != mask) : rc;
+}
+
+/* Different collections (e.g. submatrices) may share one allocation. */
+static int taskpool_retain_entry(parsec_taskpool_t *tp, parsec_device_memory_entry_t *entry)
+{
+    for( uint32_t i = 0; i < tp->nb_memory_entries; i++ )
+        if( tp->memory_entries[i] == entry ) return PARSEC_SUCCESS;
+    parsec_device_memory_entry_t **entries = (parsec_device_memory_entry_t**)realloc(
+        tp->memory_entries, (tp->nb_memory_entries + 1) * sizeof(*entries));
+    if( NULL == entries ) return PARSEC_ERR_OUT_OF_RESOURCE;
+    tp->memory_entries = entries;
+    tp->memory_entries[tp->nb_memory_entries++] = entry;
+    entry->refcount++;
+    return PARSEC_SUCCESS;
+}
+
+void parsec_mca_device_taskpool_retain_dc(parsec_taskpool_t *tp, parsec_data_collection_t *dc,
+                                          uint32_t *devices_mask)
+{
+    uint32_t requested = *devices_mask & memory_registering_devices;
+    uint32_t usable = requested;
+    parsec_device_memory_entry_t *entry;
+    void *ptr;
+    size_t length;
+
+    *devices_mask &= active_devices_mask;
+    if( (0 == requested) || (PARSEC_SUCCESS != parsec_data_collection_memory_range(dc, &ptr, &length)) ||
+        (0 == length) ) return;
+
+    parsec_atomic_lock(&memory_cache_lock);
+    int rc = memory_cache_check(ptr, length, &usable, &entry);
+    if( (0 != usable) && (NULL != entry) ) {
+        rc = taskpool_retain_entry(tp, entry);
+        if( PARSEC_SUCCESS != rc ) usable = 0;
+    }
+    parsec_atomic_unlock(&memory_cache_lock);
+
+    uint32_t rejected = requested & ~usable;
+    *devices_mask &= ~rejected;
+    if( 0 == rejected ) return;
+    if( 0 == usable ) parsec_mca_device_taskpool_release_memory(tp);
+    if( PARSEC_SUCCESS != rc )
+        parsec_warning("Cannot check or retain the memory of data collection %p: %d", dc, rc);
+    const char *dc_name = (NULL != dc->key_base) ? dc->key_base : "";
+    const char *dc_sep = (NULL != dc->key_base) ? " " : "";
+    const char *tp_name = (NULL != tp->taskpool_name) ? tp->taskpool_name : "";
+    for( uint32_t i = 0; (i < parsec_nb_devices) && (i < 32); i++ ) {
+        uint32_t bit = UINT32_C(1) << i;
+        if( !(rejected & bit) ) continue;
+        if( !(parsec_atomic_fetch_or_int32(&parsec_device_unregistered_memory_warned, bit) & bit) ) {
+            parsec_warning("The memory of data collection %p%s%s is not registered with device %s, so taskpool %s"
+                           " does not use that device. Call parsec_data_collection_register_memory() on the collection"
+                           " to use it. Further refusals of this device are reported as debug output only.",
+                           dc, dc_sep, dc_name, parsec_devices[i]->name, tp_name);
+        } else {
+            parsec_debug_verbose(3, parsec_device_output,
+                                 "The memory of data collection %p%s%s is not registered with device %s:"
+                                 " taskpool %s does not use that device",
+                                 dc, dc_sep, dc_name, parsec_devices[i]->name, tp_name);
+        }
+    }
+}
+
+void parsec_mca_device_taskpool_release_memory(parsec_taskpool_t *tp)
+{
+    for( uint32_t i = 0; i < tp->nb_memory_entries; i++ )
+        (void)parsec_device_memory_entry_release(tp->memory_entries[i]);
+    free(tp->memory_entries);
+    tp->memory_entries = NULL;
+    tp->nb_memory_entries = 0;
+}
+
+static void parsec_device_memory_cache_fini(void)
+{
+    parsec_atomic_lock(&memory_cache_lock);
+    while( NULL != memory_cache ) {
+        if( PARSEC_SUCCESS == memory_cache_unregister(&memory_cache, PARSEC_DEVICES_ALL) ) continue;
+        parsec_device_memory_entry_t *entry = memory_cache;
+        parsec_warning("Memory at %p is still registered at shutdown", entry->ptr);
+        memory_cache = entry->next;
+        if( 1 == entry->refcount ) free(entry);
+    }
+    parsec_device_unregistered_memory_warned = 0;
+    parsec_atomic_unlock(&memory_cache_lock);
 }
 
 int parsec_advise_data_on_device(parsec_data_t *data, int device, int advice)

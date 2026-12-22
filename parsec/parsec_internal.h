@@ -191,6 +191,9 @@ struct parsec_taskpool_s {
                                                      *   Indexed on the same index as task_classes_array */
     data_repo_t**               repo_array; /**< Array of data repositories
                                              *   Indexed on the same index as functions array */
+    struct parsec_device_memory_entry_s** memory_entries; /**< Distinct ranges retained until taskpool destruction,
+                                                           *   shared across devices and collection views */
+    uint32_t                    nb_memory_entries;
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
@@ -221,9 +224,9 @@ parsec_context_get_comm_ctx_request(const struct parsec_context_s *context, intp
 PARSEC_DECLSPEC void parsec_taskpool_resolve_config(parsec_taskpool_t *tp, parsec_context_t *context);
 
 /**
- * @brief Bitmask representing all possible devices
+ * @brief All bits of a taskpool's devices_index_mask.
  */
-#define PARSEC_DEVICES_ALL                                  UINT16_MAX
+#define PARSEC_TASKPOOL_DEVICES_ALL                         UINT16_MAX
 
 /**
  * @brief Dependencies flag: there is another loop after this one.

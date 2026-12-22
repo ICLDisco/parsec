@@ -17,7 +17,7 @@ extern "C" %{
 
 #include "parsec/parsec_config.h"
 #include "parsec.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/mca/device/cuda/device_cuda_internal.h"
 
@@ -85,8 +85,11 @@ int main(int argc, char *argv[])
     parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
                                     TILE_SIZE, TILE_SIZE, TILE_SIZE, TILE_SIZE,
                                     0, 0, TILE_SIZE, TILE_SIZE, world, 1, 1, 1, 0, 0);
-    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz * sizeof(double));
-    memset(descA.mat, 0, (size_t)descA.super.nb_local_tiles * (size_t)descA.super.bsiz * sizeof(double));
+    const size_t mat_bytes = test_tile_storage_bytes(&descA);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    memset(descA.mat, 0, mat_bytes);
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     /* The user-managed copy of the tile on the device, as in nvlink_wrapper.c */
     {
@@ -114,6 +117,11 @@ int main(int argc, char *argv[])
     PARSEC_CHECK_ERROR(rc, "parsec_context_start");
     rc = parsec_context_wait(parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_user_gpu_copy_DEFAULT_ADT_IDX]);
+    parsec_taskpool_free(&taskpool->super);
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+
     fprintf(stderr, "%s: %d of %d CUDA bodies ran\n", (NB_TASKS == nb_bodies_run) ? "TEST PASSED" : "TEST FAILED",
             (int)nb_bodies_run, NB_TASKS);
     fflush(stderr);
