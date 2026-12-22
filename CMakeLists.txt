@@ -1191,6 +1191,7 @@ set(PARSEC_GIT_BASE_REF "" CACHE STRING
     "Git ref identifying the upstream branch used to report the commit hash (default: upstream/master, then origin/master)")
 mark_as_advanced(PARSEC_GIT_BASE_REF)
 set(GIT_COMMIT_REF "HEAD")
+set(parsec_changed_grammars "")
 if(NOT GIT_COMMIT_HASH)
   foreach(base_ref IN LISTS PARSEC_GIT_BASE_REF ITEMS upstream/master origin/master)
     execute_process(
@@ -1218,6 +1219,37 @@ if(NOT GIT_COMMIT_HASH)
     set(GIT_COMMIT_BRANCH "")
     set(GIT_COMMIT_DIRTY "")
     set(GIT_COMMIT_DATE "")
+  elseif(EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    # Only check PaRSEC worktrees. An unpacked archive may be inside another
+    # repository, and git log above may have succeeded there.
+    execute_process(
+      COMMAND git log -1 --format=%H -- "${PARSEC_PREGEN_FLEX_BISON_ARCHIVE}"
+      WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+      OUTPUT_VARIABLE archive_commit
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+    if(archive_commit)
+      set(grammar_sources
+        parsec/interfaces/ptg/ptg-compiler/parsec.l
+        parsec/interfaces/ptg/ptg-compiler/parsec.y
+        parsec/utils/keyval_lex.l
+        parsec/utils/show_help_lex.l)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${grammar_sources} "${PARSEC_PREGEN_FLEX_BISON_ARCHIVE}")
+      # Compare the working tree, including staged and unstaged edits. Stop
+      # reminding the developer once the archive has been regenerated locally.
+      file(RELATIVE_PATH archive_path "${PROJECT_SOURCE_DIR}" "${PARSEC_PREGEN_FLEX_BISON_ARCHIVE}")
+      execute_process(
+        COMMAND git diff --name-only --no-renames "${archive_commit}" -- ${grammar_sources} "${archive_path}"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        OUTPUT_VARIABLE changed_files
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+      string(REPLACE "\n" ";" changed_files "${changed_files}")
+      if(NOT archive_path IN_LIST changed_files)
+        set(parsec_changed_grammars "${changed_files}")
+      endif()
+    endif()
   endif()
 endif(NOT GIT_COMMIT_HASH)
 # Get the date of the same commit
@@ -1561,3 +1593,12 @@ foreach( pattern_file ${pattern_files} )
   list( APPEND pattern_files_dest "${pattern_file}" )
 endforeach( pattern_file )
 add_custom_target(build_with_parsec ALL DEPENDS ${pattern_files_dest})
+
+if(parsec_changed_grammars)
+  list(JOIN parsec_changed_grammars "\n  " changed_grammar_list)
+  message(WARNING
+    "These sources changed since the last Flex/Bison archive update:\n"
+    "  ${changed_grammar_list}\n"
+    "Regenerate and commit ${archive_path} using a native build with Bison >= 3 and Flex >= 2.6:\n"
+    "  cmake --build . --target parsec_pregen_flex_bison")
+endif()
