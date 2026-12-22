@@ -283,7 +283,9 @@ parsec_dtd_data_retain_latest_copy(parsec_data_t *data)
  * tile. That copy holds the latest version, and what the data of the tile holds
  * is older. The parent still holds the copy it was handed (@p parent_in), so it
  * is the data of that copy that is read: the data of the tile in the usual case,
- * the data the engine received into otherwise.
+ * the data the engine received into otherwise. A rank that does not own the tile
+ * has no data_copy on it (parsec_dtd_tile_of leaves it NULL), so the handed copy
+ * is the only way to name the data there.
  *
  * @return the copy, to be given back with parsec_dtd_release_data_copy(); NULL
  *         if there is none to read, and the callers fall back on the parent's
@@ -292,14 +294,19 @@ parsec_dtd_data_retain_latest_copy(parsec_data_t *data)
 static parsec_data_copy_t *
 parsec_dtd_tile_retain_latest_copy(parsec_dtd_tile_t *tile, const parsec_data_copy_t *parent_in)
 {
-    parsec_data_t *data = ((NULL != tile) && (NULL != tile->data_copy)) ? tile->data_copy->original : NULL;
+    parsec_data_t *data = NULL;
     parsec_data_copy_t *latest;
 
+    /* The output of the parent is not looked at: a device copy it wrote is not held, and may have
+     * been emptied, or be the memory of another data by now. The copy it was handed is, and tells
+     * which data the latest version is the one of. Consult it before giving up on a tile with no
+     * data_copy, which is every tile on a rank other than its owner. */
+    if( (NULL != parent_in) && (NULL != parent_in->original) ) {
+        data = parent_in->original;
+    } else if( (NULL != tile) && (NULL != tile->data_copy) ) {
+        data = tile->data_copy->original;
+    }
     if( NULL == data ) return NULL;
-    /* The output of the parent is not looked at: a device copy it wrote is not held, and may be
-     * gone, or the memory of another data by now. The copy it was handed is, and tells which data
-     * the latest version is the one of. */
-    if( (NULL != parent_in) && (NULL != parent_in->original) ) data = parent_in->original;
 
     latest = parsec_dtd_data_retain_latest_copy(data);
     if( NULL == latest ) {
@@ -508,9 +515,10 @@ parsec_dtd_activate_remote_successor(parsec_execution_stream_t *es,
  *
  * What the parent left in its data_out is not safe to hand over: a device may
  * have taken it back since the parent completed. The value is read from the data
- * of @p tile, as it stands now. A parent on another rank is the exception: its
- * data is what the communication engine received. At least one of the parent and
- * the successor has to be local.
+ * the parent was handed, which is the data of @p tile when the parent worked on
+ * it. A parent on another rank is the exception: its data is what the
+ * communication engine received. At least one of the parent and the successor
+ * has to be local.
  */
 void
 parsec_dtd_activate_successor_of_completed_writer(parsec_execution_stream_t *es,
