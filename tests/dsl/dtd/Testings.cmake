@@ -32,6 +32,7 @@ parsec_addtest_cmd(dsl/dtd/broadcast ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_broad
 parsec_addtest_cmd(dsl/dtd/data_flush ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_data_flush)
 # a tile flushed while the tasks that use it are still to run
 parsec_addtest_cmd(dsl/dtd/flush_late_users ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_flush_late_users)
+parsec_addtest_cmd(dsl/dtd/tile_version ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_tile_version)
 parsec_addtest_cmd(dsl/dtd/global_id_for_dc_assumed ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_global_id_for_dc_assumed)
 parsec_addtest_cmd(dsl/dtd/hierarchy ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_hierarchy)
 parsec_addtest_cmd(dsl/dtd/insert_task_interface ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_insert_task_interface)
@@ -79,6 +80,9 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
   parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:atomic ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --mca device_cuda_enabled 1 --mca device cuda)
   parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:atomic:chore ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --chore --mca device_cuda_enabled 1 --mca device cuda)
   set_tests_properties(dsl/dtd/cpu_writer_after_gpu dsl/dtd/cpu_writer_after_gpu:atomic dsl/dtd/cpu_writer_after_gpu:atomic:chore PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  # Data is loaded on a GPU once per value, however many tasks of the runtime order its users.
+  parsec_addtest_cmd(dsl/dtd/tile_version:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_tile_version --gpu --mca device_cuda_enabled 1 --mca device cuda)
+  set_tests_properties(dsl/dtd/tile_version:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   # The readers and the writers of an array spread over the host and two GPUs.
   foreach(where cpu gpu mix)
     parsec_addtest_cmd(dsl/dtd/war_loop:${where}:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS}
@@ -194,6 +198,7 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/dtd/flush_late_users:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_flush_late_users)
   parsec_addtest_cmd(dsl/dtd/flush_late_users:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_flush_late_users)
   parsec_addtest_cmd(dsl/dtd/flush_late_users:mp:4 ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_flush_late_users)
+  parsec_addtest_cmd(dsl/dtd/tile_version:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_tile_version)
   # the owner of a tile receives its new versions in the memory of the matrix
   parsec_addtest_cmd(dsl/dtd/recv_inplace:mp:2:mode0:eager ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_recv_inplace 2 8 0 64)
   parsec_addtest_cmd(dsl/dtd/recv_inplace:mp:2:mode0:fetch ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_recv_inplace 2 16384 0 64)
