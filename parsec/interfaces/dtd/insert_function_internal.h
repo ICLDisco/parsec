@@ -362,6 +362,10 @@ parsec_dtd_create_and_initialize_task( parsec_dtd_taskpool_t *dtd_tp,
                                        parsec_task_class_t *tc,
                                        int rank );
 
+parsec_dtd_task_t *
+parsec_dtd_create_task_with_id(parsec_dtd_taskpool_t *dtd_tp, parsec_task_class_t *tc,
+                               int rank, int32_t task_id);
+
 void
 parsec_dtd_set_params_of_task( parsec_dtd_task_t *this_task, parsec_dtd_tile_t *tile,
                                int tile_op_type, int *flow_index, void **current_val,

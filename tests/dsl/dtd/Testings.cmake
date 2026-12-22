@@ -75,6 +75,11 @@ if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)
   set_tests_properties(dsl/dtd/new_tile:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   parsec_addtest_cmd(dsl/dtd/atomic_write:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_atomic_write_cuda --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
   set_tests_properties(dsl/dtd/atomic_write:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+  parsec_addtest_cmd(dsl/dtd/user_copy_coherence:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_user_copy_coherence --mca device_cuda_enabled 2 --mca device cuda)
+  set_tests_properties(dsl/dtd/user_copy_coherence:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 60)
+  # The application frees its CUDA copy right after the write-back a CPU reader asked for
+  parsec_addtest_cmd(dsl/dtd/user_copy_detach:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_user_copy_detach --iterations 500 --mca device_cuda_enabled 2 --mca device cuda --mca runtime_num_cores 4)
+  set_tests_properties(dsl/dtd/user_copy_detach:gpu PROPERTIES TIMEOUT 120)
   # CPU writers between GPU writers of the same tiles, inserted with parsec_dtd_insert_task() or (:chore) with a task class.
   parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --mca device_cuda_enabled 1 --mca device cuda)
   parsec_addtest_cmd(dsl/dtd/cpu_writer_after_gpu:atomic ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_cpu_writer_after_gpu --require-gpu --atomic --mca device_cuda_enabled 1 --mca device cuda)
@@ -252,6 +257,9 @@ if( MPI_C_FOUND )
     # The owner has a copy on its GPU when a value written on another rank comes home.
     parsec_addtest_cmd(dsl/dtd/tile_remote_writer:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_tile_remote_writer --gpu --mca device_cuda_enabled 1 --mca device cuda)
     set_tests_properties(dsl/dtd/tile_remote_writer:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    # Queue the remote result's copy into the owner's matrix instead of receiving in place.
+    parsec_addtest_cmd(dsl/dtd/user_copy_coherence:mp:gpu:queued ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} dsl/dtd/dtd_test_user_copy_coherence --mca device_cuda_enabled 1 --mca device cuda --mca dtd_recv_inplace 0 --mca runtime_comm_thread_multiple 0)
+    set_tests_properties(dsl/dtd/user_copy_coherence:mp:gpu:queued PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 60)
     # A GPU writer placed off the tile's home rank, then a local reader, a remote reader and a flush
     # inserted after it completed. The device is given a handful of blocks so the copies written in
     # between take the writer's copy back before those late tasks are inserted.

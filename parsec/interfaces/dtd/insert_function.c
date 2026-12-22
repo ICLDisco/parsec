@@ -2915,6 +2915,15 @@ output_data_of_dtd_task(parsec_execution_stream_t *es,
         }
     }
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+    if( PARSEC_DTD_FLUSH_TC_ID == this_task->task_class->task_class_id ) {
+        parsec_dtd_tile_t *tile = FLOW_OF(current_task, 0)->tile;
+        if( tile->rank == current_task->rank && NULL != tile->data_copy &&
+            tile->data_copy->original->has_user_device_copy ) {
+            parsec_device_flush_user_copies(es, this_task->taskpool, tile->data_copy);
+        }
+    }
+#endif
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -3594,6 +3603,13 @@ parsec_dtd_create_and_initialize_task(parsec_dtd_taskpool_t *dtd_tp,
                                       parsec_task_class_t *tc,
                                       int rank)
 {
+    return parsec_dtd_create_task_with_id(dtd_tp, tc, rank, parsec_atomic_fetch_inc_int32(&dtd_tp->task_id));
+}
+
+parsec_dtd_task_t *
+parsec_dtd_create_task_with_id(parsec_dtd_taskpool_t *dtd_tp, parsec_task_class_t *tc,
+                               int rank, int32_t task_id)
+{
     int i;
     parsec_dtd_task_t *this_task;
     assert(NULL != dtd_tp);
@@ -3621,7 +3637,7 @@ parsec_dtd_create_and_initialize_task(parsec_dtd_taskpool_t *dtd_tp,
 
     this_task->orig_task = NULL;
     this_task->super.taskpool = (parsec_taskpool_t *)dtd_tp;
-    this_task->ht_item.key = (parsec_key_t)(uintptr_t)parsec_atomic_fetch_inc_int32(&dtd_tp->task_id);
+    this_task->ht_item.key = (parsec_key_t)(uintptr_t)task_id;
     /* this is needed for grapher to work properly */
     this_task->super.locals[0].value = (int)(uintptr_t)this_task->ht_item.key;
     assert((uintptr_t)this_task->super.locals[0].value == (uintptr_t)this_task->ht_item.key);

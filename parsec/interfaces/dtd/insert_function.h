@@ -471,8 +471,10 @@ parsec_dtd_taskpool_new(void);
  * To ensure consistent and correct behavior, user
  * must wait on the taskpool before inserting
  * new task using this data after the flush.
- * A flush does not invalidate device copies. If the application modifies
- * the host tile after the wait, call parsec_data_mark_modified(data, 0)
+ * After the wait, the host tile and all application-supplied accelerator
+ * buffers attached to it on the owning rank hold the final value. Cached
+ * runtime copies need not be refreshed. If the application modifies any
+ * of its buffers after the wait, call parsec_data_mark_modified(data, device)
  * before submitting new users of the tile.
  */
 int

@@ -256,6 +256,12 @@ parsec_data_copy_attach(parsec_data_t* data,
     }
     if( (0 != device) && !(copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) ) {
         data->has_user_device_copy = 1;
+        /* The runtime gives a layout only to the device copies it allocates. A
+         * transfer described against this copy and read from the host one keeps
+         * its layout only if the two copies have the same datatype. */
+        if( (PARSEC_DATATYPE_NULL == copy->dtt) && (NULL != data->device_copies[0]) ) {
+            copy->dtt = data->device_copies[0]->dtt;
+        }
     }
     parsec_atomic_fetch_add_int32(&data->nb_copies, 1);
     PARSEC_OBJ_RETAIN(data);
@@ -310,11 +316,11 @@ parsec_data_copy_t* parsec_data_copy_new(parsec_data_t* data, uint8_t device,
         PARSEC_OBJ_CONSTRUCT(copy, parsec_data_copy_t);
     }
     copy->flags = flags;
+    copy->dtt = dtt;
     if( PARSEC_SUCCESS != parsec_data_copy_attach(data, copy, device) ) {
         PARSEC_DATA_COPY_RELEASE(copy);
         return NULL;
     }
-    copy->dtt = dtt;
     return copy;
 }
 

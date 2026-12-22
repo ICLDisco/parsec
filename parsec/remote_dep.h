@@ -642,6 +642,12 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_data_copy_t *src,
                               parsec_dep_data_description_t* data);
 
+/* A queued copy resumes the task at prepare_output on a worker once the
+ * destination holds the new value. An inline copy returns DONE. */
+int parsec_remote_dep_memcpy_and_resume(parsec_execution_stream_t *es, parsec_taskpool_t *tp,
+                                        parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                                        parsec_dep_data_description_t *data, parsec_task_t *task);
+
 /* This function adds a command in the command queue to activate
  * release_deps of dep we had to delay in DTD runs.
  */
@@ -750,6 +756,7 @@ union dep_cmd_u {
         parsec_data_copy_t            *source;
         parsec_data_copy_t            *destination;
         parsec_dep_type_description_t layout;
+        parsec_task_t                 *resume;
     } memcpy;
     struct {
         parsec_taskpool_t    *taskpool;

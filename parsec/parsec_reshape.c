@@ -882,11 +882,34 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
     }
 
-    if( ( data->local.arena == NULL ) /*No reshaping dtt on dep -> default*/
-       || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )/* Same dtt: no reshaping */
-    {
-        return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
+    int needs_reshape = NULL != data->local.arena &&
+                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->dtt);
+    /* A direct collection input starts at the host, but an application may
+     * have published a newer value in its permanent accelerator buffer. The
+     * scheduler can consume that copy directly or request a write-back. A
+     * reshape, however, needs the host layout before scheduling the body. */
+    parsec_data_t *original = data->data->original;
+    if( NULL != original && original->has_user_device_copy ) {
+        parsec_data_copy_t *source = NULL;
+        parsec_atomic_lock(&original->lock);
+        if( original->owner_device > 0 ) {
+            parsec_data_copy_t *owner = original->device_copies[original->owner_device];
+            if( NULL != owner && !(owner->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) &&
+                PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
+                owner->version > data->data->version ) source = owner;
+        }
+        parsec_atomic_unlock(&original->lock);
+        if( NULL != source ) {
+            if( !needs_reshape ) {
+                *reshape = source;
+                return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
+            }
+            if( PARSEC_SUCCESS != parsec_device_request_writeback(es, source, task, dep_flow_index) )
+                parsec_fatal("Cannot bring application copy %p to the host for reshape", source);
+            return PARSEC_HOOK_RETURN_AGAIN;
+        }
     }
+    if( !needs_reshape ) return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
     assert(data->data->dtt != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
 
     ret = parsec_get_copy_reshape_inline(es, tp, task,

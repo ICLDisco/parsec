@@ -4,13 +4,14 @@ extern "C" %{
  */
 
 /**
- * CUDA-only tasks whose only data has a copy that the user allocated on the
+ * CUDA tasks whose only data has a copy that the user allocated on the
  * device (cudaMalloc), as tests/runtime/cuda/nvlink does for its userM matrix.
  *
  * That copy is not owned by PaRSEC, so it takes nothing from the memory the
  * device manages: the tasks must run however small that memory is. The tile
  * takes 4 blocks and the device has 2 (see Testings.cmake), which would make
- * the tasks oversized if the copy were counted.
+ * the tasks oversized if the copy were counted. A CPU reader must see an
+ * application edit on that GPU even though the copy is not on an LRU.
  *
  * Reported by Qinglei Cao in the review of ICLDisco/parsec#902.
  */
@@ -24,13 +25,13 @@ extern "C" %{
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #if defined(PARSEC_HAVE_MPI)
 #include <mpi.h>
 #endif
 
 #define NB_TASKS 64
 static int32_t nb_bodies_run = 0;
+static int host_saw_edit = 0;
 %}
 
 descA [type = "parsec_tiled_matrix_t*"]
@@ -46,6 +47,19 @@ BODY [type=CUDA]
 {
     (void)A;
     (void)parsec_atomic_fetch_inc_int32(&nb_bodies_run);
+}
+END
+
+HOST(k)
+  k = 0 .. 0
+
+: descA(0, k)
+
+READ A <- descA(0, k)
+
+BODY
+{
+    host_saw_edit = (42.0 == *(double *)A);
 }
 END
 
@@ -92,18 +106,23 @@ int main(int argc, char *argv[])
     PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
     /* The user-managed copy of the tile on the device, as in nvlink_wrapper.c */
+    parsec_data_t *tile = ((parsec_dc_t*)&descA)->data_of((parsec_dc_t*)&descA, 0, 0);
+    parsec_data_copy_t *user_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
     {
-        parsec_data_t *tile = ((parsec_dc_t*)&descA)->data_of((parsec_dc_t*)&descA, 0, 0);
         parsec_data_copy_t *host_copy = parsec_data_get_copy(tile, 0);
-        parsec_data_copy_t *user_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
         cudaError_t status = cudaSetDevice( ((parsec_device_cuda_module_t*)gpu_device)->cuda_index );
         PARSEC_CUDA_CHECK_ERROR( "cudaSetDevice", status, {return 1;} );
         status = (cudaError_t)cudaMalloc( &user_copy->device_private, TILE_SIZE*TILE_SIZE*sizeof(double) );
         PARSEC_CUDA_CHECK_ERROR( "cudaMalloc", status, {return 1;} );
-        parsec_data_copy_attach(tile, user_copy, gpu_device->device_index);
-        parsec_data_transfer_ownership_to_copy(tile, gpu_device->device_index, PARSEC_FLOW_ACCESS_RW);
+        rc = parsec_data_copy_attach(tile, user_copy, gpu_device->device_index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_copy_attach");
         status = (cudaError_t)cudaMemcpy( user_copy->device_private, host_copy->device_private, tile->span, cudaMemcpyHostToDevice );
         PARSEC_CUDA_CHECK_ERROR( "cudaMemcpy", status, {return 1;} );
+        double value = 42.0;
+        status = cudaMemcpy(user_copy->device_private, &value, sizeof(value), cudaMemcpyHostToDevice);
+        PARSEC_CUDA_CHECK_ERROR("cudaMemcpy", status, {return 1;});
+        rc = parsec_data_mark_modified(tile, gpu_device->device_index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_mark_modified");
         fprintf(stderr, "user copy of %zu bytes attached on device %d:%s (flags 0x%x)\n",
                 (size_t)tile->span, gpu_device->device_index, gpu_device->name, (unsigned)user_copy->flags);
     }
@@ -122,10 +141,20 @@ int main(int argc, char *argv[])
     rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
     PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
 
-    fprintf(stderr, "%s: %d of %d CUDA bodies ran\n", (NB_TASKS == nb_bodies_run) ? "TEST PASSED" : "TEST FAILED",
-            (int)nb_bodies_run, NB_TASKS);
-    fflush(stderr);
-    /* The teardown of a user copy is not what is tested */
-    _exit((NB_TASKS == nb_bodies_run) ? 0 : 1);
+    int success = host_saw_edit && NB_TASKS == nb_bodies_run;
+    fprintf(stderr, "%s: %d of %d CUDA bodies ran, host saw edit: %d\n",
+            success ? "TEST PASSED" : "TEST FAILED", (int)nb_bodies_run, NB_TASKS, host_saw_edit);
+    rc = parsec_data_copy_detach(tile, user_copy, gpu_device->device_index);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_copy_detach");
+    cudaError_t status = cudaFree(user_copy->device_private);
+    PARSEC_CUDA_CHECK_ERROR("cudaFree", status, {return 1;});
+    parsec_data_copy_release(user_copy);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy(&descA.super);
+    parsec_fini(&parsec);
+#if defined(PARSEC_HAVE_MPI)
+    MPI_Finalize();
+#endif
+    return success ? 0 : 1;
 }
 %}

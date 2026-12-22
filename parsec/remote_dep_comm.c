@@ -34,6 +34,7 @@
 #include "parsec/papi_sde.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/remote_dep.h"
+#include "parsec/scheduling.h"
 #include "parsec/class/dequeue.h"
 
 #include "parsec/parsec_binary_profile.h"
@@ -698,12 +699,19 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_data_copy_t *src,
                               parsec_dep_data_description_t* data)
 {
+    (void)parsec_remote_dep_memcpy_and_resume(es, tp, dst, src, data, NULL);
+}
+
+int parsec_remote_dep_memcpy_and_resume(parsec_execution_stream_t *es, parsec_taskpool_t *tp,
+                                        parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                                        parsec_dep_data_description_t *data, parsec_task_t *task)
+{
     assert( dst );
     /* if the communication engine supports multithread do the reshaping in place */
     if( parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT ) {
         if( 0 == remote_dep_inline_reshape(es, dst, 1 /* a tile that may be written back to */,
                                            &data->local, src) ) {
-            return;
+            return PARSEC_HOOK_RETURN_DONE;
         }
     }
 
@@ -720,11 +728,13 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
     item->cmd.memcpy.source       = src;
     item->cmd.memcpy.destination  = dst;
     item->cmd.memcpy.layout       = data->local;
+    item->cmd.memcpy.resume       = task;
 
     PARSEC_DATA_COPY_RETAIN(src);
     remote_dep_inc_flying_messages(tp);
 
     parsec_dequeue_push_back(&dep_cmd_queue, (parsec_list_item_t*) item);
+    return PARSEC_HOOK_RETURN_ASYNC;
 }
 
 /**
@@ -2143,6 +2153,15 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
     if( pinned_dst ) parsec_device_data_copy_unpin_reader(cmd->memcpy.destination);
 
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
+    if( DEP_MEMCPY == item->action && NULL != cmd->memcpy.resume ) {
+        /* A flush may need to start a GPU manager. Never do that on the
+         * communication thread, or before the host write is published. */
+        if( 0 != rc ) parsec_fatal("Failed to copy a flushed tile to its host storage");
+        parsec_task_t *task = cmd->memcpy.resume;
+        task->status = PARSEC_TASK_STATUS_COMPLETE;
+        PARSEC_LIST_ITEM_SINGLETON(task);
+        __parsec_schedule(es->virtual_process->execution_streams[0], task, 0);
+    }
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
     (void)es;
     return rc;
