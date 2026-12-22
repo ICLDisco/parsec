@@ -13,71 +13,41 @@
 
 void debug_mark_exe(int th, int vp, const struct parsec_task_s *ctx)
 {
-    int j, pos = 0, len = 512;
-    char msg[512];
+    char msg[MAX_TASK_STRLEN];
 
-    pos += snprintf(msg+pos, len-pos, "%s(", ctx->task_class->name);
-    for(j = 0; j < ctx->task_class->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
-                        j, ctx->task_class->locals[j]->name, ctx->locals[j].value,
-                        (j == ctx->task_class->nb_parameters-1) ? "" : ", ");
-    }
-    pos += snprintf(msg+pos, len-pos, ")\n");
-
-    parsec_debug_history_add("Mark: thread %2d VP %d executes:\t%s",
+    /* Called as the task completes, when the data it held may be gone: name it
+     * by its class and parameters, not with parsec_task_snprintf which also
+     * prints the keys of the data. */
+    parsec_snprintf_assignments(msg, MAX_TASK_STRLEN, ctx->task_class, ctx->locals);
+    parsec_debug_history_add("Mark: thread %2d VP %d executes:\t%s\n",
                             th, vp, msg);
 }
 
 void debug_mark_ctl_msg_activate_sent(int to, const void *b, const struct remote_dep_wire_activate_s *m)
 {
-    int j, pos = 0, len = 512;
-    char msg[512];
-    parsec_taskpool_t *tp;
-    const parsec_task_class_t *tc;
+    char task[MAX_TASK_STRLEN];
 
-    pos += snprintf(msg+pos, len-pos, "Mark: emission of an activate message to %d\n", to);
-    pos += snprintf(msg+pos, len-pos, "\t      Using buffer %p for emission\n", b);
-    tp = parsec_taskpool_lookup( m->taskpool_id );
-    tc = tp->task_classes_array[m->task_class_id];
-    pos += snprintf(msg+pos, len-pos, "\t      Activation passed=%s(", tc->name);
-    for(j = 0; j < tc->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
-                        j,
-                        tc->locals[j]->name, m->locals[j].value,
-                        (j == tc->nb_parameters - 1) ? ")\n" : ", ");
-    }
-    pos += snprintf(msg+pos, len-pos, "\toutput_mask = 0x%08x\n",
-                    (uint32_t)m->output_mask);
-
-    /* Do not use set_my_mark: msg is a stack-allocated buffer */
-    parsec_debug_history_add("%s", msg);
+    parsec_debug_history_add("Mark: emission of an activate message to %d\n"
+                             "\t      Using buffer %p for emission\n"
+                             "\t      Activation passed=%s\n"
+                             "\toutput_mask = 0x%08x\n",
+                             to, b,
+                             remote_dep_cmd_to_string(m, task, MAX_TASK_STRLEN),
+                             (uint32_t)m->output_mask);
 }
 
 void debug_mark_ctl_msg_activate_recv(int from, const void *b, const struct remote_dep_wire_activate_s *m)
 {
-    int j, pos = 0, len = 512;
-    char msg[512];
-    parsec_taskpool_t *tp;
-    const parsec_task_class_t *tc;
+    char task[MAX_TASK_STRLEN];
 
-    pos += snprintf(msg+pos, len-pos, "Mark: reception of an activate message from %d\n", from);
-    pos += snprintf(msg+pos, len-pos, "\t      Using buffer %p for reception\n", b);
-    tp = parsec_taskpool_lookup( m->taskpool_id );
-    tc = tp->task_classes_array[m->task_class_id];
-    pos += snprintf(msg+pos, len-pos, "\t      Activation passed=%s(", tc->name);
-    for(j = 0; j < tc->nb_parameters; j++) {
-        pos += snprintf(msg+pos, len-pos, "locals[%d](%s)=%d%s",
-                        j,
-                        tc->locals[j]->name, m->locals[j].value,
-                        (j == tc->nb_parameters - 1) ? ")\n" : ", ");
-    }
-    pos += snprintf(msg+pos, len-pos, "\toutput_mask = 0x%08x\n",
-                    (uint32_t)m->output_mask);
-    pos += snprintf(msg+pos, len-pos, "\t      deps = 0x%X\n",
-                    (uint32_t)m->deps);
-
-    /* Do not use set_my_mark: msg is a stack-allocated buffer */
-    parsec_debug_history_add("%s", msg);
+    parsec_debug_history_add("Mark: reception of an activate message from %d\n"
+                             "\t      Using buffer %p for reception\n"
+                             "\t      Activation passed=%s\n"
+                             "\toutput_mask = 0x%08x\n"
+                             "\t      deps = 0x%X\n",
+                             from, b,
+                             remote_dep_cmd_to_string(m, task, MAX_TASK_STRLEN),
+                             (uint32_t)m->output_mask, (uint32_t)m->deps);
 }
 
 void debug_mark_ctl_msg_get_sent(int to, const void *b, const struct remote_dep_wire_get_s *m)

@@ -854,7 +854,7 @@ typedef struct {
 #endif  /* PARSEC_PROF_TRACE */
 
 char*
-remote_dep_cmd_to_string(remote_dep_wire_activate_t* origin,
+remote_dep_cmd_to_string(const remote_dep_wire_activate_t* origin,
                          char* str,
                          size_t len);
 

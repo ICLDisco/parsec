@@ -176,24 +176,6 @@ static const char *tile_name(const parsec_data_copy_t *copy, char *str, size_t l
  * same task reads the same bytes in every run, so the first task whose
  * input differs between a good run and a bad one is where to look.
  */
-/**
- * Just the class and its parameters, as the transfer log prints them.
- * parsec_task_snprintf would do, but it appends the priority and the
- * dependency keys, which say nothing here and do not repeat between runs.
- */
-static const char *task_name(const parsec_task_t *task, char *str, size_t len)
-{
-    const parsec_task_class_t *tc = task->task_class;
-    size_t index = snprintf(str, len, "%s(", tc->name);
-    unsigned int ip;
-
-    for( ip = 0; ip < tc->nb_parameters && index < len; ip++ )
-        index += snprintf(str + index, len - index, "%s%d", (0 == ip) ? "" : ", ",
-                          task->locals[tc->params[ip]->context_index].value);
-    if( index < len ) snprintf(str + index, len - index, ")");
-    return str;
-}
-
 static void trace_flow(const parsec_task_t *task, const char *direction,
                        int i, const parsec_data_copy_t *copy)
 {
@@ -207,9 +189,13 @@ static void trace_flow(const parsec_task_t *task, const char *direction,
     if( NULL != copy && 0 == copy->version ) return;
 
     if( !data_copy_checksum(copy, &checksum) ) return;
+    /* Named as the transfer log names a task, by its class and parameters only:
+     * parsec_task_snprintf appends the priority and the dependency keys, which
+     * do not repeat between runs. */
     parsec_inform("TILE %s tile=%s flow=%d hash=%016" PRIx64 " tp=%u task=%s",
                   direction, tile_name(copy, tile, sizeof(tile)), i, checksum,
-                  task->taskpool->taskpool_id, task_name(task, name, MAX_TASK_STRLEN));
+                  task->taskpool->taskpool_id,
+                  parsec_snprintf_assignments(name, MAX_TASK_STRLEN, task->task_class, task->locals));
 }
 
 static void data_checksum_exec_begin(parsec_execution_stream_t *es,
