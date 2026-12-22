@@ -391,11 +391,12 @@ int parsec_data_transfer_ownership_to_copy(parsec_data_t* data,
     return transfer_required;
 }
 
-/* The caller holds data->lock. A write-back may bring a version from a
- * different data object, whose version counter is independent of ours. */
+/* The caller holds data->lock. Advance past every valid local copy
+ * without going below the minimum version supplied by the writer. */
 static void parsec_data_mark_modified_locked(parsec_data_t *data, uint32_t device,
-                                             uint32_t version)
+                                             uint32_t minimum_version)
 {
+    uint32_t version = minimum_version;
     for( uint32_t index = 0; index < parsec_nb_devices; index++ ) {
         const parsec_data_copy_t *copy = data->device_copies[index];
         if( (NULL == copy) || (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ) continue;
@@ -429,8 +430,7 @@ int parsec_data_mark_modified(parsec_data_t *data, uint32_t device)
     return rc;
 }
 
-void parsec_data_mark_modified_from_copy(parsec_data_copy_t *destination,
-                                         const parsec_data_copy_t *source)
+void parsec_data_mark_written_back(parsec_data_copy_t *destination, uint32_t minimum_version)
 {
     parsec_data_t *data = destination->original;
     if( NULL == data ) return;
@@ -439,7 +439,7 @@ void parsec_data_mark_modified_from_copy(parsec_data_copy_t *destination,
      * new version is visible. Only an attached host copy publishes a write. */
     parsec_atomic_lock(&data->lock);
     if( data->device_copies[0] == destination ) {
-        parsec_data_mark_modified_locked(data, 0, source->version);
+        parsec_data_mark_modified_locked(data, 0, minimum_version);
     }
     parsec_atomic_unlock(&data->lock);
 }

@@ -103,10 +103,9 @@ PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_data_copy_t);
 #define PARSEC_DATA_GET_COPY(DATA, DEVID) \
     ((DATA)->device_copies[(DEVID)])
 
-/* Like parsec_data_mark_modified(), but for a write-back to a pinned host
- * copy. Preserve the source version when it is newer than the destination. */
-void parsec_data_mark_modified_from_copy(parsec_data_copy_t *destination,
-                                         const parsec_data_copy_t *source);
+/* Publish a write to a pinned host copy. An assignment starts at 1;
+ * a returning tile carries its remote version as a lower bound. */
+void parsec_data_mark_written_back(parsec_data_copy_t *destination, uint32_t minimum_version);
 
 /**
  * An accelerator copy becomes a placeholder when a device reclaims its memory

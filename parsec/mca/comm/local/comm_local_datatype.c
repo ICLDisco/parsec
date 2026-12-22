@@ -542,6 +542,17 @@ comm_local_datatype_contiguous(parsec_datatype_t type)
     return PARSEC_ERROR;
 }
 
+/* Adjacent runs are coalesced in typemap order. A single run starting
+ * at byte zero covers the element, even if it has a resized extent. */
+static int
+comm_local_datatype_contiguous_in_order(parsec_datatype_t type)
+{
+    parsec_comm_local_layout_t layout;
+    if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ) return PARSEC_ERROR;
+    return (1 == layout.nb_segments && 0 == layout.segments[0].displacement &&
+            (size_t)layout.size == layout.segments[0].length) ? PARSEC_SUCCESS : PARSEC_ERROR;
+}
+
 const parsec_datatype_module_t parsec_comm_local_datatype_module = {
     .size                 = comm_local_datatype_size,
     .extent               = comm_local_datatype_extent,
@@ -555,4 +566,5 @@ const parsec_datatype_module_t parsec_comm_local_datatype_module = {
     .create_struct        = comm_local_datatype_create_struct,
     .create_resized       = comm_local_datatype_create_resized,
     .contiguous           = comm_local_datatype_contiguous,
+    .contiguous_in_order  = comm_local_datatype_contiguous_in_order,
 };

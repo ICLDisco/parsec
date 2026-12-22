@@ -730,15 +730,18 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
                                  parsec_task_t *task )
 {
     int rc = 0;
+    const bool resuming = PARSEC_TASK_STATUS_WRITEBACK_DONE == task->status;
     uint32_t held_mask;
     parsec_data_copy_t *held_outputs[MAX_PARAM_COUNT];
 
     /* complete execution PINS event includes the preparation of the
      * output and the and the call to complete_execution.
      */
-    PARSEC_PINS(es, COMPLETE_EXEC_BEGIN, task);
+    if( !resuming ) {
+        PARSEC_PINS(es, COMPLETE_EXEC_BEGIN, task);
+    }
 
-    if( task->selected_device /* not set for startup tasks */
+    if( !resuming && task->selected_device /* not set for startup tasks */
      && PARSEC_DEV_IS_GPU(task->selected_device->type) /* load not counted on CPU devices, see the task_load add comment */ ) {
         parsec_atomic_fetch_add_int64(&task->selected_device->device_load, -task->load);
         assert(task->selected_device->device_load >= 0);
@@ -757,7 +760,7 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
         }
     }
 
-    if( NULL != task->task_class->prepare_output ) {
+    if( !resuming && NULL != task->task_class->prepare_output ) {
         task->task_class->prepare_output( es, task );
     }
 
@@ -771,6 +774,11 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
     if( NULL != task->task_class->complete_execution )
         rc = task->task_class->complete_execution( es, task );
 
+    /* A PTG completion with pending final writes has not released its
+     * successors. The last write schedules the task for retirement; only
+     * the references saved by this invocation are still ours to drop. */
+    if( PARSEC_HOOK_RETURN_ASYNC == rc ) goto release_held_outputs;
+
     PARSEC_PAPI_SDE_COUNTER_ADD(PARSEC_PAPI_SDE_TASKS_RETIRED, 1);
     PARSEC_AYU_TASK_COMPLETE(task);
 
@@ -782,12 +790,15 @@ int __parsec_complete_execution( parsec_execution_stream_t *es,
     /* Release the execution context */
     (void)task->task_class->release_task( es, task );
 
-    /* The successors have their own reference by now (the task is gone too) */
+release_held_outputs:
+    /* The successors or the deferred completion have their own references. */
     for( int i = 0; held_mask >> i; i++ ) {
         if( (1U << i) & held_mask ) PARSEC_DATA_COPY_RELEASE(held_outputs[i]);
     }
 
-    PARSEC_PINS(es, COMPLETE_EXEC_END, task);
+    if( !resuming ) {
+        PARSEC_PINS(es, COMPLETE_EXEC_END, task);
+    }
 
     return rc;
 }

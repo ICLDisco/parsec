@@ -56,14 +56,16 @@ parsec_dtd_data_flush_sndrcv(parsec_execution_stream_t *es,
             data.local.from.datatype = data.local.to.datatype = adt->opaque_dtt;
             data.local.from.count = data.local.to.count = 1;
             data.local.from.displ = data.local.to.displ = 0;
-            if( tile->data_copy->original->has_user_device_copy ) {
-                /* prepare_output must see the landed bytes, including when
-                 * the communication thread performs the reshape. */
-                return parsec_remote_dep_memcpy_and_resume(es, this_task->taskpool,
-                            tile->data_copy, data.data, &data, this_task);
-            }
-            parsec_remote_dep_memcpy(es, this_task->taskpool,
-                         tile->data_copy, current_task->super.data[0].data_in, &data);
+            /* The remote writes belong to this same tile. Capture their
+             * version now, even if the communication thread copies it later. */
+            const uint32_t minimum_version = data.data->version;
+            /* Only a flush that must refresh application buffers needs to
+             * defer prepare_output until the host write completes. */
+            const bool needs_resume = tile->data_copy->original->has_user_device_copy;
+            int rc = parsec_remote_dep_memcpy_and_resume(es, this_task->taskpool,
+                         tile->data_copy, data.data, &data, needs_resume ? this_task : NULL,
+                         minimum_version);
+            if( needs_resume ) return rc;
         }
     }
 #endif

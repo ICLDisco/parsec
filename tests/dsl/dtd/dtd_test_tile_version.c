@@ -15,6 +15,7 @@
  *   read:         a reader on the owner, several times;
  *   read_after:   a writer on the last rank, then (next epoch) a reader on the owner;
  *   atomic_after: a reader on the owner, and an ATOMIC_WRITE task behind it;
+ *   remote chain: three writers on the last rank, all before one flush;
  *   write_after:  a writer on the last rank, then (next epoch) a writer on the owner.
  * After each of them the version of the tile in the memory of the matrix has to have moved by the number
  * of writers, and the value has to be the one they made.
@@ -203,12 +204,13 @@ int main(int argc, char **argv)
     double value = INITIAL_VALUE;
     uint64_t loaded = bytes_loaded_on_devices();
 
-#define INSERT(TC, DEVICE, WHERE)                                                              \
+#define INSERT_EXPECTING(TC, DEVICE, WHERE, EXPECTED)                                          \
     parsec_dtd_insert_task_with_task_class(tp, TC, 0, DEVICE,                                  \
                                            PARSEC_DTD_EMPTY_FLAG, &(WHERE),                    \
                                            PARSEC_DTD_EMPTY_FLAG, parsec_dtd_tile_of(A, key),  \
-                                           PARSEC_DTD_EMPTY_FLAG, &value,                      \
+                                           PARSEC_DTD_EMPTY_FLAG, &(EXPECTED),                 \
                                            PARSEC_DTD_ARG_END)
+#define INSERT(TC, DEVICE, WHERE) INSERT_EXPECTING(TC, DEVICE, WHERE, value)
 /* Flush, wait, and check what the epoch left on the owner. */
 #define END_EPOCH(NAME, NB_WRITERS, NB_LOADS)                                                  \
     do {                                                                                       \
@@ -251,6 +253,15 @@ int main(int argc, char **argv)
         INSERT(atomic_add, owner_device, owner);
         END_EPOCH("atomic_after", 1, 0);
 
+        if( world > 1 ) {
+            /* One write-back must preserve all three writes to the same tile. */
+            for( int i = 0; i < 3; i++ ) {
+                double expected = value + i;
+                INSERT_EXPECTING(add, PARSEC_DEV_CPU, last, expected);
+            }
+            END_EPOCH("remote chain", 3, 0);
+        }
+
         INSERT(add, PARSEC_DEV_CPU, last);
         END_EPOCH("write_after (first writer)", 1, 0);
         INSERT(add, owner_device, owner);
@@ -258,6 +269,7 @@ int main(int argc, char **argv)
     }
 
 #undef INSERT
+#undef INSERT_EXPECTING
 #undef END_EPOCH
 
     rc = parsec_context_wait(parsec);

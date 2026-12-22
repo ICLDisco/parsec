@@ -204,6 +204,9 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/dtd/flush_late_users:mp:3 ${MPI_TEST_CMD_LIST} 3 dsl/dtd/dtd_test_flush_late_users)
   parsec_addtest_cmd(dsl/dtd/flush_late_users:mp:4 ${MPI_TEST_CMD_LIST} 4 dsl/dtd/dtd_test_flush_late_users)
   parsec_addtest_cmd(dsl/dtd/tile_version:mp:2 ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_tile_version)
+  # Force the returned tile through a temporary copy and a write-back to its owner.
+  parsec_addtest_cmd(dsl/dtd/tile_version:mp:2:inline ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_tile_version --mca dtd_recv_inplace 0 --mca runtime_comm_thread_multiple 1)
+  parsec_addtest_cmd(dsl/dtd/tile_version:mp:2:queued ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_tile_version --mca dtd_recv_inplace 0 --mca runtime_comm_thread_multiple 0)
   # the owner of a tile receives its new versions in the memory of the matrix
   parsec_addtest_cmd(dsl/dtd/recv_inplace:mp:2:mode0:eager ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_recv_inplace 2 8 0 64)
   parsec_addtest_cmd(dsl/dtd/recv_inplace:mp:2:mode0:fetch ${MPI_TEST_CMD_LIST} 2 dsl/dtd/dtd_test_recv_inplace 2 16384 0 64)
