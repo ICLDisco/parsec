@@ -2186,11 +2186,11 @@ char* parsec_snprintf_assignments( char* str, size_t size,
 {
     unsigned int ip, index = 0;
 
-    index += snprintf( str + index, size - index, "%s", tc->name );
+    index += snprintf( str + index, size - index, "%s(", tc->name );
     if( index >= size ) return str;
     for( ip = 0; ip < tc->nb_parameters; ip++ ) {
         index += snprintf( str + index, size - index, "%s%d",
-                           (ip == 0) ? "(" : ", ",
+                           (ip == 0) ? "" : ", ",
                            locals[tc->params[ip]->context_index].value );
         if( index >= size ) return str;
     }

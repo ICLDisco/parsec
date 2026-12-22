@@ -84,7 +84,7 @@ PARSEC_OBJ_CLASS_INSTANCE(remote_dep_cb_data_t, parsec_list_item_t,
                    NULL, NULL);
 
 char*
-remote_dep_cmd_to_string(remote_dep_wire_activate_t* origin,
+remote_dep_cmd_to_string(const remote_dep_wire_activate_t* origin,
                          char* str,
                          size_t len)
 {
@@ -93,20 +93,9 @@ remote_dep_cmd_to_string(remote_dep_wire_activate_t* origin,
     const parsec_task_class_t *tc = tp->task_classes_array[origin->task_class_id];
     if( NULL == tc ) return snprintf(str, len, "UNKNOWN_of_TASKCLASS_%d", origin->task_class_id), str;
 
-    /* An activation message carries the task class and its locals, never a task
-     * object. Do not build one to hand to parsec_task_snprintf: that dispatches
-     * to the interface task_snprintf, and those reach past the end of
-     * parsec_task_t into the trailing fields of their own derived task type,
-     * which a synthesized task does not have. */
-    size_t index = snprintf(str, len, "%s(", tc->name);
-    if( index >= len ) return str;
-    for( unsigned int ip = 0; ip < tc->nb_parameters; ip++ ) {
-        index += snprintf(str + index, len - index, "%s%d", (ip == 0) ? "" : ", ",
-                          origin->locals[tc->params[ip]->context_index].value);
-        if( index >= len ) return str;
-    }
-    snprintf(str + index, len - index, ")");
-    return str;
+    /* An activation message carries the task class and its locals, and that is
+     * what names the task in the same way parsec_task_snprintf does. */
+    return parsec_snprintf_assignments(str, len, tc, origin->locals);
 }
 
 #if defined(PARSEC_DEBUG_WIRE_CHECKSUM)
@@ -1525,6 +1514,8 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
     for(i = 0; i < task.task_class->nb_flows;
         task.data[i].data_in = task.data[i].data_out = NULL, task.data[i].source_repo_entry = NULL, task.data[i].source_repo = NULL, i++);
     task.repo_entry = NULL;
+    /* Nothing but the fields above is set: say so to whoever looks at the task */
+    task.status = PARSEC_TASK_STATUS_PARTIAL;
 
     for(i = 0; complete_mask>>i; i++) {
         assert(i < MAX_PARAM_COUNT);

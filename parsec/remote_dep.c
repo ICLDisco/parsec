@@ -632,14 +632,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
 
 #if defined(PARSEC_DEBUG_NOISIER)
     char tmp[MAX_TASK_STRLEN];
-    if( remote_deps->root == es->virtual_process->parsec_context->my_rank ) {
-        parsec_task_snprintf(tmp, MAX_TASK_STRLEN, task);
-    } else {
-        /* We are forwarding: the task is the one the engine rebuilt from the
-         * activation message, a bare parsec_task_t without the fields a task
-         * class may expect behind it. Name it from the message. */
-        remote_dep_cmd_to_string(&remote_deps->msg, tmp, MAX_TASK_STRLEN);
-    }
+    parsec_task_snprintf(tmp, MAX_TASK_STRLEN, task);
 #endif
 
     remote_dep_reset_forwarded(es, remote_deps);

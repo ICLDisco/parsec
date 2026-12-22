@@ -604,7 +604,7 @@ PARSEC_DECLSPEC extern int parsec_runtime_singlify_bindings;
 PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
 /**
  * Description of the state of the task. It indicates what will be the next
- * next stage in the life-time of a task to be executed.
+ * stage in the life-time of a task to be executed.
  */
 #define PARSEC_TASK_STATUS_NONE           (uint8_t)0x00
 #define PARSEC_TASK_STATUS_PREPARE_INPUT  (uint8_t)0x01
@@ -612,6 +612,13 @@ PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
 #define PARSEC_TASK_STATUS_HOOK           (uint8_t)0x03
 #define PARSEC_TASK_STATUS_PREPARE_OUTPUT (uint8_t)0x04
 #define PARSEC_TASK_STATUS_COMPLETE       (uint8_t)0x05
+/**
+ * Not a stage in the life-time of a task: marks a stand-in the runtime builds
+ * to name a task that lives elsewhere (e.g. out of an activation message).
+ * Only the fields of a parsec_task_t that the runtime sets are valid, and not
+ * those a task class may keep behind them. It is never scheduled.
+ */
+#define PARSEC_TASK_STATUS_PARTIAL        (uint8_t)0x06
 
 /**
  * The minimal execution context contains only the smallest amount of information

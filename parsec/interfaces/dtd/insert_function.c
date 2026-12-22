@@ -1272,6 +1272,16 @@ parsec_dtd_task_values(parsec_task_t *this_task)
     return GET_VALUE_BLOCK(GET_HEAD_OF_PARAM_LIST(task), tc->count_of_params);
 }
 
+/* A remote task holds no arguments, and neither does the stand-in the runtime
+ * builds out of an activation message, which is not even a DTD task: its status
+ * says so, and it has to be looked at before anything past the parsec_task_t. */
+static inline int
+parsec_dtd_task_lacks_arguments(const parsec_dtd_task_t *task)
+{
+    return (PARSEC_TASK_STATUS_PARTIAL == task->super.status) ||
+           parsec_dtd_task_is_remote((parsec_dtd_task_t *)task);
+}
+
 #if defined(PARSEC_PROF_TRACE)
 /* **************************************************************************** */
 /**
@@ -1355,6 +1365,13 @@ void *parsec_dtd_task_profile_info(void *dst, const void *task_, size_t size)
     memcpy(dst, &dtd_task->super.prof_info, sizeof(parsec_task_prof_info_t));
     ptr = dst + sizeof(parsec_task_prof_info_t);
 
+    /* A remote task has no arguments to take the information from */
+    if( parsec_dtd_task_lacks_arguments(dtd_task) ) {
+        if( size > sizeof(parsec_task_prof_info_t) )
+            memset(ptr, 0, size - sizeof(parsec_task_prof_info_t));
+        return dst;
+    }
+
     for( int i = 0; i < tc->count_of_params; i++ ) {
         if(param->op_type & PARSEC_PROFILE_INFO) {
             assert( ptr-dst < (intptr_t)size ); (void)size;
@@ -1387,6 +1404,14 @@ static char* parsec_dtd_task_snprintf(char *buffer, size_t buffer_size, const pa
         return buffer;
     remaining -= ret;
     b += ret;
+
+    /* A remote task, or the stand-in the communication engine builds for one,
+     * has no arguments: all there is to tell it by is the id of the task. */
+    if( parsec_dtd_task_lacks_arguments(dtd_task) ) {
+        ret = snprintf(b, remaining, "%d)", dtd_task->super.locals[0].value);
+        if(ret < 0) *b = '\0';
+        return buffer;
+    }
 
     parsec_dtd_task_param_t *current_param = GET_HEAD_OF_PARAM_LIST(dtd_task);
     bool first = true;
