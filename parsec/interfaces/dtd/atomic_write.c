@@ -276,16 +276,27 @@ parsec_dtd_atomic_write_track(parsec_dtd_task_t *this_task, int flow_index, pars
 }
 
 /**
- * Close the open run of a tile about to be flushed, with its epilogue. The flush copies the data of
- * the last writer to the owner, and after a run that is the epilogue: the task that waits for the
- * whole run and hands on what it wrote, wherever the run executed and whatever the writer before it
- * left on a device. It is inserted whenever a run is open: every rank sees the same accesses, so
- * every rank inserts the same tasks.
+ * Close the open run of a tile about to be flushed. The flush copies the data of the last writer to
+ * the owner, which is the epilogue after a run, but the epilogue is not always needed: not when the
+ * run executed on the owner, after a writer (if any) that was on the owner too. The flush, like a
+ * fence, takes the latest copy the owner has (see data_lookup_of_dtd_task()), wherever the run left
+ * it. The epilogue is needed when the run, or the writer before it, is on another rank: it is the
+ * last writer, the task that sends the data on. The decision rests on ranks every rank knows.
  */
 void
 parsec_dtd_atomic_write_close_run(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile_t *tile)
 {
+    parsec_dtd_tile_user_t last_writer;
+
     if( PARSEC_ATOMIC_WRITE != tile->atomic_write.last_access ) {
+        return;
+    }
+    parsec_dtd_last_user_lock(&(tile->last_user));
+    READ_FROM_TILE(last_writer, tile->last_writer);
+    parsec_dtd_last_user_unlock(&(tile->last_user));
+
+    if( tile->atomic_write.rank == tile->rank &&
+        (NULL == last_writer.task || last_writer.task->rank == tile->rank) ) {
         return;
     }
     parsec_dtd_atomic_write_insert_fence(dtd_tp, tile, tile->arena_index,

@@ -2785,15 +2785,14 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
             if( (NULL != tile) && (parsec_dtd_tile_reader_count(tile) > 0) ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
             }
-            /* A fence of a PARSEC_ATOMIC_WRITE run touches no data: what it hands to its successors is
-             * what the run wrote. The readers the epilogue waited for were the tasks of the run, and the
-             * copy it was handed when it was inserted, before they executed, may not be the one they
-             * wrote: a run on the CPU writes the host copy even when it was handed one on a device. The
-             * run is over: take the latest copy of the data the fence was handed, which is not the data
-             * of the tile on a rank that does not own it (a received copy belongs to a data of its own).
-             * For a prologue, which only follows readers, nothing is newer. */
-            if( parsec_dtd_is_atomic_write_fence((const parsec_dtd_task_class_t *)this_task->task_class) &&
-                (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) ) {
+            /* The readers this writer waited for are gone, and some of them may have written: the tasks
+             * of a PARSEC_ATOMIC_WRITE run are readers to the dependencies, and a run on the CPU writes
+             * the host copy even when it was handed one on a device. The copy this task was handed when
+             * it was inserted may then be behind. Copies of the same version are identical, so take the
+             * highest version of the data it was handed (not the data of the tile, which a rank that does
+             * not own it does not have: a received copy belongs to a data of its own). That is true of any
+             * writer, a fence or a flush included. Behind readers that did not write, nothing is newer. */
+            if( (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) ) {
                 parsec_data_copy_t *latest = parsec_dtd_data_retain_latest_copy(copy->original);
                 if( (NULL != latest) && (latest->version > copy->version) ) {
                     current_task->super.data[current_dep].data_in = latest;
