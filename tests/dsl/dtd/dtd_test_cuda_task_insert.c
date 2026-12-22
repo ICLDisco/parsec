@@ -180,6 +180,16 @@ int test_cuda_memset(int world, int myrank, parsec_context_t *parsec_context, in
     parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
     parsec_dtd_data_collection_init(A);
 
+    /* DTD bookkeeping must leave the application's registration in place. */
+    for( uint32_t i = 0; i < parsec_nb_devices; i++ ) {
+        parsec_device_module_t *device = parsec_mca_device_get(i);
+        if( (NULL == device) || !(device->type & PARSEC_DEV_CUDA) ) continue;
+        if( NULL == parsec_data_collection_memory_find(A, device) ) {
+            fprintf(stderr, "Rank %d: no registration for A on %s\n", myrank, device->name);
+            error_count++;
+        }
+    }
+
     parsec_data_key_t key;
     parsec_data_copy_t *parsec_data_copy;
     parsec_data_t *parsec_data;

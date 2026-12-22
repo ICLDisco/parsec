@@ -15,7 +15,7 @@
 #include <stdio.h>
 
 #include "parsec/interfaces/dtd/insert_function.h"
-#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
 #include "parsec/arena.h"
 #include "parsec/data_internal.h"
 #include "parsec/execution_stream.h"
@@ -129,21 +129,7 @@ int main(int argc, char **argv)
             parsec_datatype_int32_t, nb, 1, nb);
     parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
 
-    parsec_matrix_block_cyclic_t *m = (parsec_matrix_block_cyclic_t*)malloc(sizeof(parsec_matrix_block_cyclic_t));
-    parsec_matrix_block_cyclic_init(m, PARSEC_MATRIX_COMPLEX_DOUBLE, PARSEC_MATRIX_TILE,
-                              rank,
-                              nb, 1,
-                              nt*nb, 1,
-                              0, 0,
-                              nt*nb, 1,
-                              world, 1,
-                              1, 1,
-                              0, 0);
-
-    m->mat = parsec_data_allocate((size_t)m->super.nb_local_tiles *
-                                  (size_t)m->super.bsiz *
-                                  (size_t)parsec_datadist_getsizeoftype(m->super.mtype));
-    dcA = (parsec_tiled_matrix_t*)m;
+    dcA = create_and_distribute_data(rank, world, nb, nt);
 
     parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
 
@@ -192,7 +178,7 @@ int main(int argc, char **argv)
     rc = parsec_taskpool_wait( dtd_tp );
     PARSEC_CHECK_ERROR(rc, "parsec_taskpool_wait");
     if( rank == root) {
-        printf("Root: %d; value=%d\n\n", root, ((int*)m->mat)[0] );
+        printf("Root: %d; value=%d\n\n", root, *real_data);
     }
 
     //Broadcast:
@@ -216,9 +202,7 @@ int main(int argc, char **argv)
 
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
     parsec_dtd_data_collection_fini( A );
-    parsec_data_free(m->mat);
-    parsec_tiled_matrix_destroy(dcA);
-    free(dcA);
+    free_data(dcA);
 
     rc = parsec_tests_context_fini(&parsec);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");

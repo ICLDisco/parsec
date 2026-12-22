@@ -16,6 +16,7 @@ static inline size_t test_tile_storage_bytes(const parsec_matrix_block_cyclic_t 
            (size_t)parsec_datadist_getsizeoftype(matrix->super.mtype);
 }
 
+/* The allocating helper registers the local storage; free_data unregisters it. */
 parsec_tiled_matrix_t *create_and_distribute_data(int rank, int world, int nb, int nt);
 parsec_tiled_matrix_t *create_and_distribute_empty_data(int rank, int world, int nb, int nt);
 void free_data(parsec_tiled_matrix_t *d);

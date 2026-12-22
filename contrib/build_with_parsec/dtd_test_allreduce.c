@@ -35,10 +35,14 @@
 static int verbose = 0;
 
 #if PARSEC_VERSION_MAJOR < 4
+#define INSERT_CPU_TASK(pool, kernel, ...) \
+    parsec_dtd_taskpool_insert_task(pool, kernel, 0, #kernel, __VA_ARGS__)
 enum regions {
                TILE_FULL,
              };
 #else
+#define INSERT_CPU_TASK(pool, kernel, ...) \
+    parsec_dtd_insert_task(pool, kernel, 0, PARSEC_DEV_CPU, #kernel, __VA_ARGS__)
 /* IDs for the Arena Datatypes */
 static int TILE_FULL;
 #endif
@@ -165,14 +169,18 @@ int main(int argc, char **argv)
                               1, 1,
                               0, 0);
 
-    m->mat = parsec_data_allocate((size_t)m->super.nb_local_tiles *
-                                  (size_t)m->super.bsiz *
-                                  (size_t)parsec_datadist_getsizeoftype(m->super.mtype));
+    const size_t mat_bytes = (size_t)m->super.nb_local_tiles * (size_t)m->super.bsiz *
+                             (size_t)parsec_datadist_getsizeoftype(m->super.mtype);
+    m->mat = (0 == mat_bytes) ? NULL : parsec_data_allocate(mat_bytes);
     dcA = (parsec_tiled_matrix_t*)m;
 
     parsec_data_collection_set_key((parsec_data_collection_t *)dcA, "A");
 
     parsec_data_collection_t *A = (parsec_data_collection_t *)dcA;
+#if defined(PARSEC_HAVE_DC_MEMORY_REGISTRATION)
+    rc = parsec_data_collection_register_memory(A, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+#endif
     parsec_dtd_data_collection_init(A);
 
 
@@ -187,12 +195,12 @@ int main(int argc, char **argv)
 // *********************
 
     for( i = 0; i < nt; i ++ ) {
-        parsec_dtd_taskpool_insert_task( dtd_tp, fill_data, 0,  "fill_data",
+        INSERT_CPU_TASK( dtd_tp, fill_data,
                             PASSED_BY_REF,    PARSEC_DTD_TILE_OF_KEY(A, i), PARSEC_INOUT | TILE_FULL | PARSEC_AFFINITY,
                             sizeof(int),      &i, PARSEC_VALUE,
                             PARSEC_DTD_ARG_END );
         if(i != root) {
-            parsec_dtd_taskpool_insert_task( dtd_tp, reduce_accumulate, 0,  "reduce_accumulate",
+            INSERT_CPU_TASK( dtd_tp, reduce_accumulate,
                             PASSED_BY_REF,    PARSEC_DTD_TILE_OF_KEY(A, root), PARSEC_INOUT | TILE_FULL,
                             PASSED_BY_REF,    PARSEC_DTD_TILE_OF_KEY(A, i),    PARSEC_INPUT | TILE_FULL | PARSEC_AFFINITY, /* not the best affinity, but it exercises more PaRSEC subsystems that way */
                             PARSEC_DTD_ARG_END );
@@ -216,7 +224,7 @@ int main(int argc, char **argv)
 
     for( i = 0; i < world; i++ ) {
         if( i != root ) {
-            parsec_dtd_taskpool_insert_task( dtd_tp, bcast_recv, 0,  "bcast_recv",
+            INSERT_CPU_TASK( dtd_tp, bcast_recv,
                                     PASSED_BY_REF,    PARSEC_DTD_TILE_OF_KEY(A, root),  PARSEC_INPUT | TILE_FULL,
                                     PASSED_BY_REF,    PARSEC_DTD_TILE_OF_KEY(A, i),     PARSEC_INOUT | TILE_FULL | PARSEC_AFFINITY,
                                     PARSEC_DTD_ARG_END );
@@ -236,6 +244,11 @@ int main(int argc, char **argv)
     parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
 #endif
     parsec_dtd_data_collection_fini( A );
+#if defined(PARSEC_HAVE_DC_MEMORY_REGISTRATION)
+    rc = parsec_data_collection_unregister_memory(A, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+#endif
+    parsec_data_free(m->mat);
     parsec_tiled_matrix_destroy_data(dcA);
     parsec_data_collection_destroy(&dcA->super);
     free(dcA);
