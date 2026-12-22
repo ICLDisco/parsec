@@ -207,6 +207,8 @@ static void __parsec_taskpool_constructor(parsec_taskpool_t* tp)
     tp->update_nb_runtime_task = NULL;
     tp->dependencies_array = NULL;
     tp->repo_array = NULL;
+    tp->memory_entries = NULL;
+    tp->nb_memory_entries = 0;
     tp->tdm.callback = NULL;
     tp->tdm.monitor = NULL;
     tp->tdm.module = NULL;
@@ -220,6 +222,7 @@ static void __parsec_taskpool_destructor(parsec_taskpool_t* tp)
     if( NULL != tp->taskpool_name ) {
         free(tp->taskpool_name);
     }
+    parsec_mca_device_taskpool_release_memory(tp);
     parsec_mca_overlay_destroy(&tp->overlay);
     (void)parsec_config_free(&tp->config);
 }

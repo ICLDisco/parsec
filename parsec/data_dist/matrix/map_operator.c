@@ -502,7 +502,7 @@ __parsec_map_operator_constructor(parsec_map_operator_taskpool_t* tp )
     tp->super.nb_pending_actions = 1;  /* for all local tasks */
     tp->super.startup_hook = parsec_map_operator_startup_fn;
     tp->super.nb_task_classes = 1;
-    tp->super.devices_index_mask = PARSEC_DEVICES_ALL;
+    tp->super.devices_index_mask = PARSEC_TASKPOOL_DEVICES_ALL;
     tp->super.update_nb_runtime_task = parsec_add_fetch_runtime_task;
 
 #if defined(PARSEC_PROF_TRACE)

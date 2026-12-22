@@ -444,6 +444,7 @@ int parsec_level_zero_module_init( int dev_id, parsec_device_level_zero_driver_t
 
     device->memory_register          = NULL; // TODO there seem to be no memory pinning in level_zero?
     device->memory_unregister        = NULL; // TODO there seem to be no memory pinning in level_zero?
+    device->memory_is_registered     = NULL;
     gpu_device->set_device       = parsec_level_zero_set_device;
     gpu_device->memcpy_async     = parsec_level_zero_memcpy_async;
     gpu_device->memcpy_multi_async = parsec_device_generic_memcpy_multi_async;

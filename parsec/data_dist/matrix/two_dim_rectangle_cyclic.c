@@ -36,25 +36,19 @@ static int32_t twoDBC_kcyclic_vpid_of_key(parsec_data_collection_t* dc, parsec_d
 static parsec_data_t* twoDBC_kcyclic_data_of_key(parsec_data_collection_t* dc, parsec_data_key_t key);
 #endif
 
-static int twoDBC_memory_register(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static void *twoDBC_memory_base(parsec_data_collection_t *desc)
 {
-    parsec_matrix_block_cyclic_t * twodbc = (parsec_matrix_block_cyclic_t *)desc;
-    if( (NULL == twodbc->mat ) || (twodbc->super.nb_local_tiles == 0)) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_register(device, desc,
-                                   twodbc->mat,
-                                   ((size_t)twodbc->super.llm * (size_t)twodbc->super.lln *
-                                   (size_t)parsec_datadist_getsizeoftype(twodbc->super.mtype)));
+    return ((parsec_matrix_block_cyclic_t *)desc)->mat;
 }
 
-static int twoDBC_memory_unregister(parsec_data_collection_t* desc, parsec_device_module_t* device)
+static int twoDBC_memory_range(parsec_data_collection_t* desc, void **ptr, size_t *length)
 {
-    parsec_matrix_block_cyclic_t * twodbc = (parsec_matrix_block_cyclic_t *)desc;
-    if( (NULL == twodbc->mat ) || (twodbc->super.nb_local_tiles == 0)) {
-        return PARSEC_SUCCESS;
-    }
-    return device->memory_unregister(device, desc, twodbc->mat);
+    const parsec_tiled_matrix_t *matrix = (parsec_tiled_matrix_t *)desc;
+    if( (NULL == ptr) || (NULL == length) ) return PARSEC_ERR_BAD_PARAM;
+    *ptr = twoDBC_memory_base(desc);
+    *length = (NULL == *ptr || 0 == matrix->nb_local_tiles) ? 0 :
+              (size_t)matrix->llm * (size_t)matrix->lln * (size_t)parsec_datadist_getsizeoftype(matrix->mtype);
+    return PARSEC_SUCCESS;
 }
 
 
@@ -210,8 +204,8 @@ void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,
         parsec_matrix_block_cyclic_kview(dc, dc, kp, kq);
 #endif /* PARSEC_KCYCLIC_WITH_VIEW */
     }
-    o->register_memory   = twoDBC_memory_register;
-    o->unregister_memory = twoDBC_memory_unregister;
+    o->memory_base  = twoDBC_memory_base;
+    o->memory_range = twoDBC_memory_range;
 
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "parsec_matrix_block_cyclic_init: \n"
            "      dc = %p, mtype = %d, nodes = %u, myrank = %d, \n"

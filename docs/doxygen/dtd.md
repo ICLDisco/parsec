@@ -55,8 +55,11 @@ parsec_arena_datatype_t *adt =
     parsec_matrix_adt_new_rect(parsec_datatype_int32_t, nb, 1, nb);
 parsec_dtd_attach_arena_datatype(parsec, adt, &TILE_FULL);
 
-/* Create or initialize a data collection, then expose it to DTD. */
+/* Allocate and initialize the local storage, then expose it to DTD. */
 parsec_data_collection_t *A = ...;
+size_t local_bytes = ...; /* byte count passed to the allocator */
+int rc = parsec_data_collection_register_memory(A, local_bytes, PARSEC_DEVICES_ALL);
+PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 parsec_dtd_data_collection_init(A);
 
 parsec_context_add_taskpool(parsec, tp);
@@ -70,6 +73,8 @@ parsec_context_wait(parsec);
 
 parsec_taskpool_free(tp);
 parsec_dtd_data_collection_fini(A);
+rc = parsec_data_collection_unregister_memory(A, PARSEC_DEVICES_ALL);
+PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
 
 parsec_dtd_free_arena_datatype(parsec, TILE_FULL);
 PARSEC_OBJ_RELEASE(adt->arena);
@@ -104,7 +109,14 @@ parsec_data_collection_set_key(A, "A");
 parsec_dtd_data_collection_init(A);
 ```
 
-Then obtain DTD tiles by key:
+DTD initialization sets up dependency tracking. It does not register memory
+with devices. Register each contiguous local allocation once, using its size
+in bytes including any padding. Unregister it before freeing it, while the
+collection still points to the start of the allocation. A submatrix shares
+its parent's registration. Tiles created with
+`parsec_dtd_tile_new()` have no application allocation to register.
+
+Obtain DTD tiles by key:
 
 ```c
 parsec_dtd_tile_t *tile = PARSEC_DTD_TILE_OF_KEY(A, key);

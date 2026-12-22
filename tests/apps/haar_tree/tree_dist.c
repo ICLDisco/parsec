@@ -122,24 +122,6 @@ static int32_t tree_dist_vpid_of(parsec_data_collection_t *desc, ...)
     return tree_dist_vpid_of_key(desc,  tree_dist_data_key(desc, n, l));
 }
 
-static int
-tree_dist_register_memory(parsec_data_collection_t* desc,
-                          parsec_device_module_t* device)
-{
-    tree_dist_t *tree = (tree_dist_t*)desc;
-    return device->memory_register(device, desc,
-                                   tree->buffers->buffer,
-                                   tree->buffers->buffer_use);
-}
-
-static int
-tree_dist_unregister_memory(parsec_data_collection_t* desc,
-                            parsec_device_module_t* device)
-{
-    tree_dist_t *tree = (tree_dist_t*)desc;
-    return device->memory_unregister(device, desc, tree->buffers->buffer);
-}
-
 static int tree_dist_key_to_string(parsec_data_collection_t *desc, parsec_data_key_t key, char * buffer, uint32_t buffer_size)
 {
     int n = (int32_t) ( (key >> 32) );
@@ -290,9 +272,8 @@ tree_dist_t *tree_dist_create_empty(int myrank, int nodes)
     res->super.data_of_key = tree_dist_data_of_key;
     res->super.vpid_of     = tree_dist_vpid_of;
     res->super.vpid_of_key = tree_dist_vpid_of_key;
-    res->super.register_memory   = tree_dist_register_memory;
-    res->super.unregister_memory = tree_dist_unregister_memory;
-    res->super.memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
+    res->super.memory_base = NULL;
+    res->super.memory_range = NULL;
     res->super.key_base = NULL;
     res->super.key_to_string = tree_dist_key_to_string;
     res->super.key_dim = NULL;

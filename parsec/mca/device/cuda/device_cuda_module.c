@@ -152,6 +152,13 @@ static int parsec_cuda_all_devices_attached(parsec_device_module_t *device)
     source_gpu = (parsec_device_cuda_module_t*)device;
     int i = device->device_index;
     int canAccessPeer;
+    /* cudaHostRegisterPortable serves all CUDA devices, independently of peer access. */
+    for( uint32_t j = 0; (j < parsec_nb_devices) && (j < 32); j++ ) {
+        parsec_device_module_t *peer = parsec_mca_device_get(j);
+        if( (NULL != peer) && (peer->component == device->component) )
+            device->memory_registration_mask |= UINT32_C(1) << j;
+    }
+
     /* A device always reaches its own memory, whatever it can do with its
      * peers. This bit has to be set before the mask can be abandoned below,
      * as the rest of the runtime reads it to tell a copy that is already
@@ -186,18 +193,60 @@ static int parsec_cuda_all_devices_attached(parsec_device_module_t *device)
     return PARSEC_SUCCESS;
 }
 
+/**
+ * Find the registration (or page-locked allocation) that contains ptr: 1 and its
+ * range if there is one, 0 if ptr is pageable, a negative error code otherwise.
+ * The address lookup needs a current context, so the primary context of the
+ * device is made current for the call and the caller's device is restored.
+ */
 static int
-parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collection_t* desc,
-                            void* ptr, size_t length)
+parsec_cuda_memory_lookup(parsec_device_module_t* device, const void* ptr,
+                          uintptr_t* base, size_t* size)
+{
+    parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)device;
+    CUdeviceptr range_base;
+    CUresult lookup_status;
+    cudaError_t status;
+    int caller_device, rc;
+
+    status = cudaGetDevice(&caller_device);
+    PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_lookup) cudaGetDevice", status, {return PARSEC_ERROR;} );
+    status = cudaSetDevice(cuda_device->cuda_index);
+    PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_lookup) cudaSetDevice", status, {return PARSEC_ERROR;} );
+
+    lookup_status = cuMemGetAddressRange(&range_base, size, (CUdeviceptr)(uintptr_t)ptr);
+    if( CUDA_SUCCESS == lookup_status ) {
+        *base = (uintptr_t)range_base;
+        rc = 1;
+    } else if( (CUDA_ERROR_NOT_FOUND == lookup_status) || (CUDA_ERROR_INVALID_VALUE == lookup_status) ) {
+        rc = 0;
+    } else {
+        parsec_warning("%s:%d (parsec_cuda_memory_lookup) cuMemGetAddressRange on %p failed with error %d",
+                       __FILE__, __LINE__, ptr, (int)lookup_status);
+        rc = PARSEC_ERROR;
+    }
+
+    status = cudaSetDevice(caller_device);
+    PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_lookup) cudaSetDevice", status, {return PARSEC_ERROR;} );
+    return rc;
+}
+
+static int
+parsec_cuda_memory_is_registered(parsec_device_module_t* device, const void* ptr, size_t length)
+{
+    uintptr_t base;
+    size_t size;
+    int rc = parsec_cuda_memory_lookup(device, ptr, &base, &size);
+
+    if( 1 != rc ) return rc;
+    return ((uintptr_t)ptr + length) <= (base + size);
+}
+
+static int
+parsec_cuda_memory_register(parsec_device_module_t* device, void* ptr, size_t length)
 {
     cudaError_t status;
-    int rc = PARSEC_ERROR;
-
-    /* Memory needs to be registered only once with CUDA. */
-    if (desc->memory_registration_status == PARSEC_MEMORY_STATUS_REGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
-    }
+    (void)device;
 
     /*
      * We rely on the thread-safety of the CUDA interface to register the memory
@@ -207,26 +256,14 @@ parsec_cuda_memory_register(parsec_device_module_t* device, parsec_data_collecti
      */
     status = cudaHostRegister(ptr, length, cudaHostRegisterPortable );
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_register) cudaHostRegister", status,
-                            { goto restore_and_return; } );
-
-    rc = PARSEC_SUCCESS;
-    desc->memory_registration_status = PARSEC_MEMORY_STATUS_REGISTERED;
-
-  restore_and_return:
-    (void)device;
-    return rc;
+                            { return PARSEC_ERROR; } );
+    return PARSEC_SUCCESS;
 }
 
-static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_data_collection_t* desc, void* ptr)
+static int parsec_cuda_memory_unregister(parsec_device_module_t* device, void* ptr, size_t length)
 {
     cudaError_t status;
-    int rc = PARSEC_ERROR;
-
-    /* Memory needs to be registered only once with CUDA. One registration = one deregistration */
-    if (desc->memory_registration_status == PARSEC_MEMORY_STATUS_UNREGISTERED) {
-        rc = PARSEC_SUCCESS;
-        return rc;
-    }
+    (void)device; (void)length;
 
     /*
      * We rely on the thread-safety of the CUDA interface to unregister the memory
@@ -234,13 +271,8 @@ static int parsec_cuda_memory_unregister(parsec_device_module_t* device, parsec_
      */
     status = cudaHostUnregister(ptr);
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_unregister) cudaHostUnregister", status,
-                            {continue;} );
-
-    rc = PARSEC_SUCCESS;
-    desc->memory_registration_status = PARSEC_MEMORY_STATUS_UNREGISTERED;
-
-    (void)device;
-    return rc;
+                            { return PARSEC_ERROR; } );
+    return PARSEC_SUCCESS;
 }
 
 static void* parsec_cuda_find_incarnation(parsec_device_gpu_module_t* gpu_device,
@@ -644,6 +676,7 @@ parsec_cuda_module_init( int dev_id, parsec_device_module_t** module )
 
     device->memory_register      = parsec_cuda_memory_register;
     device->memory_unregister    = parsec_cuda_memory_unregister;
+    device->memory_is_registered = parsec_cuda_memory_is_registered;
     device->all_devices_attached = parsec_cuda_all_devices_attached;
     gpu_device->set_device       = parsec_cuda_set_device;
     gpu_device->memcpy_async     = parsec_cuda_memcpy_async;

@@ -22,6 +22,7 @@ enum {
     PARSEC_ERR_VALUE_OUT_OF_BOUNDS = (PARSEC_ERR_BASE -  8),
     PARSEC_ERR_TRUNCATE            = (PARSEC_ERR_BASE -  9),  /* data read/received is truncated */
     PARSEC_ERR_DEVICE              = (PARSEC_ERR_BASE - 10),  /* an error rendered the device unusable */
+    PARSEC_ERR_BUSY                = (PARSEC_ERR_BASE - 11),  /* the object is in use */
 };
 
 #endif  /* PARSEC_CONSTANTS_H_HAS_BEEN_INCLUDED */
