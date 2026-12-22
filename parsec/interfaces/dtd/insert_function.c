@@ -759,6 +759,7 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     (*incarnations)[0].flags = PARSEC_CHORE_FLAG_NONE;
     (*incarnations)[0].hook = parsec_dtd_data_flush_sndrcv;
     data_flush_tc->cpu_func_ptr = parsec_dtd_data_flush_sndrcv;
+    data_flush_tc->ordering_only = 1;
     (*incarnations)[1].type = PARSEC_DEV_NONE;
     (*incarnations)[1].flags = PARSEC_CHORE_FLAG_NONE;
 
@@ -2899,11 +2900,13 @@ output_data_of_dtd_task(parsec_execution_stream_t *es,
         /* A task that stayed on the host and wrote the data made a new version of
          * it, which is what the next task, here or on another rank, is handed. The
          * ones that ran on a device left the copy they worked on with the version
-         * the device gave it. */
+         * the device gave it. The tasks that only order the others wrote nothing: a
+         * new version would have the devices load the same data again. */
         parsec_dtd_flow_info_t *flow = FLOW_OF(current_task, current_dep);
         parsec_data_copy_t *written = current_task->super.data[current_dep].data_out;
         if( (NULL != written) && (written == current_task->super.data[current_dep].data_in) &&
             (0 == written->device_index) &&
+            !parsec_dtd_is_ordering_only((const parsec_dtd_task_class_t *)current_task->super.task_class) &&
             ((PARSEC_INOUT == (flow->op_type & PARSEC_GET_OP_TYPE)) ||
              (PARSEC_OUTPUT == (flow->op_type & PARSEC_GET_OP_TYPE))) ) {
             written->version++;
@@ -3198,8 +3201,8 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
     parsec_dtd_task_t *dtd_task = (parsec_dtd_task_t *)this_task;
     parsec_dtd_task_class_t *dtd_tc = (parsec_dtd_task_class_t*)this_task->task_class;
 
-    /* The fences of the ATOMIC_WRITE runs touch no data: no version bump, no ownership change */
-    if( parsec_dtd_is_atomic_write_fence(dtd_tc) ) {
+    /* The tasks that only order the others touch no data: no version bump, no ownership change */
+    if( parsec_dtd_is_ordering_only(dtd_tc) ) {
         return dtd_tc->cpu_func_ptr(es, this_task);
     }
 
@@ -4329,6 +4332,7 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
                 /* A placeholder for what the tile went through before: it takes nothing */
                 incarnations[0].hook = fpointer;
                 dtd_tc->cpu_func_ptr = fpointer;
+                dtd_tc->ordering_only = 1;
             }
             else {
                 /* As for a chore added with parsec_dtd_task_class_add_chore(): the

@@ -107,6 +107,7 @@ parsec_dtd_atomic_write_fence_class(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_at
         }
     }
     ((parsec_dtd_task_class_t *)tc)->atomic_write_fence = 1;
+    ((parsec_dtd_task_class_t *)tc)->ordering_only = 1;
     parsec_dtd_register_task_class(&dtd_tp->super, fkey, tc);  /* the taskpool releases it with the others */
     return tc;
 }
