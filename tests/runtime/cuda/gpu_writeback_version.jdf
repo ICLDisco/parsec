@@ -20,8 +20,11 @@ extern "C" %{
  * version of the tile, the readers that follow get the value from before.
  *
  * The taskpools run one after the other: readers twice (the second time the
- * tiles must not be loaded again), then twice writers followed by readers. The
- * thread that completes the writer makes the copy, in a build without MPI and
+ * tiles must not be loaded again), then twice writers followed by readers.
+ * Finally the application modifies the host tiles directly. Each modified
+ * tile must be loaded once, even when two more readers use it.
+ *
+ * The thread that completes the writer makes the copy in a build without MPI and
  * when the communication engine may be used by several threads, which is the
  * default with MPI. With --mca runtime_comm_thread_multiple 0 the copy is
  * queued for the communication engine instead.
@@ -214,6 +217,18 @@ int main(int argc, char **argv)
         run(parsec, &descA, &descB, 0, base);
         check_loads("for the readers that follow writers", &loaded, nb_tiles);
     }
+
+    parsec_data_collection_t *collection = &descB.super.super;
+    for( int k = 0; k < nb_tiles; k++ ) {
+        parsec_data_t *tile = collection->data_of(collection, 0, k);
+        memset(parsec_data_get_ptr(tile, 0), 0x40 + k, TILE_BYTES);
+        rc = parsec_data_mark_modified(tile, 0);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_mark_modified");
+    }
+    run(parsec, &descA, &descB, 0, 0x40);
+    check_loads("after application writes", &loaded, nb_tiles);
+    run(parsec, &descA, &descB, 0, 0x40);
+    check_loads("when reusing application writes", &loaded, 0);
 
     rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
     PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");

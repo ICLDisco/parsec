@@ -47,11 +47,11 @@ typedef uint8_t parsec_data_status_t;
  *   duplicates of this copy, but cannot release its device_private,
  *   and is not responsible of the life cycle of the device_private
  *   pointer. Such copies have the flag PARSEC_DATA_FLAG_PARSEC_MANAGED
- * - it can be neither owned nor managed by PaRSEC. This is typically
- *   the case of user-managed copies on the GPU. The user is responsible
- *   for the lifecycle of the data copy, and trying to move such data
- *   copy (create a duplicate on the same or another device) should
- *   not happen and if needed will issue a runtime error
+ * - an application may attach permanent storage on an accelerator with
+ *   neither flag set. The application keeps the buffer allocated until
+ *   detach. PaRSEC never puts it on an eviction list, replaces it or frees
+ *   it, but still stages data to and from it and tracks its version.
+ *   Storage ownership is independent of which copy holds the latest value.
  **/
 typedef uint8_t parsec_data_flag_t;
 #define PARSEC_DATA_FLAG_ARENA          ((parsec_data_flag_t)1<<0)
@@ -101,6 +101,30 @@ PARSEC_DECLSPEC void* parsec_data_copy_get_ptr(parsec_data_copy_t* data);
 PARSEC_DECLSPEC void* parsec_data_get_ptr(parsec_data_t* data, uint32_t device);
 
 /**
+ * @ingroup parsec_public_runtime
+ * @brief Notify PaRSEC that the application wrote a local copy outside a task.
+ *
+ * Finish all tasks and transfers using @p data before modifying it. After the
+ * write completes, call this once on the owning rank before submitting new
+ * users. For example, after a DTD flush and taskpool wait, edit the host tile
+ * and call parsec_data_mark_modified(dc->data_of_key(dc, key), 0).
+ *
+ * The modified copy becomes the owner with a version newer than all other
+ * valid copies. This call does not move data or synchronize with other work.
+ * Writes declared by a task's flows are already accounted for by PaRSEC.
+ *
+ * @param[in] data Data object whose contents changed.
+ * @param[in] device PaRSEC device index of the modified copy (0 for the host).
+ *            Accelerator copies must be supplied by the application. Finish
+ *            any application-issued device operations before this call.
+ * @return PARSEC_SUCCESS, PARSEC_ERR_BAD_PARAM for a NULL pointer or invalid
+ *         index, PARSEC_ERR_NOT_FOUND for a missing copy or missing storage,
+ *         PARSEC_ERR_NOT_SUPPORTED for a runtime-owned accelerator copy,
+ *         or PARSEC_ERR_BUSY if the copy is still in use.
+ */
+PARSEC_DECLSPEC int parsec_data_mark_modified(parsec_data_t *data, uint32_t device);
+
+/**
  * Allocate a new data structure set to INVALID and no attached copies.
  */
 PARSEC_DECLSPEC parsec_data_t* parsec_data_new(void);
@@ -111,9 +135,11 @@ PARSEC_DECLSPEC parsec_data_t* parsec_data_new(void);
 PARSEC_DECLSPEC void parsec_data_delete(parsec_data_t* data);
 
 /**
- * Attach a new copy corresponding to the specified device to a data. If a copy
- * for the device is already attached, nothing will be done and an error code
- * will be returned.
+ * Attach a new copy corresponding to the specified device to a data. An
+ * application-supplied accelerator buffer must cover the full data span
+ * in the same layout as the host. Attach and detach it only while the data
+ * is idle. Use parsec_data_mark_modified() if it contains a new value.
+ * An attached application accelerator copy cannot be replaced.
  */
 PARSEC_DECLSPEC int
 parsec_data_copy_attach(parsec_data_t* data,

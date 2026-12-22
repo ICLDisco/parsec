@@ -471,6 +471,9 @@ parsec_dtd_taskpool_new(void);
  * To ensure consistent and correct behavior, user
  * must wait on the taskpool before inserting
  * new task using this data after the flush.
+ * A flush does not invalidate device copies. If the application modifies
+ * the host tile after the wait, call parsec_data_mark_modified(data, 0)
+ * before submitting new users of the tile.
  */
 int
 parsec_dtd_data_flush( parsec_taskpool_t   *tp,
@@ -480,6 +483,7 @@ parsec_dtd_data_flush( parsec_taskpool_t   *tp,
  * This function flushes all the data of a dc(data collection).
  * This function must be called for all dc(s) before
  * parsec_context_wait() is called.
+ * The same rules as parsec_dtd_data_flush() apply to application writes.
  */
 int
 parsec_dtd_data_flush_all( parsec_taskpool_t *tp,

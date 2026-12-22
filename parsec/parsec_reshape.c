@@ -88,41 +88,6 @@ int parsec_reshape_copy(parsec_execution_stream_t *es,
     return rc;
 }
 
-/**
- * The memory of a tile was given the value of @p source, a copy of another
- * data: the output of a task, which the runtime writes back to the data
- * collection in its place. This is a write of the tile. Its host copy takes
- * the version of the copy its value comes from, as a reshaped copy does, and
- * the host becomes the owner of the data: a copy that a device kept from
- * before is then known to be behind.
- *
- * The two data count their versions apart, so a copy of the tile may not be
- * older than the version that arrives: the tile then takes the one after the
- * newest of them.
- *
- * The callers hold a reader on @p tile, which keeps a device from writing an
- * older value back to this memory meanwhile. None can start afterwards, as the
- * host copy is not behind any other.
- */
-void parsec_reshape_copy_written_back(parsec_data_copy_t *tile, const parsec_data_copy_t *source)
-{
-    parsec_data_t *data = tile->original;
-    uint32_t version = source->version;
-
-    /* A copy that is not the host copy of a data: no other copy to compare its version with */
-    if( (NULL == data) || (data->device_copies[0] != tile) ) return;
-    parsec_atomic_lock(&data->lock);
-    for( uint32_t device = 0; device < parsec_nb_devices; device++ ) {
-        const parsec_data_copy_t *copy = data->device_copies[device];
-        if( (NULL == copy) || (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ) continue;
-        if( copy->version >= version ) version = copy->version + 1;
-    }
-    tile->version = version;
-    parsec_data_start_transfer_ownership_to_copy(data, 0, PARSEC_FLOW_ACCESS_WRITE);
-    parsec_data_end_transfer_ownership_to_copy(data, 0, PARSEC_FLOW_ACCESS_WRITE);
-    parsec_atomic_unlock(&data->lock);
-}
-
 #if !defined(DISTRIBUTED)
 /**
  * Fulfill a reshape promise in a build without remote dependencies.
@@ -196,7 +161,7 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
         parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
     }
     if( pinned ) {
-        parsec_reshape_copy_written_back(dst, src);
+        parsec_data_mark_modified_from_copy(dst, src);
         parsec_device_data_copy_unpin_reader(dst);
     }
 }
