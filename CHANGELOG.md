@@ -1,15 +1,45 @@
 This file contains the main features as well as overviews of specific
 changes to this project (since v1.1.0).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+PaRSEC versions use `MAJOR.MINOR.YYMM`: the major number changes for
+incompatible API or ABI changes, the minor number for compatible API
+additions, and the last field identifies the release year and month.
 
 
-Unreleased
-----------
+v5.0.2612 - 2026-12-22
+----------------------
+
+### Upgrading from 4.0
+
+**PaRSEC 5 is not binary compatible with PaRSEC 4.** Regenerate PTG sources
+and rebuild applications, bindings and runtime components against the new
+headers and libraries. Applications using accelerators must review data
+collection registration. DTD users should also check arena datatype ownership,
+argument flags and GPU pointers. See the [migration guide](MIGRATION.md).
 
 ### Added
 
+ - Communication: a modular communication framework with MPI and a local
+   engine for single-process builds (`-DPARSEC_DIST_WITH_MPI=OFF`).
+ - GPU: [task batching](docs/doxygen/task-batching.md), batched CUDA and HIP
+   memory transfers, GPU-aware MPI communication, and PTG support for
+   DPC++/Level Zero. Tasks can create `NEW` data on a GPU without allocating
+   a host copy until one is needed.
+ - DTD: `PARSEC_DTD_DECLARE_TASK_CLASS` generates task creation, insertion
+   and argument access from one declaration. Task bodies can read arguments
+   in place. See the [DTD guide](docs/doxygen/dtd.md).
+ - Runtime: `parsec_taskpool_trim_chores()` selects task implementations by
+   name. `parsec_taskpool_set_complete_callback_ex()` lets callers mark short,
+   nonblocking completion callbacks with `PARSEC_TASKPOOL_CB_NONBLOCKING`.
+ - Matrices: symmetric block-cyclic distribution (`parsec_matrix_sbc_t`)
+   and redistribution support for symmetric two-dimensional block-cyclic
+   matrices.
+ - [Profiling](docs/doxygen/profiling.md): independent trace outputs can run
+   together. In addition to PaRSEC binary traces and OTF2 files, events can
+   be sent to NVTX and Score-P.
+ - Tools: [JDF and DTD editor support](tools/vscode_syntax/README.md) for
+   VS Code and Cursor, and updated [Vim syntax](tools/vim_syntax/README.md).
  - `parsec_config_t`: per-object key/value configuration, keyed by MCA parameter
    names and overriding them. See `parsec_init_config()` and
    `parsec_context_get_config()`.
@@ -86,6 +116,12 @@ Unreleased
 
 ### Changed
 
+ - DTD: replace `parsec_dtd_create_arena_datatype()` and
+   `parsec_dtd_destroy_arena_datatype()` with explicit attachment of a
+   constructed datatype and either detachment or cleanup. See the
+   [arena datatype migration](MIGRATION.md#dtd-arena-datatypes).
+ - DTD: `parsec_dtd_unpack_args()` returns the flow's pointer on the device
+   running the task. `parsec_dtd_get_dev_ptr()` is deprecated.
  - DTD: the access type of a parameter is now validated strictly, and
    exactly one access type must be given (`PARSEC_INPUT | PARSEC_ATOMIC_WRITE`
    is rejected).
@@ -95,8 +131,18 @@ Unreleased
  - PTG: `[ shape = %{ ... %} ]` describes the data of a dependency, and
    replaces the deprecated `type`, `layout`, `count` and `displ` keywords;
    `[ shape = AUTO ]` receives data sized at runtime, in unpinned buffers (see
-   CHANGELOG.ptg.md and docs/doxygen/ptg-shape.md). `AUTO` is a reserved
-   datatype name in a JDF.
+   [PTG changelog](CHANGELOG.ptg.md) and [shape guide](docs/doxygen/ptg-shape.md)).
+   `AUTO` is a reserved datatype name in a JDF.
+ - Runtime: by default, completion callbacks run on a compute thread, possibly
+   after the initiating operation, but before the corresponding wait returns.
+   `parsec_taskpool_wait()` and `parsec_taskpool_test()` can be called from
+   threads other than the main thread.
+ - [Thread binding](docs/doxygen/binding.md) accounts for CPU restrictions
+   inherited from launchers and resource managers. An explicit core count
+   takes precedence over `runtime_num_cores`.
+ - Developer headers: use `PARSEC_DATA_COPY_RETAIN` and
+   `PARSEC_DATA_COPY_RELEASE` for data copies. Build-specific Git metadata
+   is no longer part of the installed `parsec_options.h`.
  - Runtime: the task count of a taskpool (`tp->nb_tasks`) may be higher than
    the number of live tasks, by up to `runtime_nb_tasks_defer_max` (64 by
    default) per execution stream, while streams hold decrements; it is never
@@ -118,7 +164,8 @@ Unreleased
  - Runtime: `scheduling.h` includes `parsec/parsec_internal.h` and
    `parsec/execution_stream.h`.
  - Data collections (API and ABI): applications now register memory explicitly
-   (#906). Call `parsec_data_collection_register_memory(dc, length, devices_mask)`
+   ([#950](https://github.com/ICLDisco/parsec/pull/950)).
+   Call `parsec_data_collection_register_memory(dc, length, devices_mask)`
    before taskpool startup, using the local allocation size in bytes, and
    `parsec_data_collection_unregister_memory(dc, devices_mask)` after destroying
    the taskpools, before freeing the memory. Use `PARSEC_DEVICES_ALL` for all
@@ -126,6 +173,20 @@ Unreleased
 
 ### Fixed
 
+ - GPU: prevent hangs and lost updates under memory pressure and races
+   between eviction, task completion and destruction of data copies.
+ - DTD: make late successors and flushes observe the latest data, including
+   results produced on another rank or device. Fix intermittent failures on
+   weakly ordered CPUs and double termination during a taskpool wait.
+ - Communication: forward broadcasts using the received size and honor
+   remote displacements on the rendezvous path.
+ - Runtime: fix leaks in reshaping, nested futures and private memory pools,
+   and a crash when merging newly submitted tasks in the LLP scheduler.
+ - Build: install `parsec_hwloc.h` for consumers of `vpmap.h` and detect
+   stale pre-generated Flex/Bison sources.
+ - CMake: install `PaRSECConfigVersion.cmake` with the same capitalization
+   as `PaRSECConfig.cmake` so versioned `find_package(PaRSEC ...)` calls
+   work on case-sensitive file systems.
  - Fortran: `parsec_init` reported failure (`ierr` = -1) when it succeeded,
    and looped forever when the environment variable `PARSEC_ARGS` was set.
  - `parsec_mca_param_deregister()` refused every parameter, and six functions

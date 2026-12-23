@@ -138,14 +138,22 @@ int main(int argc, char* argv[])
                                rank,
                                1, block, np, n,
                                0, 0, np, n, np, 1, 1, 1, 0, 0);
-    descA.mat = parsec_data_allocate( n * parsec_datadist_getsizeoftype(TYPE) );
-    for( int i = 0; i < n; ((int*)descA.mat)[i++] = 1);
+    /* Register the full local allocation, including padding in the last tile. */
+    const size_t local_elements = (size_t)descA.super.nb_local_tiles * descA.super.bsiz;
+    const size_t local_bytes = local_elements * parsec_datadist_getsizeoftype(TYPE);
+    descA.mat = parsec_data_allocate(local_bytes);
+    for( size_t i = 0; i < local_elements; i++ )
+        ((int*)descA.mat)[i] = 1;
+#if defined(PARSEC_HAVE_DC_MEMORY_REGISTRATION)
+    rc = parsec_data_collection_register_memory(&descA.super.super, local_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+#endif
 
     /**
      * The original data is consistently initialized to 1. Upon completion it should
      * start with 2 and increase monotonically.
      */
-    wc_tp = parsec_write_check_new( (parsec_data_collection_t*)&descA, (n / block) - 1, block );
+    wc_tp = parsec_write_check_new( &descA.super.super, descA.super.nt - 1, block );
     tp = (parsec_taskpool_t*) wc_tp;
     assert( NULL != tp );
 
@@ -169,9 +177,10 @@ int main(int argc, char* argv[])
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
     parsec_taskpool_free(tp);
-
-    rc = parsec_fini(&parsec);
-    PARSEC_CHECK_ERROR(rc, "parsec_fini");
+#if defined(PARSEC_HAVE_DC_MEMORY_REGISTRATION)
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+#endif
 
     int error_found = -1;
     for( int i = 0; i < n; i++ ) {
@@ -181,7 +190,11 @@ int main(int argc, char* argv[])
                    i, (2+i), ((int*)descA.mat)[i]);
         }
     }
-    free(descA.mat);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy(&descA.super);
+
+    rc = parsec_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_fini");
 
 #ifdef PARSEC_HAVE_MPI
     int maxloc[2] = {error_found, rank};

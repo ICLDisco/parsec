@@ -30,13 +30,10 @@ include(GNUInstallDirs)
 #   MM is the 2 digits of the release month,
 # (e.g., for a release tagged v20.02 made in the second month
 # of february 2020, PARSEC_VERSION_RELEASE=2002)
-set (PARSEC_VERSION_MAJOR   4)
-set (PARSEC_VERSION_MINOR   1)
-set (PARSEC_VERSION_RELEASE 0) # Devel master have no release number
-#set (PARSEC_VERSION_RELEASE 2411) # Set and uncomment for a release
-
-# Set the following values for a release
-#set(GIT_COMMIT_TAG v24.11)
+set (PARSEC_VERSION_MAJOR   5)
+set (PARSEC_VERSION_MINOR   0)
+set (PARSEC_VERSION_RELEASE 2612)
+set (GIT_COMMIT_TAG v26.12)
 
 # Configure the installation paths
 set(PARSEC_INSTALL_INCLUDEDIR ${CMAKE_INSTALL_INCLUDEDIR})
@@ -1539,13 +1536,13 @@ configure_package_config_file(cmake_modules/PaRSECConfig.cmake.in
   PATH_VARS PARSEC_INSTALL_LIBDIR
   PARSEC_INSTALL_INCLUDEDIR PARSEC_INSTALL_BINDIR PARSEC_INSTALL_LIBEXECDIR PARSEC_INSTALL_CMAKEDIR)
 
-write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/ParsecConfigVersion.cmake
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PaRSECConfigVersion.cmake
   VERSION ${PARSEC_VERSION_MAJOR}.${PARSEC_VERSION_MINOR}.${PARSEC_VERSION_RELEASE}
   COMPATIBILITY SameMajorVersion)
 
 install(FILES
   ${PROJECT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PaRSECConfig.cmake
-  ${PROJECT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/ParsecConfigVersion.cmake
+  ${PROJECT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/PaRSECConfigVersion.cmake
   ${PROJECT_SOURCE_DIR}/cmake_modules/FindPAPI.cmake
   ${PROJECT_SOURCE_DIR}/cmake_modules/FindOTF2.cmake
   ${PROJECT_SOURCE_DIR}/cmake_modules/FindHWLOC.cmake

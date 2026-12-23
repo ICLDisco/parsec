@@ -12,19 +12,17 @@ if(POLICY CMP0074)
   #          in addition to the specified paths
   cmake_policy(SET CMP0074 NEW)
 endif()
-if(POLICY CMP0104)
-  # CMP0104: Set default values for CMAKE_CUDA_ARCHITECTURES
-  cmake_policy(SET CMP0104 OLD)
-endif()
 
 set(PaRSEC_ROOT "@CMAKE_INSTALL_PREFIX@" CACHE PATH "Location of the PaRSEC installation")
-find_package(PaRSEC REQUIRED)
+find_package(PaRSEC @PARSEC_VERSION_MAJOR@.@PARSEC_VERSION_MINOR@.@PARSEC_VERSION_RELEASE@ EXACT CONFIG REQUIRED)
 if(NOT TARGET PaRSEC::parsec AND NOT TARGET PaRSEC::parsec_ptgpp)
   message(FATAL_ERROR "User requested PaRSEC with PaRSEC_ROOT=${PaRSEC_ROOT} not found")
 endif()
 if(PARSEC_HAVE_CUDA)
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 35-virtual)
+  # Default to the architectures used to build PaRSEC, unless the consumer overrides them.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS}
+     AND NOT "@CMAKE_CUDA_ARCHITECTURES@" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "@CMAKE_CUDA_ARCHITECTURES@")
   endif()
   enable_language(CUDA)
   message(STATUS "Cuda architectures: ${CMAKE_CUDA_ARCHITECTURES}")
