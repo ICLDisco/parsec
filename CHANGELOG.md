@@ -7,7 +7,21 @@ incompatible API or ABI changes, the minor number for compatible API
 additions, and the last field identifies the release year and month.
 
 
-v5.0.2612 - 2026-12-22
+Unreleased
+----------
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+
+v5.0.2612 - 2026-12-23
 ----------------------
 
 ### Upgrading from 4.0
@@ -26,6 +40,11 @@ argument flags and GPU pointers. See the [migration guide](MIGRATION.md).
    memory transfers, GPU-aware MPI communication, and PTG support for
    DPC++/Level Zero. Tasks can create `NEW` data on a GPU without allocating
    a host copy until one is needed.
+ - Data: `parsec_data_mark_modified(data, device)` lets applications report
+   writes made outside tasks. After the write completes, call it on the
+   owning rank before submitting new users of the tile. Use device `0` for
+   host memory or the PaRSEC device index for an application-provided GPU
+   buffer. The call does not synchronize or transfer data.
  - DTD: `PARSEC_DTD_DECLARE_TASK_CLASS` generates task creation, insertion
    and argument access from one declaration. Task bodies can read arguments
    in place. See the [DTD guide](docs/doxygen/dtd.md).
@@ -116,6 +135,9 @@ argument flags and GPU pointers. See the [migration guide](MIGRATION.md).
 
 ### Changed
 
+ - GPU: PaRSEC keeps application-provided GPU buffers coherent with host
+   copies without taking ownership of the allocation. A DTD flush followed
+   by a wait refreshes attached buffers on the owning rank.
  - DTD: replace `parsec_dtd_create_arena_datatype()` and
    `parsec_dtd_destroy_arena_datatype()` with explicit attachment of a
    constructed datatype and either detachment or cleanup. See the
@@ -173,6 +195,12 @@ argument flags and GPU pointers. See the [migration guide](MIGRATION.md).
 
 ### Fixed
 
+ - Data coherence: PTG write-backs and remote DTD flushes now update the
+   destination tile's version so GPU tasks do not read stale data. Partial
+   writes preserve the rest of the tile, and PTG successors cannot reuse
+   the source before pending writes finish. DTD tasks that only enforce
+   ordering no longer trigger redundant GPU transfers
+   ([#953](https://github.com/ICLDisco/parsec/pull/953)).
  - GPU: prevent hangs and lost updates under memory pressure and races
    between eviction, task completion and destruction of data copies.
  - DTD: make late successors and flushes observe the latest data, including
