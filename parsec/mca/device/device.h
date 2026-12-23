@@ -320,6 +320,11 @@ int  parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy);
  */
 int parsec_device_copy_needs_writeback( const parsec_device_module_t *reader, const parsec_data_copy_t *copy );
 
+/** Refresh permanent application buffers from a flushed host tile. Each
+ * transfer is counted against the taskpool until the GPU event completes. */
+void parsec_device_flush_user_copies(parsec_execution_stream_t *es, parsec_taskpool_t *taskpool,
+                                     parsec_data_copy_t *host);
+
 /**
  * Find a copy of the value of @p copy that @p reader reaches faster: its own,
  * then an accelerator it reads directly, then the host. A candidate holds the

@@ -627,6 +627,9 @@ PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
  * those a task class may keep behind them. It is never scheduled.
  */
 #define PARSEC_TASK_STATUS_PARTIAL        (uint8_t)0x06
+/* PTG final writes have landed. Resume at dependency release, without
+ * running the body, accounting for the device, or submitting writes again. */
+#define PARSEC_TASK_STATUS_WRITEBACK_DONE (uint8_t)0x07
 
 /**
  * The minimal execution context contains only the smallest amount of information

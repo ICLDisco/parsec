@@ -29,11 +29,12 @@
 #include "parsec/utils/mca_param.h"
 #include "parsec/utils/debug.h"
 #include "parsec/debug_marks.h"
-#include "parsec/data.h"
+#include "parsec/data_internal.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/papi_sde.h"
 #include "parsec/interfaces/dtd/insert_function_internal.h"
 #include "parsec/remote_dep.h"
+#include "parsec/scheduling.h"
 #include "parsec/class/dequeue.h"
 
 #include "parsec/parsec_binary_profile.h"
@@ -655,70 +656,43 @@ remote_dep_dequeue_send(parsec_execution_stream_t* es, int rank,
     return 1;
 }
 
-/**
- * Make a local copy in the calling thread, from the value a copy holds.
- *
- * The source may live in device memory the engine cannot read, so the copy is
- * made from the one that holds the same value and is readable, pinned for the
- * duration, as remote_dep_nothread_memcpy() does.
- *
- * When @p pin_dst is set the destination is an existing host tile, which a
- * write-back may be overwriting. This thread may manage that accelerator, so it
- * does not wait for the transfer: it returns an error and the caller leaves the
- * copy to the communication thread. A destination nobody else sees yet needs no
- * pin.
- *
- * @return the return code of the engine's reshape, or an error if the copy was
- *         not made.
- */
-static int remote_dep_inline_reshape(parsec_execution_stream_t *es,
-                                     parsec_data_copy_t *dst, int pin_dst,
-                                     const parsec_dep_type_description_t *layout,
-                                     parsec_data_copy_t *src)
-{
-    int rc;
-
-    if( pin_dst && !parsec_device_data_copy_try_pin_reader(dst) ) {
-        return PARSEC_ERR_OUT_OF_RESOURCE;  /* an accelerator is writing back to it */
-    }
-    /* The source is held and read by the reshape, which looks for the copy that
-     * holds its value where the engine can read it. */
-    rc = parsec_reshape_copy(es, dst, src, layout);
-    if( pin_dst ) parsec_device_data_copy_unpin_reader(dst);
-    return rc;
-}
-
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_taskpool_t* tp,
                               parsec_data_copy_t *dst,
                               parsec_data_copy_t *src,
                               parsec_dep_data_description_t* data)
 {
-    assert( dst );
-    /* if the communication engine supports multithread do the reshaping in place */
-    if( parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT ) {
-        if( 0 == remote_dep_inline_reshape(es, dst, 1 /* a tile that may be written back to */,
-                                           &data->local, src) ) {
-            return;
-        }
-    }
+    /* PTG assigns to an independent tile: only its own version advances. */
+    (void)parsec_remote_dep_memcpy_and_resume(es, tp, dst, src, data, NULL, 1);
+}
 
+int parsec_remote_dep_memcpy_and_resume(parsec_execution_stream_t *es, parsec_taskpool_t *tp,
+                                        parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                                        parsec_dep_data_description_t *data, parsec_task_t *task,
+                                        uint32_t minimum_version)
+{
+    assert( dst );
+    const parsec_writeback_t writeback = { tp, src, dst, data->local, task, minimum_version, NULL };
+    if( parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT )
+        return parsec_reshape_writeback(es, &writeback);
+    parsec_remote_dep_enqueue_writeback(&writeback);
+    return PARSEC_HOOK_RETURN_ASYNC;
+}
+
+void parsec_remote_dep_enqueue_writeback(const parsec_writeback_t *writeback)
+{
     PARSEC_DEBUG_VERBOSE(20, parsec_comm_output_stream,
                          "create MEMCPY request from %p to %p count %d",
-                         PARSEC_DATA_COPY_GET_PTR(src) + data->local.from.displ,
-                         PARSEC_DATA_COPY_GET_PTR(dst) + data->local.to.displ,
-                         data->local.from.count);
+                         PARSEC_DATA_COPY_GET_PTR(writeback->source) + writeback->layout.from.displ,
+                         PARSEC_DATA_COPY_GET_PTR(writeback->destination) + writeback->layout.to.displ,
+                         writeback->layout.from.count);
     dep_cmd_item_t* item = (dep_cmd_item_t*)calloc(1, sizeof(dep_cmd_item_t));
     PARSEC_OBJ_CONSTRUCT(item, parsec_list_item_t);
     item->action = DEP_MEMCPY;
     item->priority = 0;
-    item->cmd.memcpy.taskpool     = tp;
-    item->cmd.memcpy.source       = src;
-    item->cmd.memcpy.destination  = dst;
-    item->cmd.memcpy.layout       = data->local;
-
-    PARSEC_DATA_COPY_RETAIN(src);
-    remote_dep_inc_flying_messages(tp);
+    item->cmd.memcpy = *writeback;
+    PARSEC_DATA_COPY_RETAIN(writeback->source);
+    remote_dep_inc_flying_messages(writeback->taskpool);
 
     parsec_dequeue_push_back(&dep_cmd_queue, (parsec_list_item_t*) item);
 }
@@ -938,7 +912,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
                              reshape_data, type_id_dst, task_string, future);
 
         /* Nobody else sees reshape_data before the future is set */
-        if( 0 != remote_dep_inline_reshape(es, reshape_data, 0, dt->local, dt->data) ) {
+        if( 0 != parsec_reshape_copy(es, reshape_data, dt->data, dt->local) ) {
             parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
         }
         /* A reshaped copy holds the value of its source in another layout, so it
@@ -2120,19 +2094,18 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
                          (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.destination) + cmd->memcpy.layout.to.displ, cmd->memcpy.layout.to.datatype,
                          cmd->memcpy.layout.to.count);
 
-    /* The destination is written directly here, so hold it for the duration
-     * rather than for the lifetime of the command. It is a host copy, which
-     * pinning waits for rather than refuses; a device copy would need to be held
-     * differently, its memory being free to go away under the write. The source
-     * is held and read by the reshape, which looks for the copy that holds its
-     * value where the engine can read it. */
-    int pinned_dst = parsec_device_data_copy_pin_reader(cmd->memcpy.destination);
-    assert(pinned_dst);
-
-    int rc = parsec_reshape_copy(es, cmd->memcpy.destination, cmd->memcpy.source, &cmd->memcpy.layout);
-
-    if( pinned_dst ) parsec_device_data_copy_unpin_reader(cmd->memcpy.destination);
-
+    int rc = PARSEC_SUCCESS;
+    if( DEP_MEMCPY_RESHAPE == item->action ) {
+        /* Nobody else sees this new copy until its future is set. */
+        rc = parsec_reshape_copy(es, cmd->memcpy.destination, cmd->memcpy.source, &cmd->memcpy.layout);
+    } else if( PARSEC_HOOK_RETURN_DONE == parsec_reshape_writeback(es, &cmd->memcpy) &&
+               NULL != cmd->memcpy.resume ) {
+        /* A deferred merge carries the continuation into its next command. */
+        parsec_task_t *task = cmd->memcpy.resume;
+        task->status = PARSEC_TASK_STATUS_COMPLETE;
+        PARSEC_LIST_ITEM_SINGLETON(task);
+        __parsec_schedule(es->virtual_process->execution_streams[0], task, 0);
+    }
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
     (void)es;

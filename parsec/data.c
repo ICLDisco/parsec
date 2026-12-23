@@ -73,6 +73,7 @@ static void parsec_data_construct(parsec_data_t* obj )
     obj->owner_device     = -1;
     obj->preferred_device = -1;
     obj->auto_sized       = 0;
+    obj->has_user_device_copy = 0;
     obj->auto_displ       = 0;
     obj->key              = 0;
     obj->span             = 0;
@@ -245,12 +246,22 @@ parsec_data_copy_attach(parsec_data_t* data,
 
     copy->device_index    = device;
     copy->original        = data;
-    /* Atomically set the device copy */
-    copy->older = data->device_copies[device];
+    /* Never hide an application buffer behind a second copy. The device
+     * manager must always find the same storage until explicit detach. */
+    copy->older = (0 == device) ? data->device_copies[device] : NULL;
     if( !parsec_atomic_cas_ptr(&data->device_copies[device], copy->older, copy) ) {
         copy->older    = NULL;
         copy->original = NULL;  /* reset the original if the CAS fails */
         return PARSEC_ERROR;
+    }
+    if( (0 != device) && !(copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) ) {
+        data->has_user_device_copy = 1;
+        /* The runtime gives a layout only to the device copies it allocates. A
+         * transfer described against this copy and read from the host one keeps
+         * its layout only if the two copies have the same datatype. */
+        if( (PARSEC_DATATYPE_NULL == copy->dtt) && (NULL != data->device_copies[0]) ) {
+            copy->dtt = data->device_copies[0]->dtt;
+        }
     }
     parsec_atomic_fetch_add_int32(&data->nb_copies, 1);
     PARSEC_OBJ_RETAIN(data);
@@ -305,11 +316,11 @@ parsec_data_copy_t* parsec_data_copy_new(parsec_data_t* data, uint8_t device,
         PARSEC_OBJ_CONSTRUCT(copy, parsec_data_copy_t);
     }
     copy->flags = flags;
+    copy->dtt = dtt;
     if( PARSEC_SUCCESS != parsec_data_copy_attach(data, copy, device) ) {
         PARSEC_DATA_COPY_RELEASE(copy);
         return NULL;
     }
-    copy->dtt = dtt;
     return copy;
 }
 
@@ -378,6 +389,59 @@ int parsec_data_transfer_ownership_to_copy(parsec_data_t* data,
     parsec_data_end_transfer_ownership_to_copy(data, device, access_mode);
     parsec_atomic_unlock(&data->lock);
     return transfer_required;
+}
+
+/* The caller holds data->lock. Advance past every valid local copy
+ * without going below the minimum version supplied by the writer. */
+static void parsec_data_mark_modified_locked(parsec_data_t *data, uint32_t device,
+                                             uint32_t minimum_version)
+{
+    uint32_t version = minimum_version;
+    for( uint32_t index = 0; index < parsec_nb_devices; index++ ) {
+        const parsec_data_copy_t *copy = data->device_copies[index];
+        if( (NULL == copy) || (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ) continue;
+        if( copy->version >= version ) version = copy->version + 1;
+    }
+    data->device_copies[device]->version = version;
+    parsec_data_start_transfer_ownership_to_copy(data, device, PARSEC_FLOW_ACCESS_WRITE);
+    parsec_data_end_transfer_ownership_to_copy(data, device, PARSEC_FLOW_ACCESS_WRITE);
+}
+
+int parsec_data_mark_modified(parsec_data_t *data, uint32_t device)
+{
+    int rc = PARSEC_SUCCESS;
+    if( (NULL == data) || (device >= parsec_nb_devices) ) return PARSEC_ERR_BAD_PARAM;
+
+    parsec_atomic_lock(&data->lock);
+    parsec_data_copy_t *copy = data->device_copies[device];
+    if( (NULL == copy) || (NULL == copy->device_private) ||
+        (PARSEC_DATA_CREATE_ON_DEMAND == copy->device_private) ) {
+        rc = PARSEC_ERR_NOT_FOUND;
+    } else if( (0 != device) && (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) ) {
+        /* Only the accelerator manager can move a cached copy to its dirty list. */
+        rc = PARSEC_ERR_NOT_SUPPORTED;
+    } else if( (0 != copy->readers) || (0 != copy->writers) ||
+               (PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status) ) {
+        rc = PARSEC_ERR_BUSY;
+    } else {
+        parsec_data_mark_modified_locked(data, device, 1);
+    }
+    parsec_atomic_unlock(&data->lock);
+    return rc;
+}
+
+void parsec_data_mark_written_back(parsec_data_copy_t *destination, uint32_t minimum_version)
+{
+    parsec_data_t *data = destination->original;
+    if( NULL == data ) return;
+
+    /* The caller's reader pin keeps an older GPU write-back out until the
+     * new version is visible. Only an attached host copy publishes a write. */
+    parsec_atomic_lock(&data->lock);
+    if( data->device_copies[0] == destination ) {
+        parsec_data_mark_modified_locked(data, 0, minimum_version);
+    }
+    parsec_atomic_unlock(&data->lock);
 }
 
 void parsec_data_end_transfer_ownership_to_copy(parsec_data_t* data,
@@ -855,7 +919,8 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
                -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL == copy->readers);
         copy->flags &= ~PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
-        if (parsec_mca_device_is_gpu(copy->device_index)) {
+        if (parsec_mca_device_is_gpu(copy->device_index) &&
+            (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED)) {
             /* These self-contained GPU copies are no longer managed through a
              * device LRU after this point. GPU-aware propagation can return them
              * to a device LRU before the protected CPU mirror is released, so

@@ -88,6 +88,227 @@ int parsec_reshape_copy(parsec_execution_stream_t *es,
     return rc;
 }
 
+/* Compare packed bytes without overflowing count * element_size. */
+static bool layout_has_bytes(const parsec_dep_layout_t *layout, size_t bytes)
+{
+    int size;
+    return PARSEC_SUCCESS == parsec_type_size(layout->datatype, &size) && size > 0 &&
+           0 == bytes % size && bytes / size == layout->count;
+}
+
+/* A matching extent alone says nothing about holes, and a short source
+ * can leave a suffix untouched. Only skip the refresh for [0, span). */
+static bool writeback_covers_tile(const parsec_dep_type_description_t *layout, size_t span)
+{
+    const parsec_dep_layout_t *to = &layout->to;
+    ptrdiff_t lower_bound, extent;
+    if( 0 != to->displ || 0 == span || !layout_has_bytes(to, span) ||
+        !layout_has_bytes(&layout->from, span) ||
+        PARSEC_SUCCESS != parsec_type_contiguous_in_order(to->datatype) ) return false;
+    return 1 == to->count ||
+           (PARSEC_SUCCESS == parsec_type_extent(to->datatype, &lower_bound, &extent) &&
+            extent > 0 && (size_t)extent == span / to->count);
+}
+
+/* Retain the device copy only while it owns a value missing from the host.
+ * After a pushout the device can still be named as owner but is SHARED. */
+static parsec_data_copy_t *retain_newer_owner(parsec_data_copy_t *host)
+{
+    parsec_data_t *tile = host->original;
+    if( NULL == tile || 1 == parsec_nb_devices ) return NULL;
+
+    parsec_atomic_lock(&tile->lock);
+    parsec_data_copy_t *owner = tile->owner_device > 0 ? tile->device_copies[tile->owner_device] : NULL;
+    if( NULL != owner && tile->device_copies[0] == host &&
+        PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
+        (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state || host->version < owner->version) ) {
+        PARSEC_DATA_COPY_RETAIN(owner);
+    } else {
+        owner = NULL;
+    }
+    parsec_atomic_unlock(&tile->lock);
+    return owner;
+}
+
+/* One reference for the producer while it submits its outputs, plus one
+ * per asynchronous write. A fast completion cannot wake the producer
+ * before it has finished describing all of its writes. */
+struct parsec_ptg_writebacks_s {
+    parsec_task_t *producer;
+    int32_t pending;
+};
+
+static void ptg_writeback_done(parsec_execution_stream_t *es, parsec_ptg_writebacks_t *writes)
+{
+    if( 1 != parsec_atomic_fetch_dec_int32(&writes->pending) ) return;
+    parsec_task_t *producer = writes->producer;
+    free(writes);
+    producer->status = PARSEC_TASK_STATUS_WRITEBACK_DONE;
+    PARSEC_LIST_ITEM_SINGLETON(producer);
+    __parsec_schedule(es->virtual_process->execution_streams[0], producer, 0);
+}
+
+void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es, parsec_ptg_writebacks_t *writes)
+{
+    parsec_task_t *producer = writes->producer;
+    /* The GPU wrapper (or shifted completion) drops its references when
+     * this hook returns. Keep the outputs for the later dependency release. */
+    if( NULL != producer->selected_device && PARSEC_DEV_IS_GPU(producer->selected_device->type) ) {
+        for( int i = 0; i < producer->task_class->nb_flows; ++i ) {
+            const parsec_flow_t *flow = producer->task_class->out[i];
+            if( NULL == flow || PARSEC_FLOW_ACCESS_NONE == (flow->flow_flags & PARSEC_FLOW_ACCESS_MASK) )
+                continue;
+            parsec_data_copy_t *copy = producer->data[flow->flow_index].data_out;
+            if( NULL == copy ) continue;
+            PARSEC_DATA_COPY_RETAIN(copy);
+            producer->held_output_mask |= 1U << flow->flow_index;
+        }
+    }
+    ptg_writeback_done(es, writes);
+}
+
+/* A host pin excludes a GPU pushout, but does not make the host current.
+ * If the merge needs the GPU's value, return its retained copy to the
+ * caller and drop the pin before requesting the transfer into that memory. */
+static int try_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
+                         parsec_data_copy_t **refresh)
+{
+    parsec_data_copy_t *host = writeback->destination;
+    if( !parsec_device_data_copy_try_pin_reader(host) ) return PARSEC_HOOK_RETURN_AGAIN;
+
+    *refresh = retain_newer_owner(host);
+    if( NULL != *refresh ) {
+        if( !writeback_covers_tile(&writeback->layout, host->original->span) ) {
+            parsec_device_data_copy_unpin_reader(host);
+            return PARSEC_HOOK_RETURN_AGAIN;
+        }
+        PARSEC_DATA_COPY_RELEASE(*refresh);
+        *refresh = NULL;
+    }
+    if( 0 != parsec_reshape_copy(es, host, writeback->source, &writeback->layout) )
+        parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
+    parsec_data_mark_written_back(host, writeback->minimum_version);
+    parsec_device_data_copy_unpin_reader(host);
+    if( NULL != writeback->ptg_writes ) ptg_writeback_done(es, writeback->ptg_writes);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+typedef struct {
+    parsec_task_t super;
+    parsec_writeback_t writeback;
+    parsec_data_copy_t *refresh;
+} deferred_writeback_t;
+
+/* Only a worker may start a GPU manager. Retry without waiting for a
+ * transfer that the submitting thread may itself have to complete. */
+static int deferred_writeback_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    if( NULL != deferred->refresh ) {
+        if( parsec_device_copy_needs_writeback(task->selected_device, deferred->refresh) ) {
+            if( PARSEC_SUCCESS != parsec_device_request_writeback(es, deferred->refresh, task, 0) )
+                parsec_fatal("Cannot refresh the host tile before a partial write-back");
+            return PARSEC_HOOK_RETURN_AGAIN;
+        }
+        PARSEC_DATA_COPY_RELEASE(deferred->refresh);
+        deferred->refresh = NULL;
+    }
+#if defined(DISTRIBUTED)
+    /* Leave serialized MPI and DTD continuations to the communication
+     * thread. Do not send a busy tile back and forth while a pushout runs. */
+    if( !(parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT) ||
+        NULL != deferred->writeback.resume ) {
+        if( parsec_atomic_fetch_add_int32(&deferred->writeback.destination->readers, 0) < 0 )
+            return PARSEC_HOOK_RETURN_AGAIN;
+        parsec_remote_dep_enqueue_writeback(&deferred->writeback);
+        return PARSEC_HOOK_RETURN_DONE;
+    }
+#endif
+    return try_writeback(es, &deferred->writeback, &deferred->refresh);
+}
+
+static parsec_hook_return_t deferred_writeback_release(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    parsec_taskpool_t *taskpool = task->taskpool;
+    (void)es;
+    PARSEC_DATA_COPY_RELEASE(deferred->writeback.source);
+    free(deferred);
+    parsec_taskpool_update_runtime_nbtask(taskpool, -1);
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static const __parsec_chore_t deferred_writeback_chores[] = {
+    { .type = PARSEC_DEV_CPU, .hook = deferred_writeback_hook },
+    { .type = PARSEC_DEV_NONE }
+};
+
+/* Not a class of the taskpool: it has no profiling keys and no key functions,
+ * and an out-of-range id keeps the task profiler from looking for them. */
+static const parsec_task_class_t deferred_writeback_class = {
+    .name = "Deferred tile write-back",
+    .task_class_id = UINT8_MAX,
+    .incarnations = deferred_writeback_chores,
+    .release_task = deferred_writeback_release
+};
+
+static void defer_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
+                            parsec_data_copy_t *refresh)
+{
+    deferred_writeback_t *deferred = calloc(1, sizeof(*deferred));
+    PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
+    deferred->super.task_class = &deferred_writeback_class;
+    deferred->super.taskpool = writeback->taskpool;
+    deferred->super.chore_mask = 1;
+    deferred->super.status = PARSEC_TASK_STATUS_HOOK;
+    deferred->writeback = *writeback;
+    deferred->refresh = refresh;
+    PARSEC_DATA_COPY_RETAIN(writeback->source);
+    parsec_taskpool_update_runtime_nbtask(writeback->taskpool, 1);
+    __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super, 0);
+}
+
+int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback)
+{
+    parsec_data_copy_t *refresh = NULL;
+    if( PARSEC_HOOK_RETURN_DONE == try_writeback(es, writeback, &refresh) )
+        return PARSEC_HOOK_RETURN_DONE;
+    defer_writeback(es, writeback, refresh);
+    return PARSEC_HOOK_RETURN_ASYNC;
+}
+
+/* PTG successors may overwrite src in place. Join only writes that leave
+ * the submitting thread, counting each once across any number of retries. */
+void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_task_t *producer,
+                          parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                          const parsec_dep_type_description_t *layout,
+                          parsec_ptg_writebacks_t **pending)
+{
+    parsec_writeback_t writeback = { producer->taskpool, src, dst, *layout, NULL, 1, NULL };
+    parsec_data_copy_t *refresh = NULL;
+#if defined(DISTRIBUTED)
+    const bool can_inline = 0 != (parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT);
+#else
+    const bool can_inline = true;
+#endif
+    if( can_inline && PARSEC_HOOK_RETURN_DONE == try_writeback(es, &writeback, &refresh) ) return;
+
+    if( NULL == *pending ) {
+        *pending = malloc(sizeof(**pending));
+        (*pending)->producer = producer;
+        (*pending)->pending = 1;  /* submission is still in progress */
+    }
+    writeback.ptg_writes = *pending;
+    (void)parsec_atomic_fetch_inc_int32(&writeback.ptg_writes->pending);
+#if defined(DISTRIBUTED)
+    if( !can_inline ) {
+        parsec_remote_dep_enqueue_writeback(&writeback);
+        return;
+    }
+#endif
+    defer_writeback(es, &writeback, refresh);
+}
+
 #if !defined(DISTRIBUTED)
 /**
  * Fulfill a reshape promise in a build without remote dependencies.
@@ -148,11 +369,10 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_data_copy_t *src,
                               parsec_dep_data_description_t* data)
 {
-    (void)tp;
     assert( dst );
-    if( 0 != parsec_reshape_copy(es, dst, src, &data->local) ) {
-        parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
-    }
+    /* A PTG assignment advances only the destination's version. */
+    const parsec_writeback_t writeback = { tp, src, dst, data->local, NULL, 1, NULL };
+    (void)parsec_reshape_writeback(es, &writeback);
 }
 #endif  /* !defined(DISTRIBUTED) */
 
@@ -871,11 +1091,34 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
     }
 
-    if( ( data->local.arena == NULL ) /*No reshaping dtt on dep -> default*/
-       || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )/* Same dtt: no reshaping */
-    {
-        return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
+    int needs_reshape = NULL != data->local.arena &&
+                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->dtt);
+    /* A direct collection input starts at the host, but an application may
+     * have published a newer value in its permanent accelerator buffer. The
+     * scheduler can consume that copy directly or request a write-back. A
+     * reshape, however, needs the host layout before scheduling the body. */
+    parsec_data_t *original = data->data->original;
+    if( NULL != original && original->has_user_device_copy ) {
+        parsec_data_copy_t *source = NULL;
+        parsec_atomic_lock(&original->lock);
+        if( original->owner_device > 0 ) {
+            parsec_data_copy_t *owner = original->device_copies[original->owner_device];
+            if( NULL != owner && !(owner->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) &&
+                PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
+                owner->version > data->data->version ) source = owner;
+        }
+        parsec_atomic_unlock(&original->lock);
+        if( NULL != source ) {
+            if( !needs_reshape ) {
+                *reshape = source;
+                return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
+            }
+            if( PARSEC_SUCCESS != parsec_device_request_writeback(es, source, task, dep_flow_index) )
+                parsec_fatal("Cannot bring application copy %p to the host for reshape", source);
+            return PARSEC_HOOK_RETURN_AGAIN;
+        }
     }
+    if( !needs_reshape ) return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
     assert(data->data->dtt != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
 
     ret = parsec_get_copy_reshape_inline(es, tp, task,

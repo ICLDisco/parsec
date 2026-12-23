@@ -133,6 +133,24 @@ if(PARSEC_HAVE_CUDA)
       set_tests_properties(runtime/cuda/${_name}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     endif()
   endforeach()
+  if(TARGET gpu_writeback_version)
+    # Self-checking: the result is the exit code.
+    parsec_addtest_cmd(runtime/cuda/gpu_writeback_version:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_writeback_version)
+    set_tests_properties(runtime/cuda/gpu_writeback_version:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    if(PARSEC_HAVE_MPI)
+      # The copy is queued for the communication engine, not made by the thread that completes the task
+      parsec_addtest_cmd(runtime/cuda/gpu_writeback_version:gpu:queued ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_writeback_version --mca runtime_comm_thread_multiple 0)
+      set_tests_properties(runtime/cuda/gpu_writeback_version:gpu:queued PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+      # A copy made by a device is read from its host mirror, as without MPI
+      parsec_addtest_cmd(runtime/cuda/gpu_writeback_version:gpu:hostcomm ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_writeback_version --mca runtime_comm_use_device_types ^gpu)
+      set_tests_properties(runtime/cuda/gpu_writeback_version:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    endif()
+    if(PARSEC_PROF_TRACE)
+      # The partial assignment waits for the GPU in a runtime-internal task, which the profiler must skip
+      parsec_addtest_cmd(runtime/cuda/gpu_writeback_version:gpu:profiled ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_writeback_version --mca mca_pins task_profiler --mca profile_filename gpu_writeback_version)
+      set_tests_properties(runtime/cuda/gpu_writeback_version:gpu:profiled PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
+    endif()
+  endif()
   if(TARGET user_gpu_copy)
     # The tile takes 4 blocks and the device has 2, but its device copy is the user's: the tasks run.
     parsec_addtest_cmd(runtime/cuda/user_gpu_copy:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/user_gpu_copy --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 2)

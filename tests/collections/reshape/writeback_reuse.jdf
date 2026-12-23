@@ -1,0 +1,106 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026 NVIDIA Corporation. All rights reserved.
+ */
+#include "parsec.h"
+#include "tests/tests_data.h"
+#include "tests/tests_runtime.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+/* REUSE overwrites the source in place. Run the original single-target
+ * case, then require both writes to finish before releasing REUSE. */
+#define NB_TILES 4096
+%}
+
+source [type = "parsec_matrix_block_cyclic_t*"]
+target [type = "parsec_matrix_block_cyclic_t*" aligned = source]
+second [type = "parsec_matrix_block_cyclic_t*" aligned = source]
+write_second [type = "int"]
+
+PRODUCE(k)
+k = 0 .. source->super.nt-1
+: source(0,k)
+
+RW tile <- source(0,k)
+        -> target(0,k)
+        -> write_second ? second(0,k)
+        -> tile REUSE(k)
+BODY
+{
+    *(int *)tile = 11;
+}
+END
+
+REUSE(k)
+k = 0 .. source->super.nt-1
+: source(0,k)
+
+RW tile <- tile PRODUCE(k)
+        -> source(0,k)
+BODY
+{
+    if( 11 != *(int *)tile ) parsec_fatal("Unexpected input to REUSE(%d)", k);
+    *(int *)tile = 22;
+}
+END
+
+extern "C" %{
+static int check_reuse(parsec_context_t *context, int rank, int write_second)
+{
+    parsec_matrix_block_cyclic_t matrices[3];
+    int rc, errors = 0;
+    const int expected_second = write_second ? 11 : 0;
+    for( int i = 0; i < 3; ++i ) {
+        parsec_matrix_block_cyclic_init(&matrices[i], PARSEC_MATRIX_INTEGER, PARSEC_MATRIX_TILE,
+                                        rank, 1, 1, 1, NB_TILES, 0, 0, 1, NB_TILES, 1, 1, 1, 1, 0, 0);
+        matrices[i].mat = parsec_data_allocate(sizeof(int) * NB_TILES);
+        memset(matrices[i].mat, 0, sizeof(int) * NB_TILES);
+    }
+    parsec_writeback_reuse_taskpool_t *pool =
+        parsec_writeback_reuse_new(&matrices[0], &matrices[1], &matrices[2], write_second);
+    parsec_arena_datatype_t *datatype = &pool->arenas_datatypes[PARSEC_writeback_reuse_DEFAULT_ADT_IDX];
+    parsec_matrix_adt_define_square(datatype, parsec_datatype_int_t, 1);
+    rc = parsec_context_add_taskpool(context, (parsec_taskpool_t *)pool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(context);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    for( int i = 0; i < NB_TILES; ++i ) {
+        int original = ((int *)matrices[0].mat)[i];
+        int output1 = ((int *)matrices[1].mat)[i];
+        int output2 = ((int *)matrices[2].mat)[i];
+        if( 22 != original || 11 != output1 || expected_second != output2 ) {
+            if( 0 == errors++ )
+                fprintf(stderr, "Tile %d: source and outputs %d %d %d, expected 22 11 %d\n",
+                        i, original, output1, output2, expected_second);
+        }
+    }
+    if( errors ) fprintf(stderr, "Wrong results for %d of %d tiles\n", errors, NB_TILES);
+    parsec_matrix_arena_datatype_destruct_free_type(datatype);
+    parsec_taskpool_free((parsec_taskpool_t *)pool);
+    for( int i = 0; i < 3; ++i ) {
+        parsec_data_free(matrices[i].mat);
+        parsec_tiled_matrix_destroy(&matrices[i].super);
+    }
+    return errors;
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *context;
+    int rank, world, errors;
+    int rc = parsec_tests_context_init(8, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv,
+                                       &context, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+    errors = check_reuse(context, rank, 0);
+    errors += check_reuse(context, rank, 1);
+    rc = parsec_tests_context_fini(&context);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return 0 != errors;
+}
+%}

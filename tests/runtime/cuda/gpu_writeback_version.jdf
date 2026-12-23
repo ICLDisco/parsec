@@ -1,0 +1,423 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/**
+ * A tile that the runtime writes the output of a task to is a new version of
+ * that tile.
+ *
+ *   WRITER(k):  RW A <- descA(0, k)
+ *                    -> descB(0, k)
+ *   READER(k):  READ B <- descB(0, k)     on a CUDA device
+ *
+ * The output of WRITER(k) is a copy of another data than the tile of descB, so
+ * the runtime copies its value into the memory of that tile. A device that read
+ * the tile before holds a copy of it, and compares versions to tell whether
+ * that copy is the latest: if the copy made by the runtime did not make a new
+ * version of the tile, the readers that follow get the value from before.
+ *
+ * First, a partial assignment must preserve the upper triangle held only
+ * on a GPU. Then run readers twice (the second time the tiles must not be
+ * loaded again), then twice writers followed by readers.
+ * Then the application modifies the host tiles directly. Each modified
+ * tile must be loaded once, even when two more readers use it. Finally a
+ * device writes the partial assignment from an application copy of A.
+ *
+ * The thread that completes the writer makes the copy in a build without MPI and
+ * when the communication engine may be used by several threads, which is the
+ * default with MPI. With --mca runtime_comm_thread_multiple 0 the copy is
+ * queued for the communication engine instead.
+ *
+ * The result is the exit code, and without a CUDA device the test reports a
+ * skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "tests/tests_data.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/mca/device/cuda/device_cuda.h"
+#include "parsec/sys/atomic.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cuda_runtime.h>
+
+#define TILE_NB    64
+#define TILE_BYTES ((size_t)TILE_NB * TILE_NB * sizeof(double))
+
+static volatile int32_t nb_errors = 0;
+
+static void check_tile(const char *who, int k, const unsigned char *tile, int expected)
+{
+    for( size_t i = 0; i < TILE_BYTES; i++ ) {
+        if( tile[i] != (unsigned char)expected ) {
+            fprintf(stderr, "TEST FAILED: %s finds 0x%02x at byte %zu of tile %d, not 0x%02x\n",
+                    who, tile[i], i, k, (unsigned char)expected);
+            (void)parsec_atomic_fetch_inc_int32(&nb_errors);
+            return;
+        }
+    }
+}
+
+%}
+
+descA  [type = "parsec_matrix_block_cyclic_t*"]
+descB  [type = "parsec_matrix_block_cyclic_t*" aligned = descA]
+write  [type = int]
+base   [type = int]
+
+PARTIAL(k)
+
+k = 0 .. (write == 2 ? 0 : -1)
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> descB(0, k) [shape = %{
+         parsec_dep_type_set_datatype(&spec->task, PARSEC_gpu_writeback_version_LOWER_TILE_ADT->opaque_dtt);
+         parsec_dep_type_set_datatype(&spec->data, PARSEC_gpu_writeback_version_LOWER_TILE_ADT->opaque_dtt);
+       %}]
+     -> A REUSE(k)
+
+BODY
+{
+    memset(A, base, TILE_BYTES);
+}
+END
+
+/* This successor must not overwrite A while the partial write to B is
+ * waiting for the GPU to bring B's untouched triangle back to the host. */
+REUSE(k)
+
+k = 0 .. (write == 2 ? 0 : -1)
+
+: descA(0, k)
+
+RW A <- A PARTIAL(k)
+     -> descA(0, k)
+
+BODY
+{
+    memset(A, 0x66, TILE_BYTES);
+}
+END
+
+/* The same partial assignment from a device. A is the application's copy
+ * there, attached without a datatype. */
+GPU_PARTIAL(k)
+
+k = 0 .. (write == 3 ? 0 : -1)
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> descB(0, k) [shape = %{
+         parsec_dep_type_set_datatype(&spec->task, PARSEC_gpu_writeback_version_LOWER_TILE_ADT->opaque_dtt);
+         parsec_dep_type_set_datatype(&spec->data, PARSEC_gpu_writeback_version_LOWER_TILE_ADT->opaque_dtt);
+       %}]
+
+BODY [type=CUDA]
+{
+    cudaError_t status = cudaMemsetAsync(A, base, TILE_BYTES, parsec_body.stream);
+    if( cudaSuccess != status ) return PARSEC_HOOK_RETURN_ERROR;
+}
+END
+
+WRITER(k)
+
+k = 0 .. (write == 1 ? descA->super.nt-1 : -1)
+
+: descA(0, k)
+
+RW A <- descA(0, k)
+     -> descB(0, k)
+
+BODY
+{
+    memset(A, base + k, TILE_BYTES);
+}
+END
+
+READER(k)
+
+k = 0 .. (write ? -1 : descB->super.nt-1)
+
+: descB(0, k)
+
+READ B <- descB(0, k)
+
+BODY [type=CUDA]
+{
+    unsigned char *staging = (unsigned char*)malloc(TILE_BYTES);
+    cudaError_t status = cudaMemcpy(staging, B, TILE_BYTES, cudaMemcpyDeviceToHost);
+    if(cudaSuccess != status) {
+        free(staging);
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+    check_tile("a task on the device", k, staging, base + k);
+    free(staging);
+}
+END
+
+extern "C" %{
+
+static void init_tiles(parsec_matrix_block_cyclic_t *desc, int fill, const char *key)
+{
+    const size_t mat_bytes = test_tile_storage_bytes(desc);
+    int rc;
+
+    assert(mat_bytes == (size_t)desc->super.nb_local_tiles * TILE_BYTES);
+    desc->mat = parsec_data_allocate(mat_bytes);
+    assert(NULL != desc->mat);
+    for( int k = 0; k < desc->super.nb_local_tiles; k++ ) {
+        memset((char*)desc->mat + (size_t)k * TILE_BYTES, fill + k, TILE_BYTES);
+    }
+    parsec_data_collection_set_key((parsec_data_collection_t*)desc, key);
+    rc = parsec_data_collection_register_memory(&desc->super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+}
+
+static uint64_t bytes_loaded_on_devices(void)
+{
+    uint64_t *stats = NULL, bytes = 0;
+    parsec_devices_save_statistics(&stats);
+    for( uint32_t dev = 0; dev < parsec_nb_devices; dev++ )
+        bytes += stats[PARSEC_DEVICE_STAT_TRANSFER_IN * parsec_nb_devices + dev];
+    parsec_devices_free_statistics(&stats);
+    return bytes;
+}
+
+/* One taskpool: readers (0), full assignments (1), or a partial assignment
+ * from the host (2) or from a device (3). */
+static void run(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *descA,
+                parsec_matrix_block_cyclic_t *descB, int write, int base)
+{
+    parsec_gpu_writeback_version_taskpool_t *taskpool;
+    int rc;
+
+    taskpool = parsec_gpu_writeback_version_new(descA, descB, write, base);
+    assert(NULL != taskpool);
+    parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_gpu_writeback_version_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_NB);
+    parsec_matrix_adt_define_lower(&taskpool->arenas_datatypes[PARSEC_gpu_writeback_version_LOWER_TILE_ADT_IDX],
+                                  parsec_datatype_double_t, 1, TILE_NB);
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_writeback_version_DEFAULT_ADT_IDX]);
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_writeback_version_LOWER_TILE_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+}
+
+/* Only the GPU has the latest B. A triangular output must preserve the
+ * rest of B, while a full output can replace it without a GPU transfer. */
+static void check_stale_destination(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *descA,
+                                    parsec_matrix_block_cyclic_t *descB, parsec_data_copy_t *host)
+{
+    parsec_data_t *tile = host->original;
+    for( unsigned int index = 1; index < parsec_nb_devices; ++index ) {
+        parsec_device_module_t *device = parsec_mca_device_get(index);
+        if( NULL == device || PARSEC_DEV_CUDA != device->type ) continue;
+        void *buffer;
+        if( cudaSuccess != cudaSetDevice(((parsec_device_cuda_module_t *)device)->cuda_index) ||
+            cudaSuccess != cudaMalloc(&buffer, TILE_BYTES) ||
+            cudaSuccess != cudaMemset(buffer, 0x55, TILE_BYTES) ||
+            cudaSuccess != cudaDeviceSynchronize() ) parsec_fatal("Cannot initialize GPU tile");
+        parsec_data_copy_t *gpu = parsec_data_copy_new(tile, index, host->dtt, 0);
+        if( NULL == gpu ) parsec_fatal("Cannot attach GPU tile");
+        gpu->device_private = buffer;
+        int rc = parsec_data_mark_modified(tile, index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_mark_modified(CUDA)");
+        uint32_t expected_version = gpu->version + 1;
+        run(parsec, descA, descB, 2, 0x33);
+        check_tile("partial assignment successor", 0, descA->mat, 0x66);
+        unsigned char expected[TILE_BYTES];
+        for( int col = 0; col < TILE_NB; ++col ) {
+            unsigned char *column = expected + col * TILE_NB * sizeof(double);
+            memset(column, 0x55, col * sizeof(double));
+            memset(column + col * sizeof(double), 0x33, (TILE_NB - col) * sizeof(double));
+        }
+        if( memcmp(host->device_private, expected, TILE_BYTES) || host->version != expected_version ) {
+            fprintf(stderr, "TEST FAILED: expected lower 0x33, upper 0x55 and version %u; "
+                    "found first upper byte 0x%02x and version %u\n", expected_version,
+                    ((unsigned char *)host->device_private)[TILE_NB * sizeof(double)], host->version);
+            ++nb_errors;
+        }
+
+        if( cudaSuccess != cudaMemset(buffer, 0x77, TILE_BYTES) ||
+            cudaSuccess != cudaDeviceSynchronize() ) parsec_fatal("Cannot update GPU tile");
+        rc = parsec_data_mark_modified(tile, index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_mark_modified(CUDA)");
+        expected_version = gpu->version + 1;
+        uint64_t transferred = device->data_out_to_host;
+        run(parsec, descA, descB, 1, 0x10);
+        check_tile("full assignment", 0, host->device_private, 0x10);
+        if( host->version != expected_version || transferred != device->data_out_to_host ) {
+            fprintf(stderr, "TEST FAILED: full assignment refreshed the tile or published the wrong version\n");
+            ++nb_errors;
+        }
+        rc = parsec_data_copy_detach(tile, gpu, index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_copy_detach");
+        parsec_data_copy_release(gpu);
+        if( cudaSuccess != cudaFree(buffer) ) parsec_fatal("Cannot free GPU tile");
+        return;
+    }
+}
+
+/* A triangular output written on a device into an application copy of A,
+ * attached without a datatype, must still write only the lower triangle of B. */
+static void check_user_gpu_source(parsec_context_t *parsec, parsec_matrix_block_cyclic_t *descA,
+                                  parsec_matrix_block_cyclic_t *descB)
+{
+    parsec_data_collection_t *collection = &descA->super.super;
+    parsec_data_t *tile = collection->data_of(collection, 0, 0);
+    unsigned char *host_B = (unsigned char *)descB->mat;
+    unsigned char upper = host_B[TILE_NB * sizeof(double)];
+    for( unsigned int index = 1; index < parsec_nb_devices; ++index ) {
+        parsec_device_module_t *device = parsec_mca_device_get(index);
+        if( NULL == device || PARSEC_DEV_CUDA != device->type ) continue;
+        parsec_data_copy_t *user_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
+        if( cudaSuccess != cudaSetDevice(((parsec_device_cuda_module_t *)device)->cuda_index) ||
+            cudaSuccess != cudaMalloc(&user_copy->device_private, TILE_BYTES) ||
+            cudaSuccess != cudaMemcpy(user_copy->device_private, parsec_data_get_ptr(tile, 0), TILE_BYTES,
+                                      cudaMemcpyHostToDevice) ) parsec_fatal("Cannot initialize GPU tile");
+        int rc = parsec_data_copy_attach(tile, user_copy, index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_copy_attach");
+        run(parsec, descA, descB, 3, 0x44);
+        for( int col = 0; col < TILE_NB; ++col ) {
+            const unsigned char *column = host_B + col * TILE_NB * sizeof(double);
+            for( size_t row = 0; row < TILE_NB * sizeof(double); ++row ) {
+                unsigned char expected = (row < col * sizeof(double)) ? upper : 0x44;
+                if( column[row] == expected ) continue;
+                fprintf(stderr, "TEST FAILED: device partial assignment left 0x%02x at byte %zu of column %d, "
+                        "not 0x%02x\n", column[row], row, col, expected);
+                ++nb_errors;
+                col = TILE_NB;
+                break;
+            }
+        }
+        rc = parsec_data_copy_detach(tile, user_copy, index);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_copy_detach");
+        if( cudaSuccess != cudaFree(user_copy->device_private) ) parsec_fatal("Cannot free GPU tile");
+        parsec_data_copy_release(user_copy);
+        return;
+    }
+}
+
+static void check_loads(const char *when, uint64_t *loaded, int expected)
+{
+    uint64_t now = bytes_loaded_on_devices();
+    int loads = (int)((now - *loaded) / TILE_BYTES);
+    if( loads != expected ) {
+        fprintf(stderr, "TEST FAILED: %s the device loaded %d tiles, not %d\n", when, loads, expected);
+        (void)parsec_atomic_fetch_inc_int32(&nb_errors);
+    }
+    *loaded = now;
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA, descB;
+    int rank = 0, world = 1, nb_tiles = 8, rc;
+    uint64_t loaded;
+
+    /* One device: with several, a tile would be loaded once on each */
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, nb_tiles * TILE_NB,
+                                    0, 0, TILE_NB, nb_tiles * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    parsec_matrix_block_cyclic_init(&descB, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, TILE_NB, nb_tiles * TILE_NB,
+                                    0, 0, TILE_NB, nb_tiles * TILE_NB,
+                                    1, 1, 1, 1, 0, 0);
+    init_tiles(&descA, 0x00, "gpu-writeback-version-A");
+    init_tiles(&descB, 0x10, "gpu-writeback-version-B");
+
+    /* Give the first pair independent histories before any device caches B.
+     * Assigning A to B must advance B by one, not import A's version. */
+    parsec_data_collection_t *source = &descA.super.super;
+    parsec_data_collection_t *collection = &descB.super.super;
+    parsec_data_copy_t *destination = parsec_data_get_copy(collection->data_of(collection, 0, 0), 0);
+    parsec_data_get_copy(source->data_of(source, 0, 0), 0)->version = 100;
+    destination->version = 2; /* the first application GPU write makes version 3 */
+    check_stale_destination(parsec, &descA, &descB, destination);
+
+    loaded = bytes_loaded_on_devices();
+    run(parsec, &descA, &descB, 0, 0x10);
+    check_loads("for the first readers", &loaded, nb_tiles);
+    run(parsec, &descA, &descB, 0, 0x10);
+    check_loads("for readers of tiles nobody wrote", &loaded, 0);
+
+    for( int base = 0x20; base <= 0x30; base += 0x10 ) {
+        uint32_t expected_version = destination->version + 1;
+        run(parsec, &descA, &descB, 1, base);
+        if( destination->version != expected_version ) {
+            fprintf(stderr, "TEST FAILED: B(0,0) version %u, expected %u after assignment\n",
+                    destination->version, expected_version);
+            (void)parsec_atomic_fetch_inc_int32(&nb_errors);
+        }
+        for( int k = 0; k < nb_tiles; k++ ) {
+            check_tile("the host", k, (const unsigned char*)descB.mat + (size_t)k * TILE_BYTES, base + k);
+        }
+        loaded = bytes_loaded_on_devices();
+        run(parsec, &descA, &descB, 0, base);
+        check_loads("for the readers that follow writers", &loaded, nb_tiles);
+    }
+
+    for( int k = 0; k < nb_tiles; k++ ) {
+        parsec_data_t *tile = collection->data_of(collection, 0, k);
+        memset(parsec_data_get_ptr(tile, 0), 0x40 + k, TILE_BYTES);
+        rc = parsec_data_mark_modified(tile, 0);
+        PARSEC_CHECK_ERROR(rc, "parsec_data_mark_modified");
+    }
+    run(parsec, &descA, &descB, 0, 0x40);
+    check_loads("after application writes", &loaded, nb_tiles);
+    run(parsec, &descA, &descB, 0, 0x40);
+    check_loads("when reusing application writes", &loaded, 0);
+
+    check_user_gpu_source(parsec, &descA, &descB);
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    rc = parsec_data_collection_unregister_memory(&descB.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    parsec_data_free(descA.mat);
+    parsec_data_free(descB.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descB);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    if( 0 == nb_errors ) printf("TEST PASSED\n");
+    return (0 == nb_errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

@@ -40,6 +40,8 @@ struct parsec_data_s {
                                                   * copy holds span / extent elements of its datatype. On the
                                                   * data, as its copies come and go (GPU copies, a rebuilt host
                                                   * copy). */
+    uint8_t                    has_user_device_copy; /* Sticky hint: an application device buffer was attached.
+                                                      * Check the current slots before using it. */
     size_t                     auto_displ;       /* With auto_sized: the data starts auto_displ bytes into the
                                                   * copies, and span covers it (span = auto_displ + the data). */
     int32_t                    nb_copies;        /* How many valid copies are attached to this data */
@@ -100,6 +102,10 @@ PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_data_copy_t);
 
 #define PARSEC_DATA_GET_COPY(DATA, DEVID) \
     ((DATA)->device_copies[(DEVID)])
+
+/* Publish a write to a pinned host copy. An assignment starts at 1;
+ * a returning tile carries its remote version as a lower bound. */
+void parsec_data_mark_written_back(parsec_data_copy_t *destination, uint32_t minimum_version);
 
 /**
  * An accelerator copy becomes a placeholder when a device reclaims its memory

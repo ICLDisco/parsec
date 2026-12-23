@@ -6064,10 +6064,10 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 "%s    }\n"
                 "%s    data.data_future  = NULL;\n"
                 "%s    assert( data.local.from.count > 0 );\n"
-                "%s    parsec_remote_dep_memcpy(es,\n"
-                "%s                            this_task->taskpool,\n"
-                "%s                            parsec_data_get_copy(data_of_%s(%s), 0),\n"
-                "%s                            this_task->data._f_%s.data_out, &data);\n"
+                "%s    parsec_ptg_writeback(es,\n"
+                "%s                         (parsec_task_t *)this_task,\n"
+                "%s                         parsec_data_get_copy(data_of_%s(%s), 0),\n"
+                "%s                         this_task->data._f_%s.data_out, &data.local, &__parsec_writes);\n"
                 "%s  }\n",
                 spaces, call->func_or_mem, string_arena_get_string(sa),
                 spaces, flow->varname, flow->varname,
@@ -7188,13 +7188,20 @@ jdf_generate_code_complete_hook(const jdf_t *jdf,
             UTIL_DUMP_LIST(sa, f->locals, next,
                            dump_local_assignments, &ai, "", "  ", "\n", "\n"));
 
-    coutput("parsec_data_t* data_t_desc = NULL; (void)data_t_desc;\n");
-
-    /* TODO: The data could be on the GPU */
-    /* Even without remote dependencies the data may not be in place: a flow
-     * that writes back through a datatype leaves it in a copy of its own shape. */
-    for( fl = f->dataflow; fl != NULL; fl = fl->next ) {
-        jdf_generate_code_flow_final_writes(jdf, f, fl);
+    /* A successor can overwrite an output in place. Submit final writes
+     * once, then release dependencies only after the last one has landed. */
+    if( function_has_data_output(f) ) {
+        coutput("  if( PARSEC_TASK_STATUS_WRITEBACK_DONE != this_task->status ) {\n"
+                "    parsec_ptg_writebacks_t *__parsec_writes = NULL;\n"
+                "    parsec_data_t* data_t_desc = NULL; (void)data_t_desc;\n");
+        for( fl = f->dataflow; fl != NULL; fl = fl->next ) {
+            jdf_generate_code_flow_final_writes(jdf, f, fl);
+        }
+        coutput("    if( NULL != __parsec_writes ) {\n"
+                "      parsec_ptg_writebacks_submitted(es, __parsec_writes);\n"
+                "      return PARSEC_HOOK_RETURN_ASYNC;\n"
+                "    }\n"
+                "  }\n");
     }
     coutput("%s\n",
             UTIL_DUMP_LIST_FIELD(sa, f->locals, next, name,

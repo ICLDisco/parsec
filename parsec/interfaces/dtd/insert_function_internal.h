@@ -345,6 +345,8 @@ struct parsec_dtd_task_class_s {
     parsec_hook_t             *cpu_func_ptr;
     parsec_advance_task_function_t gpu_func_ptr;
     int8_t                     atomic_write_fence; /**< prologue or epilogue of an ATOMIC_WRITE run */
+    int8_t                     ordering_only;      /**< takes its data INOUT to order the other tasks, see
+                                                    *   parsec_dtd_is_ordering_only() */
 };
 
 #define RANK_SENT_TO_OF(TASK, INDEX) (TASK_FLOW_OF((TASK), (INDEX))->rank_sent_to)
@@ -359,6 +361,10 @@ parsec_dtd_task_t *
 parsec_dtd_create_and_initialize_task( parsec_dtd_taskpool_t *dtd_tp,
                                        parsec_task_class_t *tc,
                                        int rank );
+
+parsec_dtd_task_t *
+parsec_dtd_create_task_with_id(parsec_dtd_taskpool_t *dtd_tp, parsec_task_class_t *tc,
+                               int rank, int32_t task_id);
 
 void
 parsec_dtd_set_params_of_task( parsec_dtd_task_t *this_task, parsec_dtd_tile_t *tile,
@@ -556,6 +562,16 @@ set_deps_for_flush_task(const parsec_task_class_t *tc);
 
 void
 parsec_dtd_fini();
+
+/* Is this the class of a task the runtime inserts to order the others: the placeholder for what a tile
+ * went through before, the flush, the fences of an ATOMIC_WRITE run? They take their data INOUT to be
+ * placed between its users, and their bodies leave the copies they are handed as they are: they make no
+ * new version of the data, and the host does not become its owner. */
+static inline int
+parsec_dtd_is_ordering_only(const parsec_dtd_task_class_t *dtd_tc)
+{
+    return dtd_tc->ordering_only;
+}
 
 /* Support for PARSEC_ATOMIC_WRITE, in atomic_write.c */
 

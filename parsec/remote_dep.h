@@ -576,6 +576,38 @@ PARSEC_DECLSPEC void parsec_remote_dep_get_statistics(uint64_t stats[PARSEC_REMO
 /** Print the statistics of the remote dependencies of this process */
 PARSEC_DECLSPEC void parsec_remote_dep_print_statistics(parsec_context_t* context);
 
+/* Generated PTG completions collect only the writes that could not finish
+ * inline. The last one resumes the producer to release its successors. */
+typedef struct parsec_ptg_writebacks_s parsec_ptg_writebacks_t;
+PARSEC_DECLSPEC void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_task_t *producer,
+                                          parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                                          const parsec_dep_type_description_t *layout,
+                                          parsec_ptg_writebacks_t **pending);
+PARSEC_DECLSPEC void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es,
+                                                     parsec_ptg_writebacks_t *pending);
+
+/* A typed write into an existing host tile. Keep the common prefix with
+ * memcpy_reshape below: a fresh reshape uses the same copy command. */
+typedef struct {
+    parsec_taskpool_t             *taskpool;
+    parsec_data_copy_t            *source;
+    parsec_data_copy_t            *destination;
+    parsec_dep_type_description_t layout;
+    parsec_task_t                 *resume;
+    uint32_t                      minimum_version;
+    parsec_ptg_writebacks_t       *ptg_writes;
+} parsec_writeback_t;
+
+/* Called only where the communication engine may be used. A partial write
+ * to a stale host tile defers the merge until the GPU has refreshed it. */
+int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback);
+
+void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
+                              parsec_taskpool_t* tp,
+                              parsec_data_copy_t *dst,
+                              parsec_data_copy_t *src,
+                              parsec_dep_data_description_t* data);
+
 #ifdef DISTRIBUTED
 
 typedef struct {
@@ -635,12 +667,15 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                                parsec_remote_deps_t* remote_deps,
                                uint32_t propagation_mask);
 
-/* Memcpy a particular data using datatype specification */
-void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
-                              parsec_taskpool_t* tp,
-                              parsec_data_copy_t *dst,
-                              parsec_data_copy_t *src,
-                              parsec_dep_data_description_t* data);
+void parsec_remote_dep_enqueue_writeback(const parsec_writeback_t *writeback);
+
+/* Publish the destination at or above minimum_version. A queued copy
+ * resumes the optional task at prepare_output on a worker after publication.
+ * An inline copy returns DONE. */
+int parsec_remote_dep_memcpy_and_resume(parsec_execution_stream_t *es, parsec_taskpool_t *tp,
+                                        parsec_data_copy_t *dst, parsec_data_copy_t *src,
+                                        parsec_dep_data_description_t *data, parsec_task_t *task,
+                                        uint32_t minimum_version);
 
 /* This function adds a command in the command queue to activate
  * release_deps of dep we had to delay in DTD runs.
@@ -666,13 +701,6 @@ int remote_dep_bcast_group_size(int nb_outputs);
 #endif
 
 #else
-/* Memcpy a particular data using datatype specification: with no communication
- * thread to hand it to, the calling thread does it. */
-void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
-                              parsec_taskpool_t* tp,
-                              parsec_data_copy_t *dst,
-                              parsec_data_copy_t *src,
-                              parsec_dep_data_description_t* data);
 #define parsec_remote_dep_init(ctx)            0
 #define parsec_remote_dep_fini(ctx)            0
 #define parsec_remote_dep_on(ctx)              0
@@ -745,12 +773,7 @@ union dep_cmd_u {
     struct {
         parsec_taskpool_t    *tp;
     } new_taskpool;
-    struct {
-        parsec_taskpool_t             *taskpool;
-        parsec_data_copy_t            *source;
-        parsec_data_copy_t            *destination;
-        parsec_dep_type_description_t layout;
-    } memcpy;
+    parsec_writeback_t memcpy;
     struct {
         parsec_taskpool_t    *taskpool;
         parsec_data_copy_t   *source;

@@ -67,6 +67,31 @@ did, and one that sets the datatype alone receives that many elements of it.
 For the other dependencies, what the shape leaves out takes the default of the
 runtime.
 
+Writes to a data collection
+---------------------------
+
+PTG releases a task's successors only after all its final copies into data
+collections have completed. A successor can therefore reuse the source
+buffer in place without changing the value written to a collection. This
+also applies when the communication thread performs the copy or when a
+write must wait for a GPU transfer.
+
+When a task output is copied into an existing tile, `spec->data` selects
+which elements of the tile to replace. The other elements keep their latest
+values. For example, writing the lower triangle of A into B preserves the
+strict upper triangle of B, even if only a GPU holds the latest B.
+
+PaRSEC tracks versions for the whole tile. If the host copy is stale, the
+runtime first requests the current tile from the GPU, then applies the
+output shape and publishes one new version. The refresh itself is not a
+write. The taskpool wait includes both the refresh and the assignment.
+
+PaRSEC skips the refresh when it can prove that the assignment replaces
+every byte of the tile: the destination starts at offset zero, has no gaps
+between or within elements, and both layouts transfer the full tile span.
+A matching datatype extent alone is not sufficient. If the datatype backend
+cannot prove coverage, PaRSEC preserves the old contents before writing.
+
 AUTO: receive what the producer sends
 -------------------------------------
 

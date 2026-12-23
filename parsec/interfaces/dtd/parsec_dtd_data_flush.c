@@ -56,8 +56,16 @@ parsec_dtd_data_flush_sndrcv(parsec_execution_stream_t *es,
             data.local.from.datatype = data.local.to.datatype = adt->opaque_dtt;
             data.local.from.count = data.local.to.count = 1;
             data.local.from.displ = data.local.to.displ = 0;
-            parsec_remote_dep_memcpy(es, this_task->taskpool,
-                         tile->data_copy, current_task->super.data[0].data_in, &data);
+            /* The remote writes belong to this same tile. Capture their
+             * version now, even if the communication thread copies it later. */
+            const uint32_t minimum_version = data.data->version;
+            /* Only a flush that must refresh application buffers needs to
+             * defer prepare_output until the host write completes. */
+            const bool needs_resume = tile->data_copy->original->has_user_device_copy;
+            int rc = parsec_remote_dep_memcpy_and_resume(es, this_task->taskpool,
+                         tile->data_copy, data.data, &data, needs_resume ? this_task : NULL,
+                         minimum_version);
+            if( needs_resume ) return rc;
         }
     }
 #endif
@@ -173,7 +181,13 @@ parsec_insert_dtd_flush_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *ti
 
     parsec_dtd_last_user_unlock(&(tile->last_user));
 
-    if(TASK_IS_ALIVE == last_user.alive) {
+    if( NULL == last_writer.task ) {
+        /* No predecessor: normal input lookup will select the latest copy. */
+        assert(NULL == last_user.task && parsec_dtd_task_is_local(this_task));
+        this_task->super.data[flow_index].data_in = tile->data_copy;
+        parsec_dtd_retain_data_copy(tile->data_copy);
+        satisfied_flow++;
+    } else if(TASK_IS_ALIVE == last_user.alive) {
             assert( NULL != last_user.task );
             parsec_dtd_set_parent(last_writer.task, last_writer.flow_index,
                                   this_task, flow_index);
@@ -198,7 +212,7 @@ parsec_insert_dtd_flush_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *ti
         }
     }
 
-    if( parsec_dtd_task_is_remote( last_writer.task ) ) {
+    if( NULL != last_writer.task && parsec_dtd_task_is_remote( last_writer.task ) ) {
         /* releasing last writer every time writer is changed */
         parsec_dtd_remote_task_release( last_writer.task );
     }
@@ -243,8 +257,12 @@ parsec_dtd_insert_flush_task(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile, int
 
     const parsec_task_class_t *tc = dtd_tp->super.task_classes_array[PARSEC_DTD_FLUSH_TC_ID];
 
-    parsec_dtd_task_t *this_task = parsec_dtd_create_and_initialize_task(dtd_tp,
-                                            (parsec_task_class_t *)tc, task_rank);
+    /* Only the owner knows about attached buffers. A flush without a
+     * predecessor has no network dependencies and must not consume an ID
+     * from the sequence shared with the other ranks. */
+    parsec_dtd_task_t *this_task = (NULL == tile->last_writer.task)
+        ? parsec_dtd_create_task_with_id(dtd_tp, (parsec_task_class_t *)tc, task_rank, INT32_MAX)
+        : parsec_dtd_create_and_initialize_task(dtd_tp, (parsec_task_class_t *)tc, task_rank);
     this_task->super.priority = priority;
     this_task->super.chore_mask = 1; /* data flush task class has only one incarnation */
     int flow_index = 0;
@@ -288,11 +306,14 @@ parsec_dtd_insert_flush_task_pair(parsec_taskpool_t *tp, parsec_dtd_tile_t *tile
     READ_FROM_TILE(last_writer, tile->last_writer);
     parsec_dtd_last_user_unlock(&(tile->last_user));
 
-    if(last_writer.task != NULL) {
-        /* Otherwise it is a no-op, this tile has never
-         * been used, so it is in the same state as a
-         * flush would result in.
-         */
+    if( NULL == last_writer.task ) {
+        /* Application edits can leave the permanent copies out of sync
+         * even if no task used this tile since the previous flush. */
+        if( tile->rank == tp->context->my_rank && NULL != tile->data_copy &&
+            tile->data_copy->original->has_user_device_copy ) {
+            parsec_dtd_insert_flush_task(tp, tile, tile->rank, 0);
+        }
+    } else {
         parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
         const int my_rank = tp->context->my_rank;
         const bool need_pair = (last_writer.task->rank != tile->rank);
