@@ -693,7 +693,8 @@ int __parsec_schedule_flush_private( parsec_execution_stream_t* es )
  *          then on the next VP and so on).
  *
  * @param [IN] es, the start execution_stream (normal it is the current one).
- * @param [IN] task, the task to be rescheduled.
+ * @param [IN] task, the task to be rescheduled, alone: whatever list it is
+ *             still linked to is ignored.
  *
  * @return parsec scheduling return code
  */
@@ -705,6 +706,10 @@ int __parsec_reschedule(parsec_execution_stream_t* es, parsec_task_t* task)
     int vp, start_vp = vp_context->vp_id;
     int start_eu = (es->th_id + 1) % context->virtual_processes[start_vp]->nb_cores;
 
+    /* __parsec_schedule() takes a ring, and a task coming back from a device or
+     * from an earlier trip through a scheduler queue still has the links it had
+     * there. */
+    PARSEC_LIST_ITEM_SINGLETON(task);
     vp = start_vp;
     do {
         if( 1 != context->virtual_processes[vp]->nb_cores ) {
