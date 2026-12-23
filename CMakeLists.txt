@@ -23,17 +23,14 @@ include(GNUInstallDirs)
 #   When making a backward incompatible change to an API (or exposed structure)
 #     PARSEC_VERSION_MAJOR increases by 1
 #     PARSEC_VERSION_MINOR resets to 0
-# Unlike strict libtool numbering, PARSEC_VERSION_RELEASE is an monotonous 
-# increasing number that corresponds to the software version release number
-# and never resets to 0, where
-#   YY is the last 2 digits of the release year,
-#   MM is the 2 digits of the release month,
-# (e.g., for a release tagged v20.02 made in the second month
-# of february 2020, PARSEC_VERSION_RELEASE=2002)
+# PARSEC_VERSION_RELEASE is 0 for development builds and YYMM for releases.
 set (PARSEC_VERSION_MAJOR   5)
 set (PARSEC_VERSION_MINOR   0)
-set (PARSEC_VERSION_RELEASE 2612)
-set (GIT_COMMIT_TAG v26.12)
+set (PARSEC_VERSION_RELEASE 0)
+
+# Update and uncomment both lines for a release.
+#set (PARSEC_VERSION_RELEASE 2612)
+#set (GIT_COMMIT_TAG v26.12)
 
 # Configure the installation paths
 set(PARSEC_INSTALL_INCLUDEDIR ${CMAKE_INSTALL_INCLUDEDIR})
