@@ -263,8 +263,12 @@ if( BUILD_PARSEC )
         "LINKER:-U,_SCOREP_User_RegionSetGroup")
     endif()
   endif()
+  if(PARSEC_HAVE_CUDA_GDRCOPY)
+    target_include_directories(parsec PRIVATE ${GDRCOPY_INCLUDE_DIR})
+  endif(PARSEC_HAVE_CUDA_GDRCOPY)
   target_link_libraries(parsec
     PRIVATE
+    $<$<BOOL:${PARSEC_HAVE_CUDA_GDRCOPY}>:${GDRCOPY_LIBRARY}>
     Threads::Threads
     $<$<BOOL:${PARSEC_SHM_OPEN_IN_LIBRT}>:rt>
     m

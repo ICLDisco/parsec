@@ -40,11 +40,20 @@ struct parsec_cuda_task_s {
     parsec_gpu_task_t   super;
 };
 
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+struct parsec_cuda_gdr_region_s;
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
+
 struct parsec_device_cuda_module_s {
     parsec_device_gpu_module_t super;
     uint8_t                    cuda_index;
     uint8_t                    major;
     uint8_t                    minor;
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    /* The memory pool of the device as mapped in the host address space by
+     * GDRCopy, NULL if short transfers go through the streams */
+    struct parsec_cuda_gdr_region_s *gdr_pool;
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 };
 
 PARSEC_OBJ_CLASS_DECLARATION(parsec_device_cuda_module_t);

@@ -30,6 +30,9 @@
 
 #include <cuda.h>
 #include <cuda_runtime_api.h>
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+#include <gdrapi.h>
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
 /**
  * According to
@@ -366,6 +369,183 @@ static int parsec_cuda_set_device(parsec_device_gpu_module_t *gpu)
     return PARSEC_SUCCESS;
 }
 
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+/**
+ * GDRCopy maps device memory in the host address space through the BAR of the
+ * GPU, which lets the CPU move short data with a plain memcpy, without the
+ * latency of a copy on a stream and of the event that tracks it.
+ *
+ * Only the memory pool of the device is mapped: with PARSEC_GPU_ALLOC_PER_TILE
+ * the device memory is allocated and released piecemeal, from any thread, and
+ * GDRCopy is not used.
+ */
+struct parsec_cuda_gdr_region_s {
+    uintptr_t  device_base;  /**< first device address of the allocation */
+    size_t     size;         /**< size of the allocation */
+    char      *host_base;    /**< host address of device_base */
+    void      *map_base;     /**< mapping returned by gdr_map, aligned on a GPU page */
+    size_t     map_size;
+    gdr_mh_t   handle;
+};
+typedef struct parsec_cuda_gdr_region_s parsec_cuda_gdr_region_t;
+
+/* Shared by all the devices, NULL when GDRCopy is not used */
+static gdr_t parsec_cuda_gdr = NULL;
+
+int parsec_cuda_gdrcopy_open(void)
+{
+    int major, minor, drv_major = -1, drv_minor = -1;
+
+    if( parsec_cuda_gdrcopy_h2d_limit < 0 ) parsec_cuda_gdrcopy_h2d_limit = 0;
+    if( parsec_cuda_gdrcopy_d2h_limit < 0 ) parsec_cuda_gdrcopy_d2h_limit = 0;
+    if( !parsec_cuda_gdrcopy_enabled ||
+        ((0 == parsec_cuda_gdrcopy_h2d_limit) && (0 == parsec_cuda_gdrcopy_d2h_limit)) )
+        return PARSEC_SUCCESS;
+
+    parsec_cuda_gdr = gdr_open();
+    if( NULL == parsec_cuda_gdr ) {
+        parsec_debug_verbose(3, parsec_gpu_output_stream,
+                             "GDRCopy cannot be opened (is the gdrdrv module loaded?): all transfers use the CUDA streams");
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    /* A library that does not match the gdrdrv driver may pin but not map */
+    gdr_runtime_get_version(&major, &minor);
+    (void)gdr_driver_get_version(parsec_cuda_gdr, &drv_major, &drv_minor);
+    parsec_debug_verbose(5, parsec_gpu_output_stream,
+                         "GDRCopy %d.%d (gdrdrv %d.%d) moves the transfers of up to %d bytes to and %d bytes from the CUDA devices",
+                         major, minor, drv_major, drv_minor, parsec_cuda_gdrcopy_h2d_limit, parsec_cuda_gdrcopy_d2h_limit);
+    return PARSEC_SUCCESS;
+}
+
+void parsec_cuda_gdrcopy_close(void)
+{
+    if( NULL != parsec_cuda_gdr ) {
+        (void)gdr_close(parsec_cuda_gdr);
+        parsec_cuda_gdr = NULL;
+    }
+}
+
+/* Map the memory pool of the device. Failing to do so is not an error (the BAR
+ * may be too small to cover the pool): the transfers then use the streams. */
+static void
+parsec_cuda_gdr_map_pool(parsec_device_cuda_module_t *cuda_device, void *ptr, size_t bytes)
+{
+    parsec_cuda_gdr_region_t *region;
+    unsigned int sync_memops = 1;
+    gdr_info_t info;
+    CUresult custatus;
+    int rc;
+
+    if( (NULL == parsec_cuda_gdr) || (NULL != cuda_device->gdr_pool) )
+        return;
+    region = (parsec_cuda_gdr_region_t*)calloc(1, sizeof(parsec_cuda_gdr_region_t));
+    if( NULL == region ) return;
+
+    /* Keep the synchronous CUDA operations on this memory ordered with the
+     * accesses through the mapping, as required by GPUDirect RDMA */
+    custatus = cuPointerSetAttribute(&sync_memops, CU_POINTER_ATTRIBUTE_SYNC_MEMOPS, (CUdeviceptr)(uintptr_t)ptr);
+    if( CUDA_SUCCESS != custatus ) {
+        parsec_debug_verbose(3, parsec_gpu_output_stream,
+                             "GPU[%d:%s] cannot set SYNC_MEMOPS on the memory pool (error %d): GDRCopy disabled",
+                             cuda_device->super.super.device_index, cuda_device->super.super.name, (int)custatus);
+        goto release_region;
+    }
+    /* The driver aligns the pinned range on GPU pages, info tells where it starts */
+    rc = gdr_pin_buffer(parsec_cuda_gdr, (unsigned long)(uintptr_t)ptr, bytes, 0, 0, &region->handle);
+    if( 0 != rc ) {
+        parsec_debug_verbose(3, parsec_gpu_output_stream,
+                             "GPU[%d:%s] GDRCopy cannot pin the %zu bytes of the memory pool (error %d): GDRCopy disabled",
+                             cuda_device->super.super.device_index, cuda_device->super.super.name, bytes, rc);
+        goto release_region;
+    }
+    rc = gdr_get_info(parsec_cuda_gdr, region->handle, &info);
+    if( 0 == rc ) {
+        region->map_size = info.mapped_size;
+        rc = gdr_map(parsec_cuda_gdr, region->handle, &region->map_base, region->map_size);
+    }
+    if( 0 != rc ) {
+        parsec_debug_verbose(3, parsec_gpu_output_stream,
+                             "GPU[%d:%s] GDRCopy cannot map the %zu bytes of the memory pool (error %d): GDRCopy disabled",
+                             cuda_device->super.super.device_index, cuda_device->super.super.name, bytes, rc);
+        (void)gdr_unpin_buffer(parsec_cuda_gdr, region->handle);
+        goto release_region;
+    }
+    region->device_base = (uintptr_t)ptr;
+    region->size        = bytes;
+    region->host_base   = (char*)region->map_base + ((uintptr_t)ptr - (uintptr_t)info.va);
+    cuda_device->gdr_pool = region;
+    parsec_debug_verbose(5, parsec_gpu_output_stream,
+                         "GPU[%d:%s] GDRCopy maps the %zu bytes of the memory pool",
+                         cuda_device->super.super.device_index, cuda_device->super.super.name, bytes);
+    return;
+
+  release_region:
+    free(region);
+}
+
+/* Must be called before the pool is released: the mapping pins its pages. */
+static void
+parsec_cuda_gdr_unmap_pool(parsec_device_cuda_module_t *cuda_device)
+{
+    parsec_cuda_gdr_region_t *region = cuda_device->gdr_pool;
+
+    if( NULL == region ) return;
+    cuda_device->gdr_pool = NULL;
+    (void)gdr_unmap(parsec_cuda_gdr, region->handle, region->map_base, region->map_size);
+    (void)gdr_unpin_buffer(parsec_cuda_gdr, region->handle);
+    free(region);
+}
+
+/**
+ * Move the data with the CPU if it is short enough and its device side is in
+ * the mapped pool. Returns 1 if the data was moved, 0 if the transfer is left
+ * to the stream.
+ *
+ * The data is in place on return, before any copy already queued on the stream
+ * completes. That is safe because the runtime never relies on the order of the
+ * copies of a stream: a copy to the device targets memory no device work is
+ * using, and a copy from the device starts once the host has seen the event of
+ * the work that produced its source. The store fence that ends
+ * gdr_copy_to_mapping makes the data visible to the work submitted after it.
+ */
+static int
+parsec_cuda_gdr_copy(parsec_device_cuda_module_t *cuda_device, void *dest, void *source,
+                     size_t bytes, parsec_device_transfer_direction_t direction)
+{
+    parsec_cuda_gdr_region_t *region = cuda_device->gdr_pool;
+    uintptr_t device_ptr;
+    int rc;
+
+    if( NULL == region ) return 0;
+    if( parsec_device_gpu_transfer_direction_h2d == direction ) {
+        if( bytes > (size_t)parsec_cuda_gdrcopy_h2d_limit ) return 0;
+        device_ptr = (uintptr_t)dest;
+    } else if( parsec_device_gpu_transfer_direction_d2h == direction ) {
+        if( bytes > (size_t)parsec_cuda_gdrcopy_d2h_limit ) return 0;
+        device_ptr = (uintptr_t)source;
+    } else {
+        return 0;
+    }
+    if( (device_ptr < region->device_base) ||
+        ((device_ptr + bytes) > (region->device_base + region->size)) )
+        return 0;
+
+    if( parsec_device_gpu_transfer_direction_h2d == direction ) {
+        rc = gdr_copy_to_mapping(region->handle, region->host_base + (device_ptr - region->device_base),
+                                 source, bytes);
+    } else {
+        rc = gdr_copy_from_mapping(region->handle, dest,
+                                   region->host_base + (device_ptr - region->device_base), bytes);
+    }
+    if( 0 != rc ) {
+        parsec_warning("GPU[%d:%s] GDRCopy failed to move %zu bytes (error %d), using the stream instead",
+                       cuda_device->super.super.device_index, cuda_device->super.super.name, bytes, rc);
+        return 0;
+    }
+    return 1;
+}
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
+
 static int parsec_cuda_memcpy_async(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream,
                                         void *dest, void *source, size_t bytes, parsec_device_transfer_direction_t direction)
 {
@@ -374,6 +554,11 @@ static int parsec_cuda_memcpy_async(struct parsec_device_gpu_module_s *gpu, stru
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
 
     (void)gpu;
+
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    if( parsec_cuda_gdr_copy((parsec_device_cuda_module_t*)gpu, dest, source, bytes, direction) )
+        return PARSEC_SUCCESS;
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
     switch(direction) {
     case parsec_device_gpu_transfer_direction_d2d:
@@ -412,7 +597,7 @@ static int parsec_cuda_memcpy_async(struct parsec_device_gpu_module_s *gpu, stru
  *    report failIdx: this function's signature (parsec_device_memcpy_multi_async_fn_t)
  *    has no partial-submission out-parameter, so there is nowhere to forward it to.
  */
-static int parsec_cuda_memcpy_multi_async(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream,
+static int parsec_cuda_memcpy_batch_async(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream,
                                           void **dsts, void **srcs, size_t *sizes,
                                           parsec_device_transfer_direction_t *directions, int nb_items)
 {
@@ -447,6 +632,37 @@ static int parsec_cuda_memcpy_multi_async(struct parsec_device_gpu_module_s *gpu
     PARSEC_CUDA_CHECK_ERROR( "cudaMemcpyBatchAsync", cudaStatus, {return PARSEC_ERROR;} );
     return PARSEC_SUCCESS;
 }
+
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+/**
+ * @brief parsec_device_memcpy_multi_async_fn_t moving the short items with
+ *    GDRCopy, and the others with a single cudaMemcpyBatchAsync. The items left
+ *    to the stream are packed in place at the front of the arrays of the caller.
+ */
+static int parsec_cuda_memcpy_multi_async(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream,
+                                          void **dsts, void **srcs, size_t *sizes,
+                                          parsec_device_transfer_direction_t *directions, int nb_items)
+{
+    parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)gpu;
+    int nb_stream_items = 0;
+
+    if( NULL == cuda_device->gdr_pool )
+        return parsec_cuda_memcpy_batch_async(gpu, gpu_stream, dsts, srcs, sizes, directions, nb_items);
+
+    for( int i = 0; i < nb_items; i++ ) {
+        if( parsec_cuda_gdr_copy(cuda_device, dsts[i], srcs[i], sizes[i], directions[i]) )
+            continue;
+        if( i != nb_stream_items ) {
+            dsts[nb_stream_items]       = dsts[i];
+            srcs[nb_stream_items]       = srcs[i];
+            sizes[nb_stream_items]      = sizes[i];
+            directions[nb_stream_items] = directions[i];
+        }
+        nb_stream_items++;
+    }
+    return parsec_cuda_memcpy_batch_async(gpu, gpu_stream, dsts, srcs, sizes, directions, nb_stream_items);
+}
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 #endif /* CUDART_VERSION >= 12080 */
 
 static int parsec_cuda_event_record(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream, int32_t event_idx)
@@ -497,12 +713,21 @@ static int parsec_cuda_memory_allocate(struct parsec_device_gpu_module_s *gpu, s
     (void)gpu;
     status = cudaMalloc(addr, bytes);
     PARSEC_CUDA_CHECK_ERROR( "cudaMalloc", status, {return PARSEC_ERROR;});
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    /* GDRCopy is only built without per tile allocations, where the only allocation is the memory pool */
+    parsec_cuda_gdr_map_pool((parsec_device_cuda_module_t*)gpu, *addr, bytes);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
     return PARSEC_SUCCESS;
 }
 
 static int parsec_cuda_memory_free(struct parsec_device_gpu_module_s *gpu, void *addr)
 {
     cudaError_t status;
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)gpu;
+    if( (NULL != cuda_device->gdr_pool) && ((uintptr_t)addr == cuda_device->gdr_pool->device_base) )
+        parsec_cuda_gdr_unmap_pool(cuda_device);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
     (void)gpu;
     status = cudaFree(addr);
     PARSEC_CUDA_CHECK_ERROR( "cudaFree", status, {return PARSEC_ERROR;});
@@ -694,7 +919,11 @@ parsec_cuda_module_init( int dev_id, parsec_device_module_t** module )
     gpu_device->set_device       = parsec_cuda_set_device;
     gpu_device->memcpy_async     = parsec_cuda_memcpy_async;
 #if CUDART_VERSION >= 12080
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
     gpu_device->memcpy_multi_async = parsec_cuda_memcpy_multi_async;
+#else
+    gpu_device->memcpy_multi_async = parsec_cuda_memcpy_batch_async;
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 #else
     gpu_device->memcpy_multi_async = parsec_device_generic_memcpy_multi_async;
 #endif
@@ -779,6 +1008,9 @@ parsec_cuda_module_init( int dev_id, parsec_device_module_t** module )
         free(gpu_device->exec_stream);
         gpu_device->exec_stream = NULL;
     }
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    parsec_cuda_gdr_unmap_pool(cuda_device);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
     free(gpu_device);
     return PARSEC_ERROR;
 }
@@ -797,6 +1029,10 @@ parsec_cuda_module_fini(parsec_device_module_t* device)
 
     parsec_device_gpu_release_infos(gpu_device);
     parsec_device_memory_release(gpu_device);
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    /* Left mapped if the release of the memory pool failed */
+    parsec_cuda_gdr_unmap_pool(cuda_device);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
     /* Release pending queue and heap */
     PARSEC_OBJ_DESTRUCT(&gpu_device->pending);

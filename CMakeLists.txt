@@ -199,6 +199,8 @@ option(PARSEC_GPU_ALLOC_PER_TILE
 mark_as_advanced(PARSEC_GPU_ALLOC_PER_TILE)
 option(PARSEC_GPU_WITH_CUDA
   "Enable GPU support using CUDA kernels" ON)
+option(PARSEC_GPU_WITH_GDRCOPY
+  "Use GDRCopy (if found, see GDRCOPY_ROOT) to move short data between the host and the CUDA devices" ON)
 option(PARSEC_GPU_WITH_HIP
     "Enable GPU support using HIP kernels" ON)
 option(PARSEC_GPU_WITH_LEVEL_ZERO
@@ -840,7 +842,12 @@ int main(int argc, char *argv[]) {
           endif()
         endif()
       endif(CMAKE_CUDA_COMPILER)
+      # GDRCopy maps the memory pool of the devices, there is none with per tile allocations
+      if(PARSEC_GPU_WITH_GDRCOPY AND NOT PARSEC_GPU_ALLOC_PER_TILE)
+        find_package(GDRCopy)
+      endif(PARSEC_GPU_WITH_GDRCOPY AND NOT PARSEC_GPU_ALLOC_PER_TILE)
     endif (CUDAToolkit_FOUND)
+    set(PARSEC_HAVE_CUDA_GDRCOPY ${GDRCOPY_FOUND})
     set(PARSEC_HAVE_CU_COMPILER ${CMAKE_CUDA_COMPILER} CACHE BOOL "True if PaRSEC provide support for compiling .cu files")
   endif( PARSEC_GPU_WITH_CUDA )
   if( PARSEC_GPU_WITH_HIP )
