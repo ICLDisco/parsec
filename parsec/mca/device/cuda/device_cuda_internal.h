@@ -18,6 +18,12 @@ extern int parsec_device_cuda_enabled_index, parsec_device_cuda_enabled, parsec_
 extern int parsec_cuda_max_streams;
 extern int parsec_cuda_memory_block_size, parsec_cuda_memory_percentage, parsec_cuda_memory_number_of_blocks;
 extern char* parsec_cuda_lib_path;
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+extern int parsec_cuda_gdrcopy_enabled, parsec_cuda_gdrcopy_h2d_limit, parsec_cuda_gdrcopy_d2h_limit;
+
+int parsec_cuda_gdrcopy_open(void);
+void parsec_cuda_gdrcopy_close(void);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
 PARSEC_DECLSPEC extern const parsec_device_module_t parsec_device_cuda_module;
 

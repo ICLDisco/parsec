@@ -40,6 +40,9 @@ int parsec_device_cuda_enabled_index, parsec_device_cuda_enabled, parsec_cuda_nv
 int parsec_cuda_max_streams = PARSEC_GPU_MAX_STREAMS;
 int parsec_cuda_memory_block_size, parsec_cuda_memory_percentage, parsec_cuda_memory_number_of_blocks;
 char* parsec_cuda_lib_path = NULL;
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+int parsec_cuda_gdrcopy_enabled = 1, parsec_cuda_gdrcopy_h2d_limit = 16384, parsec_cuda_gdrcopy_d2h_limit = 2048;
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
 static int cuda_mask;
 /* How many devices the driver reports, as opposed to how many of them
@@ -107,6 +110,14 @@ static int device_cuda_component_query(mca_base_module_t **module, int *priority
     else
         parsec_device_cuda_component.modules = NULL;
 
+    /* Before the devices are initialized, so that what they report is not lost */
+    parsec_device_enable_debug();
+
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    /* Must be open before the devices allocate their memory pool */
+    (void)parsec_cuda_gdrcopy_open();
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
+
     /* Scan every device the driver reports, as the mask may select any of
      * them, and stop once enough of them have been taken. */
     for( i = j = 0; (i < parsec_device_cuda_avail) && (j < parsec_device_cuda_enabled); i++ ) {
@@ -123,8 +134,6 @@ static int device_cuda_component_query(mca_base_module_t **module, int *priority
         j++;  /* next available spot */
         parsec_device_cuda_component.modules[j] = NULL;
     }
-
-    parsec_device_enable_debug();
 
     /* module type should be: const mca_base_module_t ** */
     void *ptr = parsec_device_cuda_component.modules;
@@ -184,6 +193,17 @@ static int device_cuda_component_register(void)
     (void)parsec_mca_param_reg_int_name("device_cuda", "max_streams",
                                         "Maximum number of Streams to use for the GPU engine; 2 streams are used for communication between host and device, so the minimum is 3",
                                         false, false, PARSEC_GPU_MAX_STREAMS, &parsec_cuda_max_streams);
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    (void)parsec_mca_param_reg_int_name("device_cuda", "gdrcopy",
+                                        "Boolean to let the CPU move the short data between the host and the CUDA devices with GDRCopy, instead of copying it on a stream (needs the gdrdrv kernel module)",
+                                        false, false, parsec_cuda_gdrcopy_enabled, &parsec_cuda_gdrcopy_enabled);
+    (void)parsec_mca_param_reg_int_name("device_cuda", "gdrcopy_h2d_limit",
+                                        "Largest transfer (in bytes) from the host to a CUDA device moved with GDRCopy (0 to never use it in that direction)",
+                                        false, false, parsec_cuda_gdrcopy_h2d_limit, &parsec_cuda_gdrcopy_h2d_limit);
+    (void)parsec_mca_param_reg_int_name("device_cuda", "gdrcopy_d2h_limit",
+                                        "Largest transfer (in bytes) from a CUDA device to the host moved with GDRCopy (0 to never use it in that direction). Reads through the mapping are much slower than writes",
+                                        false, false, parsec_cuda_gdrcopy_d2h_limit, &parsec_cuda_gdrcopy_d2h_limit);
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 #if defined(PARSEC_PROF_TRACE)
     (void)parsec_mca_param_reg_int_name("device_cuda", "one_profiling_stream_per_cuda_stream",
                                         "Boolean to separate the profiling of each cuda stream into a single profiling stream",
@@ -296,6 +316,10 @@ static int device_cuda_component_close(void)
                              cdev->super.super.device_index, cdev->super.super.name, cdev->cuda_index);
     }
 #endif  /* defined(PARSEC_DEBUG_NOISIER) */
+
+#if defined(PARSEC_HAVE_CUDA_GDRCOPY)
+    parsec_cuda_gdrcopy_close();
+#endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
 
     if( parsec_device_output != parsec_gpu_output_stream )
         parsec_output_close(parsec_gpu_output_stream);

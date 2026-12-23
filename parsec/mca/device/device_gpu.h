@@ -315,11 +315,21 @@ typedef int (*parsec_device_memcpy_async_fn_t)(struct parsec_device_gpu_module_s
  *    backends without a native batched primitive -- can still issue the correct
  *    per-item memcpy_async() call.
  *
+ *    The four arrays are scratch space for the implementation: it may reorder,
+ *    overwrite or drop their entries (e.g. to pack the items it does not move
+ *    by other means in front of them), and their content is undefined upon
+ *    return, whatever the outcome. The caller must not rely on it after the
+ *    call, and cannot pass arrays it shares with anything else. The order in
+ *    which the items are moved is unspecified, and items may complete before
+ *    the call returns: the caller can only rely on all of them being complete
+ *    once the work queued on @p gpu_stream after this call is.
+ *
  * @details typically maps to a batched copy primitive (e.g. cudaMemcpyBatchAsync)
  *    if the backend has one, or falls back to issuing @p nb_items individual
  *    memcpy_async calls (see parsec_device_generic_memcpy_multi_async()).
  *
- * @return PARSEC_SUCCESS or a PARSEC error
+ * @return PARSEC_SUCCESS or a PARSEC error. On error, any subset of the items
+ *    may have been moved.
  */
 typedef int (*parsec_device_memcpy_multi_async_fn_t)(struct parsec_device_gpu_module_s *gpu, struct parsec_gpu_exec_stream_s *gpu_stream,
                                                       void **dsts, void **srcs, size_t *sizes,
