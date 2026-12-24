@@ -106,19 +106,18 @@ if(PARSEC_HAVE_CUDA)
     set_tests_properties(runtime/cuda/gpu_output_copy:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
   if(TARGET gpu_shift_completion)
-    # Self-checking: the result is the exit code. Several threads, so that the
-    # completions run by other threads than the one that manages the device.
-    parsec_addtest_cmd(runtime/cuda/gpu_shift_completion:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_shift_completion --mca runtime_num_cores 4)
+    # Exercise the per-chore flag with global delegation disabled.
+    parsec_addtest_cmd(runtime/cuda/gpu_shift_completion:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_shift_completion --mca runtime_num_cores 4 --mca device_shift_completion 0)
     set_tests_properties(runtime/cuda/gpu_shift_completion:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
-    # The same, with the flag set by the runtime on every task
-    parsec_addtest_cmd(runtime/cuda/gpu_shift_completion:gpu:mca ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_shift_completion -m --mca runtime_num_cores 4 --mca device_shift_completion 1)
+    # Without per-chore flags, delegation must come from the runtime default.
+    parsec_addtest_cmd(runtime/cuda/gpu_shift_completion:gpu:mca ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_shift_completion -m --mca runtime_num_cores 4)
     set_tests_properties(runtime/cuda/gpu_shift_completion:gpu:mca PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
   if(TARGET gemm_small_tiles)
     # Self-checking: the result is the exit code. Tiles small enough for the
     # manager of the device to be the bottleneck, with the completions run by the
     # manager and by the worker threads.
-    parsec_addtest_cmd(runtime/cuda/gemm_small_tiles:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gemm_small_tiles -b 16 -m 16 -n 16 -k 8 -- --mca device_cuda_enabled 2)
+    parsec_addtest_cmd(runtime/cuda/gemm_small_tiles:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gemm_small_tiles -b 16 -m 16 -n 16 -k 8 -- --mca device_cuda_enabled 2 --mca device_shift_completion 0)
     set_tests_properties(runtime/cuda/gemm_small_tiles:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     parsec_addtest_cmd(runtime/cuda/gemm_small_tiles:gpu:shift ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gemm_small_tiles -b 16 -m 16 -n 16 -k 8 -- --mca device_cuda_enabled 2 --mca device_shift_completion 1)
     set_tests_properties(runtime/cuda/gemm_small_tiles:gpu:shift PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)

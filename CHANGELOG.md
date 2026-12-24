@@ -14,6 +14,9 @@ Unreleased
 
 ### Changed
 
+ - GPU: worker threads now handle eligible accelerator task completions by
+   default. Set `--mca device_shift_completion 0` to restore the previous default.
+
 ### Deprecated
 
 ### Removed
