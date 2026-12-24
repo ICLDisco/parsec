@@ -25,9 +25,9 @@ double sync_time_elapsed;
 
 int
 call_to_kernel_type( parsec_execution_stream_t *es,
-                     parsec_task_t *this_task )
+                     parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
 
     parsec_output( 0, "Executing task with null as tile in rank: %d\n", this_task->taskpool->context->my_rank );
 

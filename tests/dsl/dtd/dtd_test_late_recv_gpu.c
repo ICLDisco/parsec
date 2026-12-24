@@ -52,9 +52,9 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *written;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &salt);
@@ -78,9 +78,9 @@ gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* The writer of T, placed on the rank of U */
 static int
-cpu_inc_at(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_inc_at(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *written, *placement;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &placement, &salt);
@@ -89,9 +89,9 @@ cpu_inc_at(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *read_value;
     parsec_dtd_unpack_args(this_task, &read_value);
     if( *read_value != expected_final ) {

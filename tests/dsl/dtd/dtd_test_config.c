@@ -40,9 +40,10 @@
 
 static int32_t executed = 0;
 
-static int count_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int count_task(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     (void)parsec_atomic_fetch_inc_int32(&executed);
     return PARSEC_HOOK_RETURN_DONE;
 }

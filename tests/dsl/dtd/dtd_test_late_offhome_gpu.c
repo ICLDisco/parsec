@@ -77,9 +77,9 @@ gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 static int
-cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *read_value;
     int exec_rank;
     parsec_dtd_unpack_args(this_task, &exec_rank, &read_value);

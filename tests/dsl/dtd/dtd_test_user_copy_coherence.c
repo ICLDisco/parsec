@@ -25,10 +25,11 @@ static struct user_allocation {
 } *allocations;
 static int cpu_observed = -1;
 
-static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_t *task)
+static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_t *task,
+                         parsec_body_args_t *args)
 {
     int *value, writer;
-    (void)stream;
+    (void)stream; (void)args;
     parsec_dtd_unpack_args(task, &writer, &value);
     if( task->taskpool->context->my_rank != writer )
         parsec_fatal("CPU increment ran on the wrong rank (expected %d)", writer);
@@ -36,10 +37,11 @@ static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_t *task)
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task)
+static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task,
+                    parsec_body_args_t *args)
 {
     int *value;
-    (void)stream;
+    (void)stream; (void)args;
     parsec_dtd_unpack_args(task, &value);
     cpu_observed = *value;
     return PARSEC_HOOK_RETURN_DONE;
@@ -47,10 +49,11 @@ static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task)
 
 static int fallback_runs = 0;
 
-static int cpu_fallback_increment(parsec_execution_stream_t *stream, parsec_task_t *task)
+static int cpu_fallback_increment(parsec_execution_stream_t *stream, parsec_task_t *task,
+                                  parsec_body_args_t *args)
 {
     int *value;
-    (void)stream;
+    (void)stream; (void)args;
     parsec_dtd_unpack_args(task, &value);
     (*value)++;
     fallback_runs++;

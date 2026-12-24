@@ -27,9 +27,9 @@ int32_t count = 0;
 
 int
 test_task( parsec_execution_stream_t *es,
-           parsec_task_t *this_task )
+           parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
 
     int amount_of_work;
     parsec_dtd_unpack_args(this_task, &amount_of_work);
@@ -50,9 +50,9 @@ test_task( parsec_execution_stream_t *es,
 
 int
 test_task_generator( parsec_execution_stream_t *es,
-                     parsec_task_t *this_task )
+                     parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
 
     parsec_taskpool_t *dtd_tp = this_task->taskpool;
     int total, step, *iteration, amount_of_work;

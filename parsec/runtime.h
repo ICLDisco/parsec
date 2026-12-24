@@ -172,6 +172,49 @@ typedef enum parsec_hook_return_e {
     PARSEC_HOOK_RETURN_ERROR   = -5,  /* Some other major error happened */
 } parsec_hook_return_t;
 
+struct parsec_gpu_task_s;
+typedef struct parsec_gpu_task_s parsec_gpu_task_t;
+
+struct parsec_gpu_exec_stream_s;
+typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
+
+struct parsec_device_gpu_module_s;
+typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
+
+/**
+ * The members of a parsec_body_args_t that are set, one bit per member of its
+ * union. A body called with none of them set gets nothing beyond the
+ * execution stream and the task, as the CPU and recursive ones are today.
+ */
+#define PARSEC_BODY_ARGS_GPU                    0x01
+
+/**
+ * What the runtime gives a body beyond the execution stream and the task, and
+ * what the body hands back. It is built for each call, and is only valid
+ * during that call.
+ */
+typedef struct parsec_body_args_s {
+    const uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
+    union {
+        struct {
+            parsec_device_gpu_module_t *const device;    /**< The device the task runs on */
+            parsec_gpu_exec_stream_t   *const stream;    /**< The stream to submit the work to */
+            parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the body has no other use for it */
+            uint32_t                    pushout;         /**< The flows, by index, whose data goes back to the host
+                                                          *   once the body has run. The runtime sets the ones it
+                                                          *   knows of, the body may add others. */
+        } gpu;
+    };
+} parsec_body_args_t;
+
+/**
+ * The code of a task, with the same signature for every device type and
+ * every DSL: an incarnation given by parsec_taskpool_add_incarnation(), a
+ * BODY of a JDF, or a DTD function. It returns what a BODY returns.
+ */
+typedef parsec_hook_return_t (parsec_body_t)(parsec_execution_stream_t *es, parsec_task_t *task,
+                                             parsec_body_args_t *args);
+
 /* In order for the reshaping to work, retry codes should be negative
  * completion ones positive. */
 #define PARSEC_HOOK_RETURN_RESHAPE_DONE 1

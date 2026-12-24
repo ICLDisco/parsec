@@ -33,10 +33,10 @@ static volatile int32_t order_errors = 0;
 static volatile int32_t children_done = 0;
 
 static int
-child( parsec_execution_stream_t *es, parsec_task_t *this_task )
+child( parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int *data, idx;
-    (void)es;
+    (void)es; (void)args;
 
     parsec_dtd_unpack_args(this_task, &data, &idx);
     if( *data != idx ) {
@@ -48,12 +48,12 @@ child( parsec_execution_stream_t *es, parsec_task_t *this_task )
 }
 
 static int
-root( parsec_execution_stream_t *es, parsec_task_t *this_task )
+root( parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
     parsec_taskpool_t *tp = this_task->taskpool;
     parsec_dtd_tile_t *tile;
     int i;
-    (void)es;
+    (void)es; (void)args;
 
     /* The root does not access the tile: its children must not wait for it,
      * since it may wait for them in parsec_execute_and_come_back(). */

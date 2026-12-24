@@ -75,11 +75,12 @@ static int TILE_FULL;
 static double host_saw_lowest, host_saw_highest;
 static int    host_saw_count;
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     double *host_array;
     int exec_rank;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = 0;
     return PARSEC_HOOK_RETURN_DONE;
@@ -95,30 +96,33 @@ static void record_what_the_host_sees(const double *host_array)
     host_saw_count++;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     double *host_array;
     int exec_rank;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     record_what_the_host_sees(host_array);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int update_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int update_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                          parsec_body_args_t *args)
 {
     double *host_array, amount;
     int exec_rank;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array, &amount);
     record_what_the_host_sees(host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] += amount;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int nop_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int nop_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                       parsec_body_args_t *args)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

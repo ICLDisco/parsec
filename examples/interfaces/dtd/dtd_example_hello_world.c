@@ -35,9 +35,9 @@
 /* Task that prints "Hello World" */
 int
 task_hello_world( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
 
     printf("Hello World my rank is: %d\n", this_task->taskpool->context->my_rank);
 

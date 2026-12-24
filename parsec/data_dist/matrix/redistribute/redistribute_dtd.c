@@ -113,9 +113,10 @@ CORE_redistribute_dtd(DTYPE *T, DTYPE *Y, int mb_Y, int nb_Y, int m_Y, int n_Y,
 /*
  * @brief redistribute DTD: unpack parameters
  */
-static int parsec_core_redistribute_dtd(parsec_execution_stream_t *es, parsec_task_t *this_task){
+static int parsec_core_redistribute_dtd(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                        parsec_body_args_t *args){
 
-    (void)es;
+    (void)es; (void)args;
     void *T;
     void *Y;
     int mb_Y;
@@ -151,9 +152,9 @@ static int parsec_core_redistribute_dtd(parsec_execution_stream_t *es, parsec_ta
  * @brief Insert Task
  */
 static int
-insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
+insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     parsec_tiled_matrix_t *dcY;
     parsec_tiled_matrix_t *dcT;
     int size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;
@@ -239,9 +240,10 @@ insert_task(parsec_execution_stream_t *es, parsec_task_t *this_task)
 /*
  * @brief redistribute DTD: unpack parameters
  */
-static int parsec_core_redistribute_reshuffle_dtd(parsec_execution_stream_t *es, parsec_task_t *this_task){
+static int parsec_core_redistribute_reshuffle_dtd(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                                  parsec_body_args_t *args){
 
-    (void)es;
+    (void)es; (void)args;
     void *T;
     void *Y;
     int mb;
@@ -265,9 +267,10 @@ static int parsec_core_redistribute_reshuffle_dtd(parsec_execution_stream_t *es,
  * @brief Insert Task Same Tile Size
  */
 static int
-insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task)
+insert_task_reshuffle(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     parsec_tiled_matrix_t *dcY;
     parsec_tiled_matrix_t *dcT;
     int size_row, size_col, disi_Y, disj_Y, disi_T, disj_T;

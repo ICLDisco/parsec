@@ -223,7 +223,7 @@ static int
 too_big_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
              parsec_body_args_t *args)
 {
-    (void)es; (void)args;
+    (void)es; (void)this_task; (void)args;
     ran_on_device = 1;
     fprintf(stderr, "a task that needs more memory than the device has was run on it\n");
     return PARSEC_HOOK_RETURN_DONE;
@@ -233,10 +233,10 @@ too_big_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* The other incarnation of the task: it works on the host copies */
 static int
-too_big_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+too_big_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int32_t *flow[NB_FLOWS];
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &flow[0], &flow[1], &flow[2]);
     for( int i = 0; i < NB_FLOWS; i++ ) flow[i][0] = HOST_MARK + i;
     ran_on_host = 1;

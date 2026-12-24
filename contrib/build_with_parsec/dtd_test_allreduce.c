@@ -49,9 +49,9 @@ static int TILE_FULL;
 
 int
 fill_data( parsec_execution_stream_t    *es,
-           parsec_task_t *this_task )
+           parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int scalar;
     int rank;
@@ -68,9 +68,9 @@ fill_data( parsec_execution_stream_t    *es,
 
 int
 reduce_accumulate( parsec_execution_stream_t    *es,
-                   parsec_task_t *this_task )
+                   parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int *second_data;
 
@@ -85,9 +85,9 @@ reduce_accumulate( parsec_execution_stream_t    *es,
 
 int
 bcast_recv( parsec_execution_stream_t    *es,
-            parsec_task_t *this_task )
+            parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int *second_data;
 

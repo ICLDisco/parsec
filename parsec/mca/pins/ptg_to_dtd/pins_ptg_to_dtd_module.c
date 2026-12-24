@@ -197,7 +197,7 @@ testing_hook_of_dtd_task(parsec_execution_stream_t *es,
      * Check to see which interface, if it is the PTG inserting task in DTD then
      * this condition will be true
      */
-    rc = ((parsec_dtd_task_class_t *)(dtd_task->super.task_class))->cpu_func_ptr(es, orig_task);
+    rc = __dtd_taskpool->actual_hook[orig_task->task_class->task_class_id].hook(es, orig_task);
     if(rc == PARSEC_HOOK_RETURN_DONE) {
         /* Completing the orig task */
         dtd_task->orig_task = NULL;
@@ -276,7 +276,7 @@ data_lookup_ptg_to_dtd_task(parsec_execution_stream_t *es,
  */
 static void
 parsec_dtd_taskpool_insert_task_ptg_to_dtd( parsec_dtd_taskpool_t  *dtd_tp,
-                              parsec_dtd_funcptr_t *fpointer, parsec_task_t *orig_task,
+                              parsec_hook_t *fpointer, parsec_task_t *orig_task,
                               char *name_of_kernel, parsec_dtd_task_param_ptg_to_dtd_t *current_paramm, int count_of_params )
 {
     parsec_taskpool_t *parsec_tp = (parsec_taskpool_t *)dtd_tp;
@@ -310,7 +310,8 @@ parsec_dtd_taskpool_insert_task_ptg_to_dtd( parsec_dtd_taskpool_t  *dtd_tp,
         }
         tc = (parsec_task_class_t*)parsec_dtd_create_task_classv( name_of_kernel,
                                                                   count_of_params, params);
-        parsec_dtd_task_class_add_chore(&dtd_tp->super, tc, PARSEC_DEV_CPU, fpointer);
+        /* The CPU chore is replaced right away by one calling the PTG hook of orig_task */
+        parsec_dtd_task_class_add_chore(&dtd_tp->super, tc, PARSEC_DEV_CPU, NULL);
         free(params);
 
         __parsec_chore_t *incarnations = (__parsec_chore_t *)tc->incarnations;

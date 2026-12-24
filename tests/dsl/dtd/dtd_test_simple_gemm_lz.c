@@ -87,9 +87,10 @@ static unsigned long long int Rnd64_jump(unsigned long long int n, unsigned long
     return ran;
 }
 
-int initialize_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
+int initialize_tile(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                    parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     double *data;
     int i, j, mb, nb, m, n, M, ld;
     unsigned int seed;
@@ -190,8 +191,9 @@ int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 #if defined(HAVE_BLAS)
 int gemm_kernel_cpu(parsec_execution_stream_t *es,
-                    parsec_task_t *this_task)
+                    parsec_task_t *this_task, parsec_body_args_t *args)
 {
+    (void)args;
     double *A, *B, *C;
     int m, n, k, mb, nb, kb;
     double alpha = 1.0;

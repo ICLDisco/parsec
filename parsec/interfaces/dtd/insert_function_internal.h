@@ -342,7 +342,6 @@ struct parsec_dtd_task_class_s {
     int8_t                     count_of_params;
     int                        ref_count;
     parsec_dtd_param_t        *params;
-    parsec_hook_t             *cpu_func_ptr;       /**< The GPU chores keep their body in the incarnation */
     int8_t                     atomic_write_fence; /**< prologue or epilogue of an ATOMIC_WRITE run */
     int8_t                     ordering_only;      /**< takes its data INOUT to order the other tasks, see
                                                     *   parsec_dtd_is_ordering_only() */
@@ -576,10 +575,12 @@ parsec_dtd_is_ordering_only(const parsec_dtd_task_class_t *dtd_tc)
 
 /* Bodies of the fences of an ATOMIC_WRITE run */
 int
-parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_t *this_task);
+parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                      parsec_body_args_t *args);
 
 int
-parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_t *this_task);
+parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                      parsec_body_args_t *args);
 
 /* Is this the task class of a prologue or an epilogue? */
 static inline int

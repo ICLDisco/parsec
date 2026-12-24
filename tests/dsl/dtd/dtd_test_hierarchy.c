@@ -34,7 +34,7 @@ static int TILE_FULL = 0;
 
 int
 test_task( parsec_execution_stream_t *es,
-           parsec_task_t *this_task )
+           parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int amount_of_work, i, j, bla;
     parsec_dtd_unpack_args( this_task, &amount_of_work);
@@ -47,14 +47,14 @@ test_task( parsec_execution_stream_t *es,
         }
     }
     count++;
-    (void)es;
+    (void)es; (void)args;
     (void)bla;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 int
 test_task_generator( parsec_execution_stream_t *es,
-                     parsec_task_t *this_task )
+                     parsec_task_t *this_task, parsec_body_args_t *args)
 {
     parsec_tiled_matrix_t *dcB, *tmp;
     int rc, amount = 0, nb, nt;
@@ -93,7 +93,7 @@ test_task_generator( parsec_execution_stream_t *es,
 
     count++;
 
-    (void)es;
+    (void)es; (void)args;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

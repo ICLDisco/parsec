@@ -50,20 +50,22 @@ extern void dtd_test_cpu_writer_after_gpu_add_one(int *dev_data, int nb, void *s
 static int TILE_FULL;
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && defined(PARSEC_HAVE_CU_COMPILER)
-static int cpu_add_one(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_add_one(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                       parsec_body_args_t *args)
 {
     int on_rank, nb, *data;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &on_rank, &nb, &data);
     for( int i = 0; i < nb; i++ ) data[i] += 1;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 /* The writers of a PARSEC_ATOMIC_WRITE run share the copy and may run at the same time */
-static int cpu_atomic_add_one(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_atomic_add_one(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                              parsec_body_args_t *args)
 {
     int on_rank, nb, *data;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &on_rank, &nb, &data);
     for( int i = 0; i < nb; i++ ) (void)parsec_atomic_fetch_inc_int32((volatile int32_t *)&data[i]);
     return PARSEC_HOOK_RETURN_DONE;

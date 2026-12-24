@@ -135,9 +135,10 @@ int cuda_memset_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-int memset_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task)
+int memset_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                   parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int rank;
     int nb;
@@ -292,9 +293,10 @@ int test_cuda_memset(int world, int myrank, parsec_context_t *parsec_context, in
     return error_count;
 }
 
-int read_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task)
+int read_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                 parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     unsigned int *data;
     int rank, i, mt, nb, expect_memset;
 
@@ -435,9 +437,9 @@ int test_cuda_memset_and_read(int world, int myrank, parsec_context_t *parsec_co
 }
 
 int write_task_fn(parsec_execution_stream_t *es,
-                  parsec_task_t *this_task)
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     unsigned int *data;
     int nb, rank, i, mt;
 

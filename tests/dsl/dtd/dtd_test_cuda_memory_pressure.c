@@ -78,9 +78,9 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-cpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *written, *first, *second;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &first, &second, &salt);
@@ -90,9 +90,9 @@ cpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     uint32_t *written;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &salt);

@@ -758,7 +758,6 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
     (*incarnations)[0].type = PARSEC_DEV_CPU;
     (*incarnations)[0].flags = PARSEC_CHORE_FLAG_NONE;
     (*incarnations)[0].hook = parsec_dtd_data_flush_sndrcv;
-    data_flush_tc->cpu_func_ptr = parsec_dtd_data_flush_sndrcv;
     data_flush_tc->ordering_only = 1;
     (*incarnations)[1].type = PARSEC_DEV_NONE;
     (*incarnations)[1].flags = PARSEC_CHORE_FLAG_NONE;
@@ -3211,10 +3210,12 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
 {
     parsec_dtd_task_t *dtd_task = (parsec_dtd_task_t *)this_task;
     parsec_dtd_task_class_t *dtd_tc = (parsec_dtd_task_class_t*)this_task->task_class;
+    parsec_body_t *body = dtd_tc->super.incarnations[this_task->selected_chore].body;
+    parsec_body_args_t args = { .flags = 0 };
 
     /* The tasks that only order the others touch no data: no version bump, no ownership change */
     if( parsec_dtd_is_ordering_only(dtd_tc) ) {
-        return dtd_tc->cpu_func_ptr(es, this_task);
+        return body(es, this_task, &args);
     }
 
     for(int i = 0; i < dtd_tc->super.nb_flows; i++) {
@@ -3239,7 +3240,7 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
             }
         }
     }
-    return dtd_tc->cpu_func_ptr(es, this_task);
+    return body(es, this_task, &args);
 }
 
 static inline int
@@ -3287,7 +3288,7 @@ parsec_dtd_taskpool_supports_device_type(parsec_taskpool_t *tp,
 int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
                                     parsec_task_class_t *tc,
                                     int device_type,
-                                    void *function)
+                                    parsec_body_t *function)
 {
     int i;
 
@@ -3333,15 +3334,8 @@ int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
     incarnations[i].type = device_type;
     incarnations[i].flags = PARSEC_CHORE_FLAG_NONE;
     incarnations[i].evaluate = parsec_dtd_atomic_write_evaluate_chore;
-    if( PARSEC_DEV_IS_GPU(device_type) ) {
-        incarnations[i].hook = parsec_dtd_gpu_task_submit;
-        incarnations[i].body = (parsec_body_t*)function;
-    }
-    else {
-        dtd_tc->cpu_func_ptr = function;
-        incarnations[i].hook = parsec_dtd_cpu_task_submit;
-        incarnations[i].body = NULL;
-    }
+    incarnations[i].hook = PARSEC_DEV_IS_GPU(device_type) ? parsec_dtd_gpu_task_submit : parsec_dtd_cpu_task_submit;
+    incarnations[i].body = function;
     incarnations[i].stage_in = NULL;
     incarnations[i].stage_out = NULL;
     if (i + 1 < PARSEC_DEV_MAX_NB_TYPE) {
@@ -3383,8 +3377,8 @@ parsec_dtd_destroy_task_class(parsec_dtd_taskpool_t *dtd_tp, parsec_task_class_t
      * a cached direct-insert class. Remove a cache entry only when it points back
      * to the task class being destroyed.
      */
-    if( NULL != dtd_tc->cpu_func_ptr ) {
-        parsec_dtd_remove_task_class_if_cached(dtd_tp, tc, (uintptr_t)dtd_tc->cpu_func_ptr);
+    if( parsec_dtd_data_flush_sndrcv == tc->incarnations[0].hook ) {
+        parsec_dtd_remove_task_class_if_cached(dtd_tp, tc, (uintptr_t)parsec_dtd_data_flush_sndrcv);
     }
     for( int i = 0; PARSEC_DEV_NONE != (tc->incarnations[i].type & PARSEC_DEV_ANY_TYPE); i++ ) {
         if( NULL != tc->incarnations[i].body ) {
@@ -3774,11 +3768,12 @@ parsec_dtd_set_params_of_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *t
  *
  * @ingroup DTD_INTERFACE_INTERNAL
  */
-int
-fake_first_out_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+parsec_hook_return_t
+fake_first_out_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
     (void)es;
     (void)this_task;
+    (void)args;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -4178,7 +4173,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
 
 static inline parsec_task_t *
 __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
-                                  void *fpointer, int32_t priority, int32_t device_type,
+                                  parsec_body_t *fpointer, int32_t priority, int32_t device_type,
                                   const char *name_of_kernel, parsec_task_class_t *tc, va_list args)
 {
     parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
@@ -4346,25 +4341,17 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
             incarnations[0].type = device_type;
             incarnations[0].flags = PARSEC_CHORE_FLAG_NONE;
             incarnations[0].evaluate = parsec_dtd_atomic_write_evaluate_chore;
-            if( PARSEC_DEV_IS_GPU(device_type) ) {
-                /* GPU variants need the DTD-to-device-task submit wrapper. */
-                incarnations[0].hook = parsec_dtd_gpu_task_submit;
-                incarnations[0].body = (parsec_body_t*)fpointer;
-            }
-            else if( (parsec_dtd_funcptr_t *)fake_first_out_body == fpointer ) {
-                /* A placeholder for what the tile went through before: it takes nothing */
-                incarnations[0].hook = fpointer;
-                dtd_tc->cpu_func_ptr = fpointer;
-                dtd_tc->ordering_only = 1;
-            }
-            else {
-                /* As for a chore added with parsec_dtd_task_class_add_chore(): the
-                 * submit takes the ownership of what the task writes back from a
-                 * GPU before the user function runs, or the next GPU task keeps
-                 * its old copy; it also bumps the version of an ATOMIC_WRITE flow. */
-                incarnations[0].hook = parsec_dtd_cpu_task_submit;
-                dtd_tc->cpu_func_ptr = fpointer;
-            }
+            /* As for a chore added with parsec_dtd_task_class_add_chore(): on
+             * the CPU, the submit takes the ownership of what the task writes
+             * back from a GPU before the user function runs, or the next GPU
+             * task keeps its old copy; it also bumps the version of an
+             * ATOMIC_WRITE flow. */
+            incarnations[0].hook = PARSEC_DEV_IS_GPU(device_type) ? parsec_dtd_gpu_task_submit : parsec_dtd_cpu_task_submit;
+            incarnations[0].body = fpointer;
+            incarnations[0].stage_in = NULL;
+            incarnations[0].stage_out = NULL;
+            /* A placeholder for what the tile went through before: it takes nothing */
+            dtd_tc->ordering_only = (fake_first_out_body == fpointer);
             incarnations[1].type = PARSEC_DEV_NONE;
             incarnations[1].flags = PARSEC_CHORE_FLAG_NONE;
             incarnations[1].hook = NULL;
@@ -4503,7 +4490,7 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
  */
 void
 parsec_dtd_insert_task(parsec_taskpool_t *tp,
-                       parsec_dtd_funcptr_t *fpointer, int priority,
+                       parsec_body_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...)
 {
@@ -4543,7 +4530,7 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
 
 parsec_task_t *
 parsec_dtd_create_task(parsec_taskpool_t *tp,
-                       parsec_dtd_funcptr_t *fpointer, int priority,
+                       parsec_body_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...)
 {

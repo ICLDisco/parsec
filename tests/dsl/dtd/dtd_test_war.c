@@ -30,9 +30,9 @@ static int TILE_FULL;
 
 int
 call_to_kernel_type_read( parsec_execution_stream_t *es,
-                          parsec_task_t *this_task )
+                          parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     int *data;
 
     parsec_dtd_unpack_args(this_task, &data);
@@ -48,9 +48,9 @@ call_to_kernel_type_read( parsec_execution_stream_t *es,
 
 int
 call_to_kernel_type_write( parsec_execution_stream_t    *es,
-                           parsec_task_t *this_task )
+                           parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
 
     parsec_dtd_unpack_args(this_task, &data);

@@ -52,10 +52,11 @@ typedef struct {
 
 static observation_t observed[NB_TASKS];
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     double *host_array;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = 0;
     return PARSEC_HOOK_RETURN_DONE;

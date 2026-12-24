@@ -66,9 +66,9 @@ typedef enum {
 
 int
 task_rank_0( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+             parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
 
     parsec_dtd_unpack_args(this_task, &data);
@@ -79,9 +79,9 @@ task_rank_0( parsec_execution_stream_t *es,
 
 int
 task_rank_0_multi( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
+                   parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data, *second_data;
 
     parsec_dtd_unpack_args(this_task, &data, &second_data);
@@ -93,9 +93,9 @@ task_rank_0_multi( parsec_execution_stream_t *es,
 
 int
 task_rank_1( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+             parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int *second_data;
     int expected;
@@ -113,9 +113,9 @@ task_rank_1( parsec_execution_stream_t *es,
 
 int
 task_rank_1_multi( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
+                   parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data, *second_data, *own_data;
     int expected, expected_second;
 
@@ -135,9 +135,9 @@ task_rank_1_multi( parsec_execution_stream_t *es,
  * sent must not see this. */
 int
 task_writer( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+             parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data, *own_data;
 
     parsec_dtd_unpack_args(this_task, &data, &own_data);

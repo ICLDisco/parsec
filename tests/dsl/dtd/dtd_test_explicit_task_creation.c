@@ -34,7 +34,7 @@ void *ref_check;
 
 int
 call_to_kernel_type_write( parsec_execution_stream_t    *es,
-                           parsec_task_t *this_task )
+                           parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int data1, data2;
     double data3;
@@ -53,7 +53,7 @@ call_to_kernel_type_write( parsec_execution_stream_t    *es,
     assert(*data5 == 30);
     assert(ref == ref_check);
 
-    (void)es;
+    (void)es; (void)args;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

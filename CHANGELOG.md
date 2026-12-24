@@ -50,11 +50,16 @@ Unreleased
 
  - GPU: worker threads now handle eligible accelerator task completions by
    default. Set `--mca device_shift_completion 0` to restore the previous default.
- - A GPU chore of DTD, given to `parsec_dtd_task_class_add_chore()` or to
-   `parsec_dtd_insert_task()`, is a `parsec_body_t` that the device calls once
-   the data is on it, instead of a submit function taking the device, the GPU
-   task and the stream. Each GPU type of a task class keeps its own: a CUDA
-   and a HIP chore no longer overwrite each other.
+ - Every chore of DTD, given to `parsec_dtd_task_class_add_chore()`,
+   `parsec_dtd_insert_task()` or `parsec_dtd_create_task()`, is a
+   `parsec_body_t`. A CPU function takes the `parsec_body_args_t *` as third
+   argument, with no member set, and `parsec_dtd_funcptr_t` is gone. A GPU
+   chore is called by the device once the data is on it, instead of being a
+   submit function taking the device, the GPU task and the stream. Each GPU
+   type of a task class keeps its own: a CUDA and a HIP chore no longer
+   overwrite each other.
+ - `parsec_body_t` and `parsec_body_args_t` are declared in
+   `parsec/runtime.h`, with the rest of the public API.
 
 ### Deprecated
 

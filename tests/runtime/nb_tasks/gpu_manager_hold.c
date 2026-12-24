@@ -76,7 +76,7 @@ quick_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
            parsec_body_args_t *args)
 {
     parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    (void)es;
+    (void)es; (void)this_task;
     if( ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream == spin_stream ) {
         same_stream = 1;
         vstate[1] = 1;

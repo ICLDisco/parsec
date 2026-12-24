@@ -173,12 +173,13 @@ Task bodies recover parameters in insertion order:
 
 ```c
 parsec_hook_return_t
-scale_cpu(parsec_execution_stream_t *es, parsec_task_t *this_task)
+scale_cpu(parsec_execution_stream_t *es, parsec_task_t *this_task,
+          parsec_body_args_t *args)
 {
     double *A;
     double alpha;
 
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &A, &alpha);
 
     /* compute */
@@ -368,38 +369,39 @@ a single point. Run the benchmark with a task count and a repetition count
 CPU and CUDA Incarnations
 -------------------------
 
-CPU chores use the DTD CPU function signature:
+Every chore is a `parsec_body_t`, whatever its device. A CPU chore gets no
+member of its `parsec_body_args_t` set:
 
 ```c
 parsec_hook_return_t
-scale_cpu(parsec_execution_stream_t *es, parsec_task_t *this_task)
+scale_cpu(parsec_execution_stream_t *es, parsec_task_t *this_task,
+          parsec_body_args_t *args)
 {
     double *A;
     double alpha;
 
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &A, &alpha);
     return PARSEC_HOOK_RETURN_DONE;
 }
 ```
 
-CUDA chores use the GPU task wrapper types, but unpack their arguments exactly
-like a CPU chore:
+A CUDA chore finds the device and the stream in `args->gpu`, and unpacks its
+arguments exactly like a CPU chore:
 
 ```c
-int
-scale_cuda(parsec_device_gpu_module_t *gpu_device,
-           parsec_gpu_task_t *gpu_task,
-           parsec_gpu_exec_stream_t *gpu_stream)
+parsec_hook_return_t
+scale_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+           parsec_body_args_t *args)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)args->gpu.stream;
     double *A_dev;
     double alpha;
 
-    (void)gpu_device;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &A_dev, &alpha);
 
-    /* launch CUDA work on gpu_stream */
+    /* launch CUDA work on cuda_stream->cuda_stream */
 
     return PARSEC_HOOK_RETURN_DONE;
 }

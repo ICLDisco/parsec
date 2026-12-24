@@ -57,10 +57,11 @@
 static int ints_per_tile = DEFAULT_INTS_PER_TILE;
 static int32_t count_read, count_after_second, count_before_first;
 
-static int read_kernel(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_kernel(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                       parsec_body_args_t *args)
 {
     int where, *data, after = 0, before = 0;
-    (void)es;
+    (void)es; (void)args;
 
     parsec_dtd_unpack_args(this_task, &where, &data);
     for( int i = 0; i < ints_per_tile; i++ ) {

@@ -40,10 +40,10 @@
 /* Task that prints "Hello World" */
 int
 task_hello_world( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int i;
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
 
     parsec_dtd_unpack_args( this_task, &i);
     printf("Hello World %d/%d\n",
@@ -55,10 +55,10 @@ task_hello_world( parsec_execution_stream_t *es,
 /* Task that inserts task to print "Hello World" */
 int
 task_to_insert_task_hello_world( parsec_execution_stream_t *es,
-                                 parsec_task_t *this_task )
+                                 parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int i, n, how_many = 5;
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     parsec_taskpool_t *dtd_tp = this_task->taskpool;
 
     parsec_dtd_unpack_args( this_task, &n);

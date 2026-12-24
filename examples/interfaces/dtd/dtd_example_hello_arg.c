@@ -33,10 +33,10 @@
 /* Task that prints "Hello World" */
 int
 task_hello_world( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int i;
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     parsec_dtd_unpack_args( this_task, &i);
     printf("Hello World my index is: %d\n", i);
 

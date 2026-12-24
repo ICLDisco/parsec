@@ -110,28 +110,31 @@ static void do_the_read_end(const int *values, int array_index, int iteration)
     (void)parsec_atomic_fetch_inc_int32(&nb_readers_run);
 }
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     int *array, exec_rank, array_index, iteration, hold_us;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &array, &array_index, &iteration, &hold_us);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) array[elem] = 0;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int write_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int write_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                         parsec_body_args_t *args)
 {
     int *array, exec_rank, array_index, iteration, hold_us;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &array, &array_index, &iteration, &hold_us);
     do_the_write(array, array, array_index, iteration);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     int *array, exec_rank, array_index, iteration, hold_us;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &exec_rank, &array, &array_index, &iteration, &hold_us);
     do_the_read_begin(array, array_index, iteration);
     usleep(hold_us);

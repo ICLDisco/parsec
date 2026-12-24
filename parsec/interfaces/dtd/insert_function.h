@@ -195,13 +195,12 @@ typedef struct parsec_dtd_taskpool_s     parsec_dtd_taskpool_t;
 #define PARSEC_DTD_MAX_PARAMS 64
 
 /**
- * Function pointer typeof  kernel pointer passed as parameter to insert_function().
- * This is the prototype of the function in which the actual operations of each task
- * is implemented by the User. The actual computation will be performed in functions
- * having this prototype.
+ * The function a DTD task runs, on any device, is a parsec_body_t:
  * 1. parsec_execution_stream_t *
  * 2. parsec_task_t * -> this gives access to the actual task the User inserted
  *                                    using this interface.
+ * 3. parsec_body_args_t * -> what the runtime gives beyond them; nothing on the
+ *                            CPU, the device and the stream in args->gpu on a GPU.
  * This function should return one of the following:
  *  PARSEC_HOOK_RETURN_DONE    : This execution succeeded
  *  PARSEC_HOOK_RETURN_AGAIN   : Reschedule later
@@ -212,8 +211,6 @@ typedef struct parsec_dtd_taskpool_s     parsec_dtd_taskpool_t;
  *  PARSEC_HOOK_RETURN_ERROR   : Some other major error happened
  *
  */
-typedef parsec_hook_return_t (parsec_dtd_funcptr_t)(parsec_execution_stream_t *, parsec_task_t *);
-
 /**
  * This function is used to retrieve the parameters passed during insertion of a
  * task. The unpacked outputs must be passed in the same order as the insertion
@@ -358,14 +355,13 @@ parsec_dtd_tile_t * parsec_dtd_tile_new(parsec_taskpool_t *dtd_tp, int rank);
  * For direct insertion, `device_type` must name exactly one concrete CPU/GPU
  * device type supported by the taskpool. Device masks are only accepted by
  * `parsec_dtd_insert_task_with_task_class()`, where they select among concrete
- * chores already registered on the task class. For a GPU device type,
- * `fpointer` is a parsec_body_t cast to parsec_dtd_funcptr_t, see
- * parsec_dtd_task_class_add_chore().
+ * chores already registered on the task class. `fpointer` is called as
+ * described in parsec_dtd_task_class_add_chore().
  *
  */
 void
 parsec_dtd_insert_task(parsec_taskpool_t  *tp,
-                       parsec_dtd_funcptr_t *fpointer, int priority,
+                       parsec_body_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...);
 
@@ -426,7 +422,7 @@ parsec_dtd_task_flow_ptr(const parsec_task_t *this_task, int flow_index);
  */
 parsec_task_t *
 parsec_dtd_create_task(parsec_taskpool_t  *tp,
-                       parsec_dtd_funcptr_t *fpointer, int priority,
+                       parsec_body_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...);
 
@@ -526,14 +522,14 @@ parsec_dtd_task_class_release(parsec_taskpool_t *tp, parsec_task_class_t *tc );
  * must be available in the taskpool. Device masks are task-insertion filters,
  * not chore definitions.
  *
- * `function` is a parsec_dtd_funcptr_t for the CPU, and a parsec_body_t for a
- * GPU, which the device calls once the data is on it with the device and the
- * stream in args->gpu. Each GPU type has its own.
+ * `function` is called with no member of its arguments set on the CPU. On a
+ * GPU the device calls it once the data is on it, with the device and the
+ * stream in args->gpu; each GPU type has its own.
  */
 int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
                                     parsec_task_class_t *tc,
                                     int device_type,
-                                    void *function);
+                                    parsec_body_t *function);
 
 /**
  * Insert a task using an explicit task class.

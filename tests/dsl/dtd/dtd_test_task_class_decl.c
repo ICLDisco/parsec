@@ -77,9 +77,9 @@ mixed_check(const char *style, int32_t expected_x, char c, short s, const twelve
 
 /* Style 1: in place. */
 static int
-mixed_in_place(parsec_execution_stream_t *es, parsec_task_t *this_task)
+mixed_in_place(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     const mixed_values_t *v = mixed_values(this_task);
     mixed_flows_t         f = mixed_flows(this_task);
 
@@ -90,9 +90,9 @@ mixed_in_place(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* Style 2: one struct. */
 static int
-mixed_struct(parsec_execution_stream_t *es, parsec_task_t *this_task)
+mixed_struct(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     mixed_body_t task;
     mixed_unpack(this_task, &task);
 
@@ -104,9 +104,9 @@ mixed_struct(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* Style 3: bare locals. */
 static int
-mixed_locals(parsec_execution_stream_t *es, parsec_task_t *this_task)
+mixed_locals(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     PARSEC_DTD_UNPACK_LOCALS(mixed, MIXED_PARAMS, this_task);
 
     mixed_check("locals", 102, c, s, &twelve, d, x, scratch, &ref, last);
@@ -116,9 +116,10 @@ mixed_locals(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* The declared sizes are the true ones, so a hand-written reader works too. */
 static int
-mixed_unpack_args(parsec_execution_stream_t *es, parsec_task_t *this_task)
+mixed_unpack_args(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                  parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     char c, last;
     short s;
     twelve_t twelve;
@@ -144,9 +145,9 @@ PARSEC_DTD_DECLARE_TASK_CLASS(scratch_only, SCRATCH_ONLY_PARAMS);
 PARSEC_DTD_DECLARE_TASK_CLASS(nothing, NOTHING_PARAMS);
 
 static int
-flows_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+flows_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     flows_only_flows_t f = flows_only_flows(this_task);
     CHECK(NULL == flows_only_values(this_task), "a class with no by-value parameter has no value block");
     *f.a += 10;
@@ -154,9 +155,10 @@ flows_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-scratch_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+scratch_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                  parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     scratch_only_body_t task;
     scratch_only_unpack(this_task, &task);
     CHECK(NULL != task.s, "scratch");
@@ -164,9 +166,9 @@ scratch_only_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-nothing_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+nothing_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)args; (void)this_task;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -183,9 +185,9 @@ typedef enum { RANK_ENUM_FIRST = 0 } rank_enum_t;
 PARSEC_DTD_DECLARE_TASK_CLASS(placed, PLACED_PARAMS);
 
 static int
-placed_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+placed_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     const placed_values_t *v = placed_values(this_task);
     placed_flows_t         f = placed_flows(this_task);
     rank_enum_t where;
@@ -204,9 +206,9 @@ placed_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
 /* The runtime's layout without the generated interface: every by-value
  * parameter starts on a pointer boundary, however small the one before it. */
 static int
-plain_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+plain_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     char a, e;
     short b;
     double c;

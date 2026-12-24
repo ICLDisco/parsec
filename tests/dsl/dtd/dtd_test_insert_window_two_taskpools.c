@@ -27,10 +27,10 @@
 static volatile int32_t ran[2] = { 0, 0 };
 
 static int
-count_task( parsec_execution_stream_t *es, parsec_task_t *this_task )
+count_task( parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
     int which;
-    (void)es;
+    (void)es; (void)args;
 
     parsec_dtd_unpack_args(this_task, &which);
     (void)parsec_atomic_fetch_inc_int32(&ran[which]);

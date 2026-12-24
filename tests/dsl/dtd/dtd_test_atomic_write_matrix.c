@@ -101,9 +101,9 @@ count_mismatches(const shared_t *shared, int expected_counter, int expected_slot
 
 /* INOUT on the CPU: start from a known state */
 static int
-task_init(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     shared_t *shared;
 
     parsec_dtd_unpack_args(this_task, &shared);
@@ -113,9 +113,10 @@ task_init(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* ATOMIC_WRITE on the CPU */
 static int
-task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     shared_t *shared;
     int slot;
 
@@ -149,9 +150,9 @@ task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* INPUT or INOUT on the CPU: check everything the run did, and the INOUT leaves its marker */
 static int
-task_cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     shared_t *shared;
     int expected_counter, expected_slots, set_marker;
 

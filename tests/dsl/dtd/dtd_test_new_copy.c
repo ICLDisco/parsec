@@ -68,11 +68,12 @@ static void counting_free(void *ptr)
 }
 
 /* A new tile that a task writes: data[i] = scale * i */
-static int cpu_fill(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_fill(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                    parsec_body_args_t *args)
 {
     int rank, nb, scale;
     int *data;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &rank, &data, &nb, &scale);
 
     if( verbose )
@@ -83,11 +84,12 @@ static int cpu_fill(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 /* A new tile that a task writes from the content of another one */
-static int cpu_derive(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_derive(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
     int rank, nb, scale;
     int *src, *dst;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &rank, &src, &dst, &nb, &scale);
 
     if( verbose )
@@ -138,11 +140,12 @@ static int cuda_derive(parsec_execution_stream_t *es, parsec_task_t *this_task,
 #endif
 
 /* Reads both tiles, on a process that did not write them */
-static int cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                     parsec_body_args_t *args)
 {
     int rank, nb, idx;
     int *written, *derived;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &rank, &written, &derived, &nb, &idx);
 
     (void)parsec_atomic_fetch_inc_int32(&nb_checked);

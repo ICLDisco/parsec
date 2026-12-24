@@ -88,8 +88,10 @@ static int a_complete(parsec_taskpool_t *tp, void *data)
 }
 
 /* C's task: what has run before it, and is anything hidden in the private slot? */
-static parsec_hook_return_t check_c(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static parsec_hook_return_t check_c(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                    parsec_body_args_t *args)
 {
+    (void)args;
     (void)this_task;
     a_ran_before_c = ran_a;
     callback_ran_before_c = callback_ran;

@@ -55,21 +55,23 @@
 static int TILE_FULL;
 static double final_values[NB_ARRAYS];
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     double *host_array;
     int array_index;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &host_array, &array_index);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = array_index;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
     double *host_array;
     int array_index;
-    (void)es;
+    (void)es; (void)args;
     parsec_dtd_unpack_args(this_task, &host_array, &array_index);
     final_values[array_index] = host_array[0];
     return PARSEC_HOOK_RETURN_DONE;

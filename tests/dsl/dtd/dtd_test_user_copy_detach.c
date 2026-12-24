@@ -45,10 +45,11 @@ static int cuda_busy(parsec_execution_stream_t *es, parsec_task_t *this_task,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task)
+static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task,
+                    parsec_body_args_t *args)
 {
     int *value;
-    (void)stream;
+    (void)stream; (void)args;
     parsec_dtd_unpack_args(task, &value);
     cpu_observed = *value;
     return PARSEC_HOOK_RETURN_DONE;

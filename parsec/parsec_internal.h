@@ -448,15 +448,6 @@ int parsec_update_deps_with_counter_count_task(parsec_taskpool_t *tp,
                                                const parsec_flow_t* PARSEC_RESTRICT origin_flow,
                                                const parsec_flow_t* PARSEC_RESTRICT dest_flow);
 
-struct parsec_gpu_task_s;
-typedef struct parsec_gpu_task_s parsec_gpu_task_t;
-
-struct parsec_gpu_exec_stream_s;
-typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
-
-struct parsec_device_gpu_module_s;
-typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
-
 /* Function type to transfer data to the GPU device.
  * Transfer the flow_span bytes of every flow in flow_mask from the source
  * copy selected by the device to task->data[i].data_out.
@@ -480,39 +471,6 @@ typedef int (parsec_stage_in_function_t)(parsec_gpu_task_t        *gtask,
 typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
                                           uint32_t                  flow_mask,
                                           parsec_gpu_exec_stream_t *gpu_stream);
-
-/**
- * The members of a parsec_body_args_t that are set, one bit per member of its
- * union. A body called with none of them set gets nothing beyond the
- * execution stream and the task, as the CPU and recursive ones are today.
- */
-#define PARSEC_BODY_ARGS_GPU                    0x01
-
-/**
- * What the runtime gives a body beyond the execution stream and the task, and
- * what the body hands back. It is built for each call, and is only valid
- * during that call.
- */
-typedef struct parsec_body_args_s {
-    const uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
-    union {
-        struct {
-            parsec_device_gpu_module_t *const device;    /**< The device the task runs on */
-            parsec_gpu_exec_stream_t   *const stream;    /**< The stream to submit the work to */
-            parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the body has no other use for it */
-            uint32_t                    pushout;         /**< The flows, by index, whose data goes back to the host
-                                                          *   once the body has run. The runtime sets the ones it
-                                                          *   knows of, the body may add others. */
-        } gpu;
-    };
-} parsec_body_args_t;
-
-/**
- * An incarnation given by parsec_taskpool_add_incarnation(), with the same
- * signature for every device type. It returns what a BODY returns.
- */
-typedef parsec_hook_return_t (parsec_body_t)(struct parsec_execution_stream_s *es, parsec_task_t *task,
-                                             parsec_body_args_t *args);
 
 #define PARSEC_CHORE_FLAG_NONE                  0x00
 #define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01

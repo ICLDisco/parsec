@@ -90,9 +90,9 @@ check_all(const char *who, int rank, int i, const double *data, int n, double ex
 }
 
 static int
-write_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
+write_tile(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int rank, i, n;
     double *data;
 
@@ -103,9 +103,10 @@ write_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-owner_modify_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
+owner_modify_tile(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                  parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int rank, i, n;
     double *data;
 
@@ -118,9 +119,9 @@ owner_modify_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-slow_read_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
+slow_read_tile(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int rank, i, n;
     double *data;
 

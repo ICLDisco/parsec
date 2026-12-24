@@ -42,9 +42,9 @@ static int request_pushout = 0;
 #define NLOOP 8
 
 int cpu_ping( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int rank;
     int nb;
@@ -60,9 +60,9 @@ int cpu_ping( parsec_execution_stream_t *es,
 }
 
 int cpu_pong( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int rank, idx;
     parsec_dtd_unpack_args(this_task, &rank, &data, &idx);

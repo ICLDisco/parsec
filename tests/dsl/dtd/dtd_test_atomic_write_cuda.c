@@ -74,9 +74,9 @@ report_error(const char *format, ...)
 
 /* INOUT on the host: start from a known state */
 static int
-task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     shared_t *shared;
 
     parsec_dtd_unpack_args(this_task, &shared);

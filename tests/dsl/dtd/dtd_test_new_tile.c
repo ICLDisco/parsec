@@ -45,9 +45,9 @@ static int64_t first_tc_time_estimate(const parsec_task_t *task, parsec_device_m
 }
 
 int cpu_set_to_i( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task )
+                  parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int rank, idx, nb;
     parsec_dtd_unpack_args(this_task, &rank, &data, &nb, &idx);
@@ -99,9 +99,9 @@ static int64_t second_tc_time_estimate(const parsec_task_t *task, parsec_device_
 }
 
 int cpu_multiply_by_2( parsec_execution_stream_t *es,
-                       parsec_task_t *this_task )
+                       parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int nb, idx;
     parsec_dtd_unpack_args(this_task, &data, &nb, &idx);
@@ -157,9 +157,9 @@ static int64_t third_tc_time_estimate(const parsec_task_t *task, parsec_device_m
 }
 
 int cpu_accumulate( parsec_execution_stream_t *es,
-                    parsec_task_t *this_task )
+                    parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *data;
     int nb, idx;
     int32_t *acc, lacc, **gpu_accs;
@@ -212,9 +212,9 @@ int cuda_accumulate(parsec_execution_stream_t *es, parsec_task_t *this_task,
 #endif
 
 int cpu_reduce( parsec_execution_stream_t *es,
-                parsec_task_t *this_task )
+                parsec_task_t *this_task, parsec_body_args_t *args)
 {
-    (void)es;
+    (void)es; (void)args;
     int *dst_data;
     int *src_data;
     int nb, r, t, lacc;
