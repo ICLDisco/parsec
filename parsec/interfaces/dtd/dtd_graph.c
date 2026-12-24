@@ -1262,7 +1262,7 @@ parsec_dtd_graph_iterate_stand_in(parsec_execution_stream_t *es, parsec_dtd_task
 /* What a task of this rank sends when it completes: for each flow, one activation that goes to all
  * the ranks that wait for the data, the way a regular task does. It counts the activation among the
  * readers of the data, which keeps a writer that follows locally from overwriting it before it
- * has left, so it must be done before the successors are scheduled. */
+ * has left, so it must be done before the successors are released. */
 static void
 graph_send_data(parsec_execution_stream_t *es, const parsec_dtd_graph_t *graph, parsec_dtd_task_t *task)
 {
@@ -1377,6 +1377,17 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
     const int32_t end_edge = graph->successor_start[task_index + 1];
     parsec_list_item_t *ready_ring = NULL;
 
+#if defined(DISTRIBUTED)
+    /* The activation counts itself among the readers of the data, and has to be one before the
+     * first successor is released, not only before one is scheduled: the thread that releases the
+     * last dependency of a successor is the one that schedules it, and it need not be this one.
+     * A writer that follows the readers of this data could otherwise start while this thread is
+     * still on its way to the activation, and overwrite what is yet to be sent. */
+    if( UINT32_MAX == flow_mask ) {
+        graph_send_data(es, graph, task);
+    }
+#endif
+
     /* An output that several tasks take is pinned once for all of them, before any of them can
      * see it (see graph_pin_copy_many()). */
     if( graph->task_info[task_index].has_fanout ) {
@@ -1435,11 +1446,6 @@ graph_release_successors(parsec_execution_stream_t *es, parsec_dtd_task_t *task,
             ready_ring = (NULL == ready_ring) ? item : parsec_list_item_ring_push(ready_ring, item);
         }
     }
-#if defined(DISTRIBUTED)
-    if( UINT32_MAX == flow_mask ) {
-        graph_send_data(es, graph, task);
-    }
-#endif
     if( NULL != ready_ring ) {
         if( NULL == es->scheduler_object ) {
             /* The communication thread, which has no scheduler of its own: the tasks go to the
