@@ -509,10 +509,9 @@ int parsec_mca_device_init(parsec_context_t* context)
                                         &parsec_device_enable_batching);
     shift_completion_index =
         parsec_mca_param_reg_int_name("device", "shift_completion",
-                                      "Have the completion of every task run on an accelerator (the release "
-                                      "of its dependencies, which may reach the network) done by a worker "
-                                      "thread instead of the thread that manages the device (disabled)",
-                                      false, false, 0, NULL);
+                                      "Delegate accelerator task completion, including dependency release, "
+                                      "to worker threads instead of the device manager (enabled by default)",
+                                      false, false, 1, NULL);
     if( 0 < (rc = parsec_mca_param_find("device", NULL, "load_balance_skew")) ) {
         parsec_mca_param_lookup_int(rc, &parsec_device_load_balance_skew);
     }
