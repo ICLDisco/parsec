@@ -4068,12 +4068,6 @@ parsec_gpu_task_collect_batch(parsec_gpu_exec_stream_t *gpu_stream,
     return nb_tasks;
 }
 
-parsec_gpu_exec_stream_t *parsec_gpu_current_stream(const parsec_execution_stream_t *es)
-{
-    assert(NULL != es->gpu_submission);
-    return es->gpu_submission->gpu_stream;
-}
-
 typedef struct parsec_gpu_batch_match_data_s {
     parsec_gpu_batch_match_t match;
     void                    *data;
@@ -4096,30 +4090,27 @@ parsec_gpu_batch_match(parsec_gpu_task_t *candidate, parsec_gpu_task_t *batch_he
     return rc;
 }
 
-int parsec_gpu_batch(parsec_execution_stream_t *es, parsec_task_t *head,
+int parsec_gpu_batch(const parsec_body_args_t *args,
                      parsec_gpu_batch_match_t match, void *data,
                      parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE])
 {
-    parsec_gpu_submission_t *submission = es->gpu_submission;
     parsec_gpu_batch_match_data_t batch = { .match = match, .data = data, .nb_tasks = 1 };
-    parsec_gpu_task_t *member;
+    parsec_gpu_task_t *head, *member;
     int rc, nb_tasks = 0;
 
-    assert(NULL != submission);
-    assert(head == submission->gpu_task->ec);
-    (void)head;
-
-    rc = parsec_gpu_task_collect_batch(submission->gpu_stream, submission->gpu_task,
+    assert(args->flags & PARSEC_BODY_ARGS_GPU);
+    head = args->gpu.gpu_task;
+    rc = parsec_gpu_task_collect_batch(args->gpu.stream, head,
                                        parsec_gpu_batch_match, &batch);
     if( rc < 0 ) {
         return rc;
     }
-    member = submission->gpu_task;
+    member = head;
     do {
         assert(nb_tasks < PARSEC_DEVICE_MAX_BATCH_SIZE);
         tasks[nb_tasks++] = member->ec;
         member = (parsec_gpu_task_t *)member->list_item.list_next;
-    } while( member != submission->gpu_task );
+    } while( member != head );
     return nb_tasks;
 }
 
@@ -6050,24 +6041,18 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
         PARSEC_LIST_ITEM_SINGLETON(&gpu_task->list_item);
     }
 
-    assert(NULL != es);
-    {
-        parsec_gpu_submission_t submission = { .gpu_device = gpu_device,
-                                               .gpu_task   = gpu_task,
-                                               .gpu_stream = gpu_stream };
-        parsec_gpu_submission_t *outer = es->gpu_submission;
-
-        es->gpu_submission = &submission;
-        if( NULL != progress_fct ) {
-            rc = progress_fct( gpu_device, gpu_task, gpu_stream );
-        } else {
+    if( NULL != progress_fct ) {
+        rc = progress_fct( gpu_device, gpu_task, gpu_stream );
+    } else {
 #if defined(PARSEC_PROF_DRY_BODY)
-            rc = PARSEC_HOOK_RETURN_DONE;
+        rc = PARSEC_HOOK_RETURN_DONE;
 #else
-            rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, this_task);
+        const parsec_body_args_t args = { .flags = PARSEC_BODY_ARGS_GPU,
+                                          .gpu   = { .device   = gpu_device,
+                                                     .stream   = gpu_stream,
+                                                     .gpu_task = gpu_task } };
+        rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, this_task, &args);
 #endif
-        }
-        es->gpu_submission = outer;
     }
 #if defined(PARSEC_PROF_TRACE)
     if( !continuing_batch &&

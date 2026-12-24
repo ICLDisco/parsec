@@ -44,12 +44,14 @@ static int scale_batch_match(const parsec_task_t *candidate, const parsec_task_t
                                                        : PARSEC_GPU_TASK_BATCH_REJECT;
 }
 
-static parsec_hook_return_t scale_cuda(parsec_execution_stream_t *es, parsec_task_t *task)
+static parsec_hook_return_t scale_cuda(parsec_execution_stream_t *es, parsec_task_t *task,
+                                       const parsec_body_args_t *args)
 {
-    parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)parsec_gpu_current_stream(es);
+    parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)args->gpu.stream;
     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE];
-    int nb_tasks = parsec_gpu_batch(es, task, scale_batch_match, NULL, tasks);
+    int nb_tasks = parsec_gpu_batch(args, scale_batch_match, NULL, tasks);
 
+    (void)es;
     if( nb_tasks < 0 ) {
         return nb_tasks;
     }

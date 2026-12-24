@@ -454,6 +454,9 @@ typedef struct parsec_gpu_task_s parsec_gpu_task_t;
 struct parsec_gpu_exec_stream_s;
 typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
 
+struct parsec_device_gpu_module_s;
+typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
+
 /* Function type to transfer data to the GPU device.
  * Transfer the flow_span bytes of every flow in flow_mask from the source
  * copy selected by the device to task->data[i].data_out.
@@ -478,6 +481,35 @@ typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
                                           uint32_t                  flow_mask,
                                           parsec_gpu_exec_stream_t *gpu_stream);
 
+/**
+ * The members of a parsec_body_args_t that are set, one bit per member of its
+ * union. A body called with none of them set gets nothing beyond the
+ * execution stream and the task, as the CPU and recursive ones are today.
+ */
+#define PARSEC_BODY_ARGS_GPU                    0x01
+
+/**
+ * What the runtime gives a body beyond the execution stream and the task. It
+ * is built for each call, and is only valid during that call.
+ */
+typedef struct parsec_body_args_s {
+    uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
+    union {
+        struct {
+            parsec_device_gpu_module_t *const device;    /**< The device the task runs on */
+            parsec_gpu_exec_stream_t   *const stream;    /**< The stream to submit the work to */
+            parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the body has no other use for it */
+        } gpu;
+    };
+} parsec_body_args_t;
+
+/**
+ * An incarnation given by parsec_taskpool_add_incarnation(), with the same
+ * signature for every device type. It returns what a BODY returns.
+ */
+typedef parsec_hook_return_t (parsec_body_t)(struct parsec_execution_stream_s *es, parsec_task_t *task,
+                                             const parsec_body_args_t *args);
+
 #define PARSEC_CHORE_FLAG_NONE                  0x00
 #define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01
 typedef struct __parsec_internal_incarnation_s {
@@ -485,7 +517,7 @@ typedef struct __parsec_internal_incarnation_s {
     int32_t                     flags;
     parsec_evaluate_function_t *evaluate;
     parsec_hook_t              *hook;
-    parsec_hook_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
+    parsec_body_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
                                            *   generic hook of its device type once the flows are managed. */
     parsec_stage_in_function_t  *stage_in;  /**< How a GPU incarnation brings its data to the device, and */
     parsec_stage_out_function_t *stage_out; /**< sends it back; NULL for the default transfers. */
@@ -614,12 +646,12 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
  *   hands the ownership of the written data to the device that runs the task,
  *   and for an accelerator stages the data in and out. The body only computes.
  *
- *   The body is a parsec_hook_t whatever the device type: it is called with
- *   the execution stream and the task, and returns what a BODY returns. For an
- *   accelerator it is called by the thread managing the device once the data
- *   is on it, task->selected_device is the device, and the execution stream
- *   gives the device stream to submit to and the tasks to batch with (see
- *   parsec_gpu_current_stream() and parsec_gpu_batch()).
+ *   The body is a parsec_body_t whatever the device type: it is called with
+ *   the execution stream, the task and what the runtime gives it for this
+ *   call, and returns what a BODY returns. For an accelerator it is called by
+ *   the thread managing the device once the data is on it, and args->gpu
+ *   holds the device, the stream to submit to, and what parsec_gpu_batch()
+ *   needs to find the tasks to batch with.
  *
  *   The incarnations are tried in the order they were given. Like
  *   parsec_task_class_drop_chores(), this has to be called before the
@@ -651,7 +683,7 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
  *         functions are given to an incarnation that is not on a GPU.
  */
 int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
-                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body,
+                                    parsec_evaluate_function_t *evaluate, parsec_body_t *body,
                                     parsec_stage_in_function_t *stage_in,
                                     parsec_stage_out_function_t *stage_out);
 

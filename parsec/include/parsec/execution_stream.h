@@ -72,11 +72,6 @@ struct parsec_execution_stream_s {
      * (see parsec_taskpool_termination_detected() in scheduling.c). */
     int32_t runtime_critical;
 
-    /* The GPU submission this stream is running the body of, NULL outside of
-     * one. Only the device code sets it, the body reads it through the
-     * accessors of device_gpu.h. */
-    struct parsec_gpu_submission_s *gpu_submission;
-
 #if defined(PARSEC_SIM)
     int largest_simulation_date;
 #endif
