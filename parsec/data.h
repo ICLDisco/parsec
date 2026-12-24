@@ -130,11 +130,6 @@ PARSEC_DECLSPEC int parsec_data_mark_modified(parsec_data_t *data, uint32_t devi
 PARSEC_DECLSPEC parsec_data_t* parsec_data_new(void);
 
 /**
- * Force the release of a data (which become unavailable for further uses).
- */
-PARSEC_DECLSPEC void parsec_data_delete(parsec_data_t* data);
-
-/**
  * Attach a new copy corresponding to the specified device to a data. An
  * application-supplied accelerator buffer must cover the full data span
  * in the same layout as the host. Attach and detach it only while the data
