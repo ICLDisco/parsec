@@ -140,10 +140,10 @@ bench_tp_run_and_free(parsec_context_t *ctx, parsec_taskpool_t *tp,
 /* Body shared by the two hand-written variants. The parenthesized call is        \
  * token-for-token what parsec_dtd_unpack_args(t, &a0, ...) expands to. */        \
 static int                                                                       \
-bench_body_old_##N(parsec_execution_stream_t *es, parsec_task_t *this_task,      \
-                   parsec_body_args_t *args)                                     \
+bench_body_old_##N(parsec_execution_stream_t *es, parsec_task_exec_t *exec)      \
 {                                                                                \
-    (void)es; (void)args;                                                        \
+    parsec_task_t *this_task = exec->task;                                       \
+    (void)es;                                                                    \
     BENCH_PARAMS_##N(B_DECL)                                                     \
     (parsec_dtd_unpack_args)(this_task,                                          \
                              BENCH_PARAMS_##N(B_UNPACK_ARG)                      \
@@ -155,10 +155,10 @@ bench_body_old_##N(parsec_execution_stream_t *es, parsec_task_t *this_task,     
 PARSEC_DTD_DECLARE_TASK_CLASS(bench##N, BENCH_PARAMS_##N);                       \
                                                                                  \
 static int                                                                       \
-bench_body_new_##N(parsec_execution_stream_t *es, parsec_task_t *this_task,      \
-                   parsec_body_args_t *args)                                     \
+bench_body_new_##N(parsec_execution_stream_t *es, parsec_task_exec_t *exec)      \
 {                                                                                \
-    (void)es; (void)args;                                                        \
+    parsec_task_t *this_task = exec->task;                                       \
+    (void)es;                                                                    \
     PARSEC_DTD_UNPACK_LOCALS(bench##N, BENCH_PARAMS_##N, this_task);              \
     bench_sink += (0 BENCH_PARAMS_##N(B_SUM));                                   \
     return PARSEC_HOOK_RETURN_DONE;                                              \
@@ -167,10 +167,10 @@ bench_body_new_##N(parsec_execution_stream_t *es, parsec_task_t *this_task,     
 /* Same task class and same insertion as bench_body_new_##N; the only            \
  * difference is that the body reads the values where they already are. */       \
 static int                                                                       \
-bench_body_inplace_##N(parsec_execution_stream_t *es, parsec_task_t *this_task,  \
-                       parsec_body_args_t *args)                                 \
+bench_body_inplace_##N(parsec_execution_stream_t *es, parsec_task_exec_t *exec)  \
 {                                                                                \
-    (void)es; (void)args;                                                        \
+    parsec_task_t *this_task = exec->task;                                       \
+    (void)es;                                                                    \
     const bench##N##_values_t *v = bench##N##_values(this_task);                  \
     bench_sink += (0 BENCH_PARAMS_##N(B_SUM_INPLACE));                           \
     return PARSEC_HOOK_RETURN_DONE;                                              \

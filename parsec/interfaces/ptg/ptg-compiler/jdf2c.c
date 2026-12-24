@@ -6742,16 +6742,15 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
 
     /* The body is run by the generic GPU hook once the data is on the device. It
-     * sees the runtime arguments through args, and the device and the stream it
+     * sees the runtime arguments through exec, and the device and the stream it
      * gets there under the names of the device type. */
     if( is_dpcpp ) {
         /* Compiled as C++, and must be visible from C code */
-        gpu_output("extern \"C\" parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
-                   "                                     parsec_body_args_t *args)\n"
+        gpu_output("extern \"C\" parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec)\n"
                    "{\n"
-                   "  %s *this_task = reinterpret_cast<%s *>(__parsec_task);\n"
-                   "  parsec_device_gpu_module_t *gpu_device = args->gpu.device;\n"
-                   "  parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;\n"
+                   "  %s *this_task = reinterpret_cast<%s *>(exec->task);\n"
+                   "  parsec_device_gpu_module_t *gpu_device = exec->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;\n"
                    "  parsec_device_level_zero_module_t *level_zero_device = reinterpret_cast<parsec_device_level_zero_module_t*>(gpu_device);\n"
                    "  parsec_level_zero_exec_stream_t *level_zero_stream = reinterpret_cast<parsec_level_zero_exec_stream_t*>(gpu_stream);\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = reinterpret_cast<__parsec_%s_internal_taskpool_t *>(this_task->taskpool);\n"
@@ -6766,12 +6765,11 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                    jdf_basename, jdf_basename,
                    string_arena_get_string( sa3 ));
     } else {
-        gpu_output("static parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
-                   "                                     parsec_body_args_t *args)\n"
+        gpu_output("static parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec)\n"
                    "{\n"
-                   "  %s *this_task = (%s *)__parsec_task;\n"
-                   "  parsec_device_gpu_module_t *gpu_device = args->gpu.device;\n"
-                   "  parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;\n"
+                   "  %s *this_task = (%s *)exec->task;\n"
+                   "  parsec_device_gpu_module_t *gpu_device = exec->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;\n"
                    "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
                    "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
@@ -6886,8 +6884,7 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     }
 
     if( is_dpcpp ) {
-        coutput("extern parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
-                "                                     parsec_body_args_t *args);\n"
+        coutput("extern parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec);\n"
                 "\n",
                 body_name);
     }

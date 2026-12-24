@@ -791,9 +791,9 @@ typedef int (*parsec_gpu_batch_match_t)(const parsec_task_t *candidate,
  * Collection stops at PARSEC_DEVICE_MAX_BATCH_SIZE tasks. A body that returns
  * AGAIN gets the same batch back when it is called again, without collecting.
  *
- * @param[in] args
- *          What the body was called with, which has PARSEC_BODY_ARGS_GPU set.
- *          The task it was called with heads the batch.
+ * @param[in] exec
+ *          What the body was called with, which has the stream and the GPU
+ *          task set. Its task heads the batch.
  *
  * @param[in] match
  *          Decides which pending tasks join, see parsec_gpu_batch_match_t.
@@ -807,7 +807,7 @@ typedef int (*parsec_gpu_batch_match_t)(const parsec_task_t *candidate,
  * @return The number of tasks in tasks, or a negative PARSEC_HOOK_RETURN_*
  *         if match returned an invalid action.
  */
-int parsec_gpu_batch(parsec_body_args_t *args,
+int parsec_gpu_batch(parsec_task_exec_t *exec,
                      parsec_gpu_batch_match_t match, void *data,
                      parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE]);
 

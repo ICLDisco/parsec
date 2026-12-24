@@ -575,12 +575,10 @@ parsec_dtd_is_ordering_only(const parsec_dtd_task_class_t *dtd_tc)
 
 /* Bodies of the fences of an ATOMIC_WRITE run */
 int
-parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                                      parsec_body_args_t *args);
+parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec);
 
 int
-parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                                      parsec_body_args_t *args);
+parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec);
 
 /* Is this the task class of a prologue or an epilogue? */
 static inline int

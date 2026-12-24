@@ -32,10 +32,10 @@ static int verbose = 0;
 static int TILE_FULL;
 
 int
-fill_data( parsec_execution_stream_t    *es,
-           parsec_task_t *this_task, parsec_body_args_t *args)
+fill_data( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
     int scalar;
     int rank;
@@ -51,10 +51,10 @@ fill_data( parsec_execution_stream_t    *es,
 }
 
 int
-reduce_accumulate( parsec_execution_stream_t    *es,
-                   parsec_task_t *this_task, parsec_body_args_t *args)
+reduce_accumulate( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
     int *second_data;
 
@@ -68,10 +68,10 @@ reduce_accumulate( parsec_execution_stream_t    *es,
 }
 
 int
-bcast_recv( parsec_execution_stream_t    *es,
-            parsec_task_t *this_task, parsec_body_args_t *args)
+bcast_recv( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
     int *second_data;
 

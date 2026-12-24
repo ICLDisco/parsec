@@ -58,10 +58,10 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
-        parsec_body_args_t *args)
+gpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     uint32_t *written;
     int exec_rank, salt;
@@ -77,9 +77,10 @@ gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 static int
-cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+cpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     uint32_t *read_value;
     int exec_rank;
     parsec_dtd_unpack_args(this_task, &exec_rank, &read_value);

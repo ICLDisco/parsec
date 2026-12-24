@@ -33,9 +33,9 @@ int count = 0;
 static int TILE_FULL = 0;
 
 int
-test_task( parsec_execution_stream_t *es,
-           parsec_task_t *this_task, parsec_body_args_t *args)
+test_task( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int amount_of_work, i, j, bla;
     parsec_dtd_unpack_args( this_task, &amount_of_work);
     for( i = 0; i < amount_of_work; i++ ) {
@@ -47,15 +47,15 @@ test_task( parsec_execution_stream_t *es,
         }
     }
     count++;
-    (void)es; (void)args;
+    (void)es;
     (void)bla;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 int
-test_task_generator( parsec_execution_stream_t *es,
-                     parsec_task_t *this_task, parsec_body_args_t *args)
+test_task_generator( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     parsec_tiled_matrix_t *dcB, *tmp;
     int rc, amount = 0, nb, nt;
     int rank = es->virtual_process->parsec_context->my_rank;
@@ -93,7 +93,7 @@ test_task_generator( parsec_execution_stream_t *es,
 
     count++;
 
-    (void)es; (void)args;
+    (void)es;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

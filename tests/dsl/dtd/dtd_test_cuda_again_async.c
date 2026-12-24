@@ -168,11 +168,11 @@ cuda_batch_match_same_phase(parsec_gpu_task_t *candidate,
  * verifies that its current candidate remains pending and later executes.
  */
 
-int cuda_task_async(parsec_execution_stream_t *es, parsec_task_t *body_task,
-                    parsec_body_args_t *args)
+int cuda_task_async(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    parsec_task_t *body_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
     (void)es;
     parsec_gpu_task_t *current;
     int batch_count, i, first;
@@ -228,10 +228,10 @@ int cuda_task_async(parsec_execution_stream_t *es, parsec_task_t *body_task,
 /* Wait until an ASYNC hook publishes the matching execution context, claim it
  * atomically, and return it to normal runtime scheduling exactly once.
  */
-int cuda_task_again(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                    parsec_body_args_t *args)
+int cuda_task_again(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     parsec_task_t *async_task;
     int i;
 
@@ -250,11 +250,11 @@ int cuda_task_again(parsec_execution_stream_t *es, parsec_task_t *this_task,
  * first batched AGAIN commits the ring; each continuation must receive exactly
  * the same wrappers, while later phase-zero tasks remain independent work.
  */
-int cuda_task_batch_again(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+int cuda_task_batch_again(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
     (void)es;
     parsec_gpu_task_t *current;
     uint32_t seen = 0;
@@ -380,11 +380,11 @@ int cuda_task_batch_again(parsec_execution_stream_t *es, parsec_task_t *this_tas
 /* Force one multi-task NEXT result, then verify that the restored followers
  * and delayed singleton head all return and complete exactly once.
  */
-int cuda_task_next(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                   parsec_body_args_t *args)
+int cuda_task_next(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
     (void)es;
     parsec_gpu_task_t *current;
     int batch_count, i, phase;
@@ -438,11 +438,11 @@ static release_observer_t priority_release_observer = { { NULL, cuda_priority_re
  * from its priority order. The next stream must sort the complete ring instead
  * of appending it as-is.
  */
-int cuda_task_priority(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                       parsec_body_args_t *args)
+int cuda_task_priority(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
     (void)es;
     parsec_gpu_task_t *current;
     int batch_count, position = 0, id, phase;
@@ -496,11 +496,11 @@ cuda_batch_stop_first(parsec_gpu_task_t *candidate,
  * STOP succeeds, every task completes as a singleton; observing the saved
  * wrapper later proves that STOP did not remove or lose its current candidate.
  */
-int cuda_task_batch_stop(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                         parsec_body_args_t *args)
+int cuda_task_batch_stop(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
     (void)es;
     int nb_batched;
 

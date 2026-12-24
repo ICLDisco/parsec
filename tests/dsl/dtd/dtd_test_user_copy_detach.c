@@ -36,20 +36,19 @@ static void CUDART_CB stall_stream(void *unused)
     usleep(200);
 }
 
-static int cuda_busy(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                     parsec_body_args_t *args)
+static int cuda_busy(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *stream = args->gpu.stream;
+    parsec_gpu_exec_stream_t *stream = exec->gpu.stream;
     (void)es;
     CHECK_CUDA(cudaLaunchHostFunc(((parsec_cuda_exec_stream_t *)stream)->cuda_stream, stall_stream, NULL));
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task,
-                    parsec_body_args_t *args)
+static int cpu_read(parsec_execution_stream_t *stream, parsec_task_exec_t *exec)
 {
+    parsec_task_t *task = exec->task;
     int *value;
-    (void)stream; (void)args;
+    (void)stream;
     parsec_dtd_unpack_args(task, &value);
     cpu_observed = *value;
     return PARSEC_HOOK_RETURN_DONE;

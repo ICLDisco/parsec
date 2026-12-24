@@ -29,10 +29,10 @@ static volatile int32_t count_raw_error = 0;
 static int TILE_FULL;
 
 int
-call_to_kernel_type_read( parsec_execution_stream_t *es,
-                          parsec_task_t *this_task, parsec_body_args_t *args)
+call_to_kernel_type_read( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args; (void)this_task;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
 
     parsec_dtd_unpack_args(this_task, &data);
@@ -47,10 +47,10 @@ call_to_kernel_type_read( parsec_execution_stream_t *es,
 }
 
 int
-call_to_kernel_type_write( parsec_execution_stream_t    *es,
-                           parsec_task_t *this_task, parsec_body_args_t *args)
+call_to_kernel_type_write( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
 
     parsec_dtd_unpack_args(this_task, &data);

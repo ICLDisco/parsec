@@ -41,10 +41,10 @@ static int request_pushout = 0;
 
 #define NLOOP 8
 
-int cpu_ping( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task, parsec_body_args_t *args)
+int cpu_ping( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
     int rank;
     int nb;
@@ -59,10 +59,10 @@ int cpu_ping( parsec_execution_stream_t *es,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-int cpu_pong( parsec_execution_stream_t *es,
-                  parsec_task_t *this_task, parsec_body_args_t *args)
+int cpu_pong( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
     int rank, idx;
     parsec_dtd_unpack_args(this_task, &rank, &data, &idx);
@@ -78,11 +78,11 @@ int cpu_pong( parsec_execution_stream_t *es,
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 extern void cuda_pong_kernel(int *dev_data, int idx, void *stream);
 
-int cuda_pong(parsec_execution_stream_t *es, parsec_task_t *this_task,
-              parsec_body_args_t *args)
+int cuda_pong(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     (void)gpu_device;
 
@@ -104,11 +104,11 @@ int cuda_pong(parsec_execution_stream_t *es, parsec_task_t *this_task,
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 extern void hip_pong_kernel(int *dev_data, int idx, void *stream);
 
-int hip_pong(parsec_execution_stream_t *es, parsec_task_t *this_task,
-             parsec_body_args_t *args)
+int hip_pong(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     (void)gpu_device;
 

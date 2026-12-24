@@ -43,9 +43,10 @@ static _Atomic int wrong_values;
 static _Atomic int reads_done;
 
 static int
-write_tile(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+write_tile(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int rank, value;
     int *data;
 
@@ -55,9 +56,10 @@ write_tile(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_
 }
 
 static int
-slow_read_tile(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+slow_read_tile(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int rank, expected;
     int *data;
 

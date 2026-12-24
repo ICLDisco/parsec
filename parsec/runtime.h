@@ -182,38 +182,40 @@ struct parsec_device_gpu_module_s;
 typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
 
 /**
- * The members of a parsec_body_args_t that are set, one bit per member of its
- * union. A body called with none of them set gets nothing beyond the
- * execution stream and the task, as the CPU and recursive ones are today.
+ * The fields of a parsec_task_exec_t that are set, one bit per field. The
+ * task always is, a CPU or recursive incarnation gets nothing more.
  */
-#define PARSEC_BODY_ARGS_GPU                    0x01
+#define PARSEC_TASK_EXEC_HAS_PUSHOUT            0x01
+#define PARSEC_TASK_EXEC_HAS_DEVICE             0x02
+#define PARSEC_TASK_EXEC_HAS_STREAM             0x04
+#define PARSEC_TASK_EXEC_HAS_GPU_TASK           0x08
 
 /**
- * What the runtime gives a body beyond the execution stream and the task, and
- * what the body hands back. It is built for each call, and is only valid
- * during that call.
+ * What the runtime gives a task for one execution of its code, and what the
+ * code hands back. It is built for each call, and is only valid during that
+ * call. The members of the union depend on the device the task runs on.
  */
-typedef struct parsec_body_args_s {
-    const uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
+typedef struct parsec_task_exec_s {
+    parsec_task_t *const task;     /**< The task to execute */
+    const uint32_t       flags;    /**< PARSEC_TASK_EXEC_HAS_* of the fields that are set */
+    uint32_t             pushout;  /**< The flows, by index, whose data goes back to the host once the
+                                    *   code has run. The runtime sets the ones it knows of, the code
+                                    *   may add others. */
     union {
         struct {
             parsec_device_gpu_module_t *const device;    /**< The device the task runs on */
             parsec_gpu_exec_stream_t   *const stream;    /**< The stream to submit the work to */
-            parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the body has no other use for it */
-            uint32_t                    pushout;         /**< The flows, by index, whose data goes back to the host
-                                                          *   once the body has run. The runtime sets the ones it
-                                                          *   knows of, the body may add others. */
+            parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the code has no other use for it */
         } gpu;
     };
-} parsec_body_args_t;
+} parsec_task_exec_t;
 
 /**
  * The code of a task, with the same signature for every device type and
  * every DSL: an incarnation given by parsec_taskpool_add_incarnation(), a
  * BODY of a JDF, or a DTD function. It returns what a BODY returns.
  */
-typedef parsec_hook_return_t (parsec_body_t)(parsec_execution_stream_t *es, parsec_task_t *task,
-                                             parsec_body_args_t *args);
+typedef parsec_hook_return_t (parsec_task_fn_t)(parsec_execution_stream_t *es, parsec_task_exec_t *exec);
 
 /* In order for the reshaping to work, retry codes should be negative
  * completion ones positive. */

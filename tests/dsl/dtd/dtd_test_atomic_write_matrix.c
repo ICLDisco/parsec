@@ -101,9 +101,10 @@ count_mismatches(const shared_t *shared, int expected_counter, int expected_slot
 
 /* INOUT on the CPU: start from a known state */
 static int
-task_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_init(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
 
     parsec_dtd_unpack_args(this_task, &shared);
@@ -113,10 +114,10 @@ task_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_a
 
 /* ATOMIC_WRITE on the CPU */
 static int
-task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                      parsec_body_args_t *args)
+task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     int slot;
 
@@ -130,11 +131,11 @@ task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* ATOMIC_WRITE on a GPU */
 static int
-task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                      parsec_body_args_t *args)
+task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
@@ -150,9 +151,10 @@ task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* INPUT or INOUT on the CPU: check everything the run did, and the INOUT leaves its marker */
 static int
-task_cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_cpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     int expected_counter, expected_slots, set_marker;
 
@@ -168,10 +170,10 @@ task_cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_b
 
 /* The same on a GPU */
 static int
-task_gpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task,
-               parsec_body_args_t *args)
+task_gpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;

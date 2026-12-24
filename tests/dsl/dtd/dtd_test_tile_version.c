@@ -65,22 +65,24 @@ check_value(const double *data, double expected)
 }
 
 static int
-check_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+check_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int exec_rank;
     double *data, expected;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);
     check_value(data, expected);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 static int
-add_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+add_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int exec_rank;
     double *data, expected;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);
     check_value(data, expected);
     for( int i = 0; i < TILE_LEN; i++ ) data[i] += 1.0;
@@ -89,10 +91,10 @@ add_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 static int
-check_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-              parsec_body_args_t *args)
+check_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int exec_rank;
     double *data, expected, staging[TILE_LEN];
     parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);
@@ -102,10 +104,10 @@ check_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 static int
-add_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-            parsec_body_args_t *args)
+add_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int exec_rank;
     double *data, expected, staging[TILE_LEN];
     parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);

@@ -78,9 +78,10 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-cpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+cpu_mix(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     uint32_t *written, *first, *second;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &first, &second, &salt);
@@ -90,9 +91,10 @@ cpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_arg
 }
 
 static int
-cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+cpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     uint32_t *written;
     int salt;
     parsec_dtd_unpack_args(this_task, &written, &salt);
@@ -102,10 +104,10 @@ cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_arg
 }
 
 static int
-gpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task,
-        parsec_body_args_t *args)
+gpu_mix(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     uint32_t *written, *first, *second;
     int salt;
@@ -116,10 +118,10 @@ gpu_mix(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 static int
-gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
-        parsec_body_args_t *args)
+gpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     uint32_t *written;
     int salt;

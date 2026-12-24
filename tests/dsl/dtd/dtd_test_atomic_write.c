@@ -86,17 +86,18 @@ static void report_error(const char *format, ...)
 
 /* Body of the tasks used to check that misuses of ATOMIC_WRITE are rejected: never executed. */
 int
-task_misuse(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_misuse(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args; (void)this_task;
+    (void)es; (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 /* INOUT: start from a known state */
 int
-task_initialize(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_initialize(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
 
     parsec_dtd_unpack_args(this_task, &shared);
@@ -106,9 +107,10 @@ task_initialize(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_
 
 /* INPUT: the writers of the groups before and after must not run alongside */
 int
-task_read(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_read(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     int expected_counter, id;
 
@@ -131,10 +133,10 @@ task_read(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_a
 
 /* ATOMIC_WRITE: concurrent with the other tasks of the group, and with nothing else */
 int
-task_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                  parsec_body_args_t *args)
+task_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     int slot;
     int32_t running, previous_max;
@@ -172,9 +174,10 @@ task_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* INOUT: everything written by the groups before has to be there, and the groups are over */
 int
-task_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     int expected_counter, nb_slots, new_counter;
 
@@ -197,10 +200,10 @@ task_check(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_
 /* INPUT or INOUT from another rank: everything written by the group before has to be there.
  * The second flow is only there to place the task. */
 int
-task_remote_check(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                  parsec_body_args_t *args)
+task_remote_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
     void *placement;
     int expected_counter, nb_slots;

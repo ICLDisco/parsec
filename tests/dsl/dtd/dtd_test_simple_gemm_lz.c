@@ -87,10 +87,10 @@ static unsigned long long int Rnd64_jump(unsigned long long int n, unsigned long
     return ran;
 }
 
-int initialize_tile(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                    parsec_body_args_t *args)
+int initialize_tile(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     double *data;
     int i, j, mb, nb, m, n, M, ld;
     unsigned int seed;
@@ -186,14 +186,12 @@ int initialize_matrix(parsec_context_t *parsec_context, int rank, parsec_matrix_
 }
 
 /* Defined in dtd_test_simple_gemm_lz_kernel.dpcpp.C */
-int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                   parsec_body_args_t *args);
+int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_exec_t *exec);
 
 #if defined(HAVE_BLAS)
-int gemm_kernel_cpu(parsec_execution_stream_t *es,
-                    parsec_task_t *this_task, parsec_body_args_t *args)
+int gemm_kernel_cpu(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)args;
+    parsec_task_t *this_task = exec->task;
     double *A, *B, *C;
     int m, n, k, mb, nb, kb;
     double alpha = 1.0;

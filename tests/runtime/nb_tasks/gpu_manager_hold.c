@@ -53,10 +53,10 @@ static double now(void)
 
 /* B's task: start the spinning kernel and return, without waiting for it */
 static int
-spin_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-          parsec_body_args_t *args)
+spin_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
@@ -72,11 +72,10 @@ spin_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
 /* A's task: nothing to run on the device. Behind B's kernel on the same
  * stream, it could not end before B's kernel does: let B's kernel go. */
 static int
-quick_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-           parsec_body_args_t *args)
+quick_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
-    (void)es; (void)this_task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     if( ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream == spin_stream ) {
         same_stream = 1;
         vstate[1] = 1;

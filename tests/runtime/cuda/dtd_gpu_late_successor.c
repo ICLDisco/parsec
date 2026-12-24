@@ -75,12 +75,12 @@ static int TILE_FULL;
 static double host_saw_lowest, host_saw_highest;
 static int    host_saw_count;
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int exec_rank;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = 0;
     return PARSEC_HOOK_RETURN_DONE;
@@ -96,33 +96,32 @@ static void record_what_the_host_sees(const double *host_array)
     host_saw_count++;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int exec_rank;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     record_what_the_host_sees(host_array);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int update_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+static int update_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array, amount;
     int exec_rank;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array, &amount);
     record_what_the_host_sees(host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] += amount;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int nop_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                       parsec_body_args_t *args)
+static int nop_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args; (void)this_task;
+    (void)es; (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -133,10 +132,10 @@ static volatile int step_has_run;
 /* Add one to the array, and look at what it was on the way. */
 static double device_saw_lowest, device_saw_highest;
 
-static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];
@@ -157,10 +156,10 @@ static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 /* Look at the array on a GPU, and leave it as it is. */
-static int read_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int read_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];
@@ -178,10 +177,10 @@ static int read_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
 }
 
 /* Write the array from scratch: what init_on_host and step_on_cuda make of it together. */
-static int fill_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int fill_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];

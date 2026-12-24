@@ -26,10 +26,10 @@
 static int TILE_FULL;
 
 int
-task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                         parsec_body_args_t *args)
+task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int rank;
     int *data;
 
@@ -41,10 +41,10 @@ task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_for_test_2_dist_mem(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                         parsec_body_args_t *args)
+task_for_test_2_dist_mem(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int rank;
     int *data;
 
@@ -61,10 +61,10 @@ task_for_test_2_dist_mem(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int flows;
     int *data;
 
@@ -75,10 +75,10 @@ task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_t *this_tas
 }
 
 int
-task_to_check_overhead_15(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+task_to_check_overhead_15(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int flows;
     int *data;
 

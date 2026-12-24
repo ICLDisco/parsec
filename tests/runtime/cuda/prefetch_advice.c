@@ -79,10 +79,10 @@ static double now(void)
 }
 
 static int
-spin_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-          parsec_body_args_t *args)
+spin_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
@@ -220,10 +220,9 @@ static volatile int ran_on_device = 0;
 static volatile int ran_on_host = 0;
 
 static int
-too_big_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
-             parsec_body_args_t *args)
+too_big_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task; (void)args;
+    (void)es; (void)exec;
     ran_on_device = 1;
     fprintf(stderr, "a task that needs more memory than the device has was run on it\n");
     return PARSEC_HOOK_RETURN_DONE;
@@ -233,10 +232,11 @@ too_big_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* The other incarnation of the task: it works on the host copies */
 static int
-too_big_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+too_big_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int32_t *flow[NB_FLOWS];
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &flow[0], &flow[1], &flow[2]);
     for( int i = 0; i < NB_FLOWS; i++ ) flow[i][0] = HOST_MARK + i;
     ran_on_host = 1;

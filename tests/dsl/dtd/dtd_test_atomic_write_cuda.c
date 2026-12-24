@@ -74,9 +74,10 @@ report_error(const char *format, ...)
 
 /* INOUT on the host: start from a known state */
 static int
-task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+task_host_init(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     shared_t *shared;
 
     parsec_dtd_unpack_args(this_task, &shared);
@@ -86,11 +87,11 @@ task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_b
 
 /* INOUT on a GPU: that device owns the data from now on */
 static int
-task_gpu_init(parsec_execution_stream_t *es, parsec_task_t *this_task,
-              parsec_body_args_t *args)
+task_gpu_init(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
@@ -104,11 +105,11 @@ task_gpu_init(parsec_execution_stream_t *es, parsec_task_t *this_task,
 
 /* ATOMIC_WRITE on a GPU */
 static int
-task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                      parsec_body_args_t *args)
+task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
@@ -135,11 +136,11 @@ check_content(const shared_t *shared, int expected_counter, const char *where)
 /* INOUT on a GPU, once the run is over: it has to see every write of the run, which only
  * holds if they all landed on the copy of this device */
 static int
-task_gpu_verify(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                parsec_body_args_t *args)
+task_gpu_verify(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;

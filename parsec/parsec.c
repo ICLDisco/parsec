@@ -2614,7 +2614,7 @@ void parsec_task_class_flows_by_index(const parsec_task_class_t *tc,
 }
 
 int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
-                                    parsec_evaluate_function_t *evaluate, parsec_body_t *body,
+                                    parsec_evaluate_function_t *evaluate, parsec_task_fn_t *body,
                                     parsec_stage_in_function_t *stage_in,
                                     parsec_stage_out_function_t *stage_out)
 {
@@ -2687,8 +2687,8 @@ int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, 
 parsec_hook_return_t parsec_generic_cpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 {
     const parsec_task_class_t *tc = task->task_class;
-    parsec_body_t *body = tc->incarnations[task->selected_chore].body;
-    parsec_body_args_t args = { .flags = 0 };
+    parsec_task_fn_t *body = tc->incarnations[task->selected_chore].body;
+    parsec_task_exec_t exec = { .task = task, .flags = 0 };
     const parsec_flow_t *flows[MAX_PARAM_COUNT];
 
     parsec_task_class_flows_by_index(tc, flows);
@@ -2707,10 +2707,10 @@ parsec_hook_return_t parsec_generic_cpu_hook(parsec_execution_stream_t *es, pars
         copy->version++;
     }
 #if defined(PARSEC_PROF_DRY_BODY)
-    (void)es; (void)body; (void)args;
+    (void)es; (void)body; (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 #else
-    return body(es, task, &args);
+    return body(es, &exec);
 #endif
 }
 

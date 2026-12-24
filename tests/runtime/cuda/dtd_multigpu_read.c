@@ -52,21 +52,21 @@ typedef struct {
 
 static observation_t observed[NB_TASKS];
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &host_array);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = 0;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
     (void)es;
     int task_index;
     void *host_out, *host_in_a, *host_in_b;

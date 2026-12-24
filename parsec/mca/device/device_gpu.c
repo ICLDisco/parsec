@@ -4091,7 +4091,7 @@ parsec_gpu_batch_match(parsec_gpu_task_t *candidate, parsec_gpu_task_t *batch_he
     return rc;
 }
 
-int parsec_gpu_batch(parsec_body_args_t *args,
+int parsec_gpu_batch(parsec_task_exec_t *exec,
                      parsec_gpu_batch_match_t match, void *data,
                      parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE])
 {
@@ -4099,9 +4099,10 @@ int parsec_gpu_batch(parsec_body_args_t *args,
     parsec_gpu_task_t *head, *member;
     int rc, nb_tasks = 0;
 
-    assert(args->flags & PARSEC_BODY_ARGS_GPU);
-    head = args->gpu.gpu_task;
-    rc = parsec_gpu_task_collect_batch(args->gpu.stream, head,
+    assert((exec->flags & (PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK)) ==
+           (PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK));
+    head = exec->gpu.gpu_task;
+    rc = parsec_gpu_task_collect_batch(exec->gpu.stream, head,
                                        parsec_gpu_batch_match, &batch);
     if( rc < 0 ) {
         return rc;
@@ -6048,13 +6049,15 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
 #if defined(PARSEC_PROF_DRY_BODY)
         rc = PARSEC_HOOK_RETURN_DONE;
 #else
-        parsec_body_args_t args = { .flags = PARSEC_BODY_ARGS_GPU,
-                                    .gpu   = { .device   = gpu_device,
-                                               .stream   = gpu_stream,
-                                               .gpu_task = gpu_task,
-                                               .pushout  = gpu_task->pushout } };
-        rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, this_task, &args);
-        gpu_task->pushout = args.gpu.pushout;
+        parsec_task_exec_t exec = { .task    = this_task,
+                                    .flags   = PARSEC_TASK_EXEC_HAS_PUSHOUT | PARSEC_TASK_EXEC_HAS_DEVICE |
+                                               PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK,
+                                    .pushout = gpu_task->pushout,
+                                    .gpu     = { .device   = gpu_device,
+                                                 .stream   = gpu_stream,
+                                                 .gpu_task = gpu_task } };
+        rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, &exec);
+        gpu_task->pushout = exec.pushout;
 #endif
     }
 #if defined(PARSEC_PROF_TRACE)

@@ -195,12 +195,11 @@ typedef struct parsec_dtd_taskpool_s     parsec_dtd_taskpool_t;
 #define PARSEC_DTD_MAX_PARAMS 64
 
 /**
- * The function a DTD task runs, on any device, is a parsec_body_t:
+ * The function a DTD task runs, on any device, is a parsec_task_fn_t:
  * 1. parsec_execution_stream_t *
- * 2. parsec_task_t * -> this gives access to the actual task the User inserted
- *                                    using this interface.
- * 3. parsec_body_args_t * -> what the runtime gives beyond them; nothing on the
- *                            CPU, the device and the stream in args->gpu on a GPU.
+ * 2. parsec_task_exec_t * -> exec->task gives access to the actual task the
+ *                            User inserted using this interface. On a GPU,
+ *                            exec->gpu also has the device and the stream.
  * This function should return one of the following:
  *  PARSEC_HOOK_RETURN_DONE    : This execution succeeded
  *  PARSEC_HOOK_RETURN_AGAIN   : Reschedule later
@@ -361,7 +360,7 @@ parsec_dtd_tile_t * parsec_dtd_tile_new(parsec_taskpool_t *dtd_tp, int rank);
  */
 void
 parsec_dtd_insert_task(parsec_taskpool_t  *tp,
-                       parsec_body_t *fpointer, int priority,
+                       parsec_task_fn_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...);
 
@@ -422,7 +421,7 @@ parsec_dtd_task_flow_ptr(const parsec_task_t *this_task, int flow_index);
  */
 parsec_task_t *
 parsec_dtd_create_task(parsec_taskpool_t  *tp,
-                       parsec_body_t *fpointer, int priority,
+                       parsec_task_fn_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...);
 
@@ -522,14 +521,14 @@ parsec_dtd_task_class_release(parsec_taskpool_t *tp, parsec_task_class_t *tc );
  * must be available in the taskpool. Device masks are task-insertion filters,
  * not chore definitions.
  *
- * `function` is called with no member of its arguments set on the CPU. On a
- * GPU the device calls it once the data is on it, with the device and the
- * stream in args->gpu; each GPU type has its own.
+ * `function` gets only the task on the CPU. On a GPU the device calls it once
+ * the data is on it, with the device and the stream in exec->gpu; each GPU
+ * type has its own.
  */
 int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
                                     parsec_task_class_t *tc,
                                     int device_type,
-                                    parsec_body_t *function);
+                                    parsec_task_fn_t *function);
 
 /**
  * Insert a task using an explicit task class.

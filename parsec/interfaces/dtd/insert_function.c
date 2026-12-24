@@ -3210,12 +3210,12 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
 {
     parsec_dtd_task_t *dtd_task = (parsec_dtd_task_t *)this_task;
     parsec_dtd_task_class_t *dtd_tc = (parsec_dtd_task_class_t*)this_task->task_class;
-    parsec_body_t *body = dtd_tc->super.incarnations[this_task->selected_chore].body;
-    parsec_body_args_t args = { .flags = 0 };
+    parsec_task_fn_t *body = dtd_tc->super.incarnations[this_task->selected_chore].body;
+    parsec_task_exec_t exec = { .task = this_task, .flags = 0 };
 
     /* The tasks that only order the others touch no data: no version bump, no ownership change */
     if( parsec_dtd_is_ordering_only(dtd_tc) ) {
-        return body(es, this_task, &args);
+        return body(es, &exec);
     }
 
     for(int i = 0; i < dtd_tc->super.nb_flows; i++) {
@@ -3240,7 +3240,7 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
             }
         }
     }
-    return body(es, this_task, &args);
+    return body(es, &exec);
 }
 
 static inline int
@@ -3288,7 +3288,7 @@ parsec_dtd_taskpool_supports_device_type(parsec_taskpool_t *tp,
 int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
                                     parsec_task_class_t *tc,
                                     int device_type,
-                                    parsec_body_t *function)
+                                    parsec_task_fn_t *function)
 {
     int i;
 
@@ -3769,11 +3769,10 @@ parsec_dtd_set_params_of_task(parsec_dtd_task_t *this_task, parsec_dtd_tile_t *t
  * @ingroup DTD_INTERFACE_INTERNAL
  */
 parsec_hook_return_t
-fake_first_out_body(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+fake_first_out_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
     (void)es;
-    (void)this_task;
-    (void)args;
+    (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -4173,7 +4172,7 @@ parsec_insert_dtd_task(parsec_task_t *__this_task)
 
 static inline parsec_task_t *
 __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
-                                  parsec_body_t *fpointer, int32_t priority, int32_t device_type,
+                                  parsec_task_fn_t *fpointer, int32_t priority, int32_t device_type,
                                   const char *name_of_kernel, parsec_task_class_t *tc, va_list args)
 {
     parsec_dtd_taskpool_t *dtd_tp = (parsec_dtd_taskpool_t *)tp;
@@ -4490,7 +4489,7 @@ __parsec_dtd_taskpool_create_task(parsec_taskpool_t *tp,
  */
 void
 parsec_dtd_insert_task(parsec_taskpool_t *tp,
-                       parsec_body_t *fpointer, int priority,
+                       parsec_task_fn_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...)
 {
@@ -4530,7 +4529,7 @@ parsec_dtd_insert_task_with_task_class(parsec_taskpool_t *tp,
 
 parsec_task_t *
 parsec_dtd_create_task(parsec_taskpool_t *tp,
-                       parsec_body_t *fpointer, int priority,
+                       parsec_task_fn_t *fpointer, int priority,
                        int device_type,
                        const char *name_of_kernel, ...)
 {

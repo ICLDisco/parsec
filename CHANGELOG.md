@@ -36,12 +36,13 @@ Unreleased
  - `parsec_taskpool_add_incarnation()` gives a task class an incarnation at
    runtime, before the taskpool is enqueued. The runtime manages the flows of
    the task the same way whatever the device, and calls the body, a
-   `parsec_body_t` for every device type, once the data is in place.
- - A body gets a `parsec_body_args_t` built by the runtime for the call, whose
-   flags tell which members are set. A GPU body finds its device and stream in
-   it, adds to `pushout` the flows to send back to the host, and batches
-   pending tasks by giving it to `parsec_gpu_batch()`, which hands it the
-   `parsec_task_t` of the batch.
+   `parsec_task_fn_t` for every device type, once the data is in place.
+ - A body is called with the execution stream and a `parsec_task_exec_t`
+   built by the runtime for the call: the task, and fields whose
+   `PARSEC_TASK_EXEC_HAS_*` flags tell which are set. A GPU body finds its
+   device and stream in it, adds to `pushout` the flows to send back to the
+   host, and batches pending tasks by giving it to `parsec_gpu_batch()`, which
+   hands it the `parsec_task_t` of the batch.
  - An incarnation carries the `stage_in` and `stage_out` functions that move
    its data to and from a GPU, given to `parsec_taskpool_add_incarnation()`, so
    each device type can have its own.
@@ -52,13 +53,13 @@ Unreleased
    default. Set `--mca device_shift_completion 0` to restore the previous default.
  - Every chore of DTD, given to `parsec_dtd_task_class_add_chore()`,
    `parsec_dtd_insert_task()` or `parsec_dtd_create_task()`, is a
-   `parsec_body_t`. A CPU function takes the `parsec_body_args_t *` as third
-   argument, with no member set, and `parsec_dtd_funcptr_t` is gone. A GPU
+   `parsec_task_fn_t`, and `parsec_dtd_funcptr_t` is gone: a CPU function
+   finds its task in the `parsec_task_exec_t` it is called with. A GPU
    chore is called by the device once the data is on it, instead of being a
    submit function taking the device, the GPU task and the stream. Each GPU
    type of a task class keeps its own: a CUDA and a HIP chore no longer
    overwrite each other.
- - `parsec_body_t` and `parsec_body_args_t` are declared in
+ - `parsec_task_fn_t` and `parsec_task_exec_t` are declared in
    `parsec/runtime.h`, with the rest of the public API.
 
 ### Deprecated

@@ -55,33 +55,33 @@
 static int TILE_FULL;
 static double final_values[NB_ARRAYS];
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int array_index;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &host_array, &array_index);
     for( int elem = 0; elem < ARRAY_LEN; elem++ ) host_array[elem] = array_index;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int array_index;
-    (void)es; (void)args;
+    (void)es;
     parsec_dtd_unpack_args(this_task, &host_array, &array_index);
     final_values[array_index] = host_array[0];
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-static int update_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+static int update_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     void *host_out, *host_in_a, *host_in_b;
     double staging[ARRAY_LEN], first_a, first_b;
 

@@ -169,7 +169,7 @@ BODY [type=CUDA
 {
     int how_many = 1;
     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE];
-    int nb_tasks = parsec_gpu_batch(args, stage_custom_batch_match, &how_many, tasks);
+    int nb_tasks = parsec_gpu_batch(exec, stage_custom_batch_match, &how_many, tasks);
     if( nb_tasks < 0 ) {
         return nb_tasks;
     }

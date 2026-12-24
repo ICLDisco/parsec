@@ -32,15 +32,14 @@
 
 extern "C" {
     extern int gemm_lz_verbose;
-    int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                       parsec_body_args_t *args);
+    int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_exec_t *exec);
 }
 
-int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                   parsec_body_args_t *args)
+int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
-    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
     (void)es;
     int m, n, k, mb, nb, kb;
     struct timeval start, end, diff;

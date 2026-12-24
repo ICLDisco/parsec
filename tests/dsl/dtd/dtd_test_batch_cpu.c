@@ -16,14 +16,15 @@
 static int32_t observed_sum = 0;
 
 static parsec_hook_return_t
-batch_cpu_task(parsec_execution_stream_t *es, parsec_task_t *this_task, parsec_body_args_t *args)
+batch_cpu_task(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int value;
 
     parsec_dtd_unpack_args(this_task, &value);
     (void)parsec_atomic_fetch_add_int32(&observed_sum, value);
 
-    (void)es; (void)args;
+    (void)es;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

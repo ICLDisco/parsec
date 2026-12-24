@@ -480,7 +480,7 @@ typedef struct __parsec_internal_incarnation_s {
     int32_t                     flags;
     parsec_evaluate_function_t *evaluate;
     parsec_hook_t              *hook;
-    parsec_body_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
+    parsec_task_fn_t           *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
                                            *   generic hook of its device type once the flows are managed. */
     parsec_stage_in_function_t  *stage_in;  /**< How a GPU incarnation brings its data to the device, and */
     parsec_stage_out_function_t *stage_out; /**< sends it back; NULL for the default transfers. */
@@ -609,12 +609,13 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
  *   hands the ownership of the written data to the device that runs the task,
  *   and for an accelerator stages the data in and out. The body only computes.
  *
- *   The body is a parsec_body_t whatever the device type: it is called with
- *   the execution stream, the task and what the runtime gives it for this
- *   call, and returns what a BODY returns. For an accelerator it is called by
- *   the thread managing the device once the data is on it, and args->gpu
- *   holds the device, the stream to submit to, and what parsec_gpu_batch()
- *   needs to find the tasks to batch with.
+ *   The body is a parsec_task_fn_t whatever the device type: it is called
+ *   with the execution stream and a parsec_task_exec_t holding the task and
+ *   what the runtime gives it for this call, and returns what a BODY
+ *   returns. For an accelerator it is called by the thread managing the
+ *   device once the data is on it, and exec->gpu holds the device, the
+ *   stream to submit to, and what parsec_gpu_batch() needs to find the tasks
+ *   to batch with.
  *
  *   The incarnations are tried in the order they were given. Like
  *   parsec_task_class_drop_chores(), this has to be called before the
@@ -646,7 +647,7 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
  *         functions are given to an incarnation that is not on a GPU.
  */
 int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
-                                    parsec_evaluate_function_t *evaluate, parsec_body_t *body,
+                                    parsec_evaluate_function_t *evaluate, parsec_task_fn_t *body,
                                     parsec_stage_in_function_t *stage_in,
                                     parsec_stage_out_function_t *stage_out);
 

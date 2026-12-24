@@ -25,11 +25,11 @@ static struct user_allocation {
 } *allocations;
 static int cpu_observed = -1;
 
-static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_t *task,
-                         parsec_body_args_t *args)
+static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_exec_t *exec)
 {
+    parsec_task_t *task = exec->task;
     int *value, writer;
-    (void)stream; (void)args;
+    (void)stream;
     parsec_dtd_unpack_args(task, &writer, &value);
     if( task->taskpool->context->my_rank != writer )
         parsec_fatal("CPU increment ran on the wrong rank (expected %d)", writer);
@@ -37,11 +37,11 @@ static int cpu_increment(parsec_execution_stream_t *stream, parsec_task_t *task,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task,
-                    parsec_body_args_t *args)
+static int cpu_read(parsec_execution_stream_t *stream, parsec_task_exec_t *exec)
 {
+    parsec_task_t *task = exec->task;
     int *value;
-    (void)stream; (void)args;
+    (void)stream;
     parsec_dtd_unpack_args(task, &value);
     cpu_observed = *value;
     return PARSEC_HOOK_RETURN_DONE;
@@ -49,30 +49,28 @@ static int cpu_read(parsec_execution_stream_t *stream, parsec_task_t *task,
 
 static int fallback_runs = 0;
 
-static int cpu_fallback_increment(parsec_execution_stream_t *stream, parsec_task_t *task,
-                                  parsec_body_args_t *args)
+static int cpu_fallback_increment(parsec_execution_stream_t *stream, parsec_task_exec_t *exec)
 {
+    parsec_task_t *task = exec->task;
     int *value;
-    (void)stream; (void)args;
+    (void)stream;
     parsec_dtd_unpack_args(task, &value);
     (*value)++;
     fallback_runs++;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cuda_decline(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                        parsec_body_args_t *args)
+static int cuda_decline(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)args;
+    (void)es; (void)exec;
     return PARSEC_HOOK_RETURN_DISABLE;
 }
 
-static int cuda_increment(parsec_execution_stream_t *es, parsec_task_t *this_task,
-                          parsec_body_args_t *args)
+static int cuda_increment(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_device_gpu_module_t *device = args->gpu.device;
-    parsec_gpu_exec_stream_t *stream = args->gpu.stream;
-    parsec_gpu_task_t *task = args->gpu.gpu_task;
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *stream = exec->gpu.stream;
     (void)es;
     int *value;
     void *user_buffer = allocations[device->super.device_index].buffer;

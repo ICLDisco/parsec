@@ -12,8 +12,9 @@
 #include "parsec/execution_stream.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
 
-int task( parsec_execution_stream_t    *es, parsec_task_t *this_task, parsec_body_args_t *args) {
-    (void)es; (void)args;
+int task( parsec_execution_stream_t *es, parsec_task_exec_t *exec) {
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int delta, m, n, *A;
 
     parsec_dtd_unpack_args(this_task, &A, &m, &n, &delta);
