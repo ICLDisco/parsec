@@ -12,6 +12,12 @@ Unreleased
 
 ### Added
 
+ - CMake: the PaRSEC package exposes its optional features as components
+   (`CUDA`, `HIP`, `LEVEL_ZERO`, `DPCPP`, `MPI`, `HWLOC`, `PAPI`, `OTF2`,
+   `PROF_TRACE`). `find_package(PaRSEC REQUIRED COMPONENTS CUDA)` fails if
+   PaRSEC was built without CUDA; with `OPTIONAL_COMPONENTS`, test
+   `PaRSEC_<component>_FOUND`.
+
 ### Changed
 
  - GPU: worker threads now handle eligible accelerator task completions by
