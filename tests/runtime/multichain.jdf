@@ -195,7 +195,11 @@ int main(int argc, char* argv[])
 #ifdef DISTRIBUTED
         MPI_Barrier(MPI_COMM_WORLD);
         comm = comms[i];
-        if( MPI_COMM_NULL == comm ) continue;
+        if( MPI_COMM_NULL == comm ) {
+            /* Leaving the current communicator is collective over it too */
+            parsec_remote_dep_set_ctx(parsec, (intptr_t)MPI_COMM_SELF);
+            continue;
+        }
         MPI_Comm_size(comm, &size);
         MPI_Comm_rank(comm, &rank);
         if(verbose>0) printf("Starting the test %d (using communicator %s) (%d/%d)\n", i, comm_name[i], rank, size);
