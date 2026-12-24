@@ -23,6 +23,15 @@ Unreleased
 
 ### Fixed
 
+ - `parsec_vector_two_dim_cyclic_init` no longer loops forever for
+   `PARSEC_VECTOR_DISTRIB_DIAG` on a grid with P < Q, and the
+   `PARSEC_VECTOR_DISTRIB_ROW` and `PARSEC_VECTOR_DISTRIB_COL` collections
+   allocate the segments their `rank_of` gives each process: they sized
+   their storage with the other dimension of the grid, so any grid larger
+   than 1x1 had processes writing past their storage.
+ - The debug checks of the vector collections' `data_of` and `vpid_of` no
+   longer fail for a vector that starts past its first segment.
+
 
 v5.0.2612 - 2026-12-23
 ----------------------
