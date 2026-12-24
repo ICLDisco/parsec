@@ -186,6 +186,7 @@ static int parsec_ce_am_design_version = 0;
 static int parsec_ce_am_build_version = 0;
 static parsec_atomic_lock_t parsec_ce_am_build_lock = PARSEC_ATOMIC_UNLOCKED;
 static int mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag);
+static void mpi_funnelled_tag_release_requests(parsec_ce_tag_t tag);
 
 /* Range of index allowed for each type of request.
  * For registered tags, each gets a tested window in array_of_requests,
@@ -609,19 +610,15 @@ int parsec_mpi_sendrecv(parsec_comm_engine_t *ce,
  * their persistent receives are retired here, and posted again on the new
  * communicators by the next rebuild of the AM requests.
  *
- * All communications must be complete. Each process completes its own posted
- * receives by sending to itself, as MPI_Cancel is broken on Cray MPICH.
+ * All communications must be complete.
  */
 static void mpi_funnelled_release_engine_comms(parsec_context_t *context)
 {
-    int my_rank;
-
     assert(MPI_COMM_NULL != parsec_ce_mpi_comm);
     assert(mpi_funnelled_last_active_req == mpi_funnelled_static_req_idx);
     assert(parsec_list_nolock_is_empty(&mpi_funnelled_dynamic_sendreq_fifo));
     assert(parsec_list_nolock_is_empty(&mpi_funnelled_dynamic_recvreq_fifo));
 
-    MPI_Comm_rank(parsec_ce_mpi_comm, &my_rank);
     parsec_atomic_lock(&parsec_ce_am_build_lock);
     for( int tag = 0; tag < PARSEC_MAX_REGISTERED_TAGS; tag++ ) {
         mpi_funnelled_tag_t *tag_struct = &parsec_mpi_funnelled_array_of_registered_tags[tag];
@@ -633,31 +630,7 @@ static void mpi_funnelled_release_engine_comms(parsec_context_t *context)
         if( PARSEC_CE_TAG_STATUS_ACTIVE != tag_struct->status )
             continue;
 
-        MPI_Request *self_sends = (MPI_Request*)malloc(tag_struct->req_count * sizeof(MPI_Request));
-        MPI_Status *statuses = (MPI_Status*)malloc(tag_struct->req_count * sizeof(MPI_Status));
-        for( int i = 0; i < tag_struct->req_count; i++ ) {
-            MPI_Isend(NULL, 0, MPI_BYTE, my_rank, tag, parsec_ce_mpi_am_comm[tag], &self_sends[i]);
-        }
-        MPI_Waitall(tag_struct->req_count, tag_struct->reqs, statuses);
-        MPI_Waitall(tag_struct->req_count, self_sends, MPI_STATUSES_IGNORE);
-#if defined(PARSEC_DEBUG_PARANOID)
-        for( int count, i = 0; i < tag_struct->req_count; i++ ) {
-            MPI_Get_count(&statuses[i], MPI_BYTE, &count);
-            assert(0 == count);  /* an active message would be lost */
-        }
-#endif  /* defined(PARSEC_DEBUG_PARANOID) */
-        free(statuses);
-        free(self_sends);
-
-        for( int i = 0; i < tag_struct->req_count; i++ ) {
-            MPI_Request_free(&tag_struct->reqs[i]);
-        }
-        free(tag_struct->reqs);
-        tag_struct->reqs = NULL;
-        free(tag_struct->reqs_in_testsome);
-        tag_struct->reqs_in_testsome = NULL;
-        free(tag_struct->am_backend_memory);
-        tag_struct->am_backend_memory = NULL;
+        mpi_funnelled_tag_release_requests(tag);
         tag_struct->start_idx = -1;
         tag_struct->req_idx = 0;
         tag_struct->status = PARSEC_CE_TAG_STATUS_ENABLE;
@@ -1328,6 +1301,45 @@ static int parsec_ce_rebuild_am_requests(void)
     return PARSEC_SUCCESS;
 }
 
+/**
+ * Retire the posted persistent receives of a tag and release their buffers.
+ * The registration of the tag (callback, number of requests) is left untouched.
+ */
+static void
+mpi_funnelled_tag_release_requests(parsec_ce_tag_t tag)
+{
+    mpi_funnelled_tag_t *tag_struct = &parsec_mpi_funnelled_array_of_registered_tags[tag];
+
+#if defined(CRAY_MPICH_VERSION)
+    /* MPI_Cancel is broken on Cray: complete the receives by sending to ourselves */
+    MPI_Request *self_sends = (MPI_Request*)malloc(tag_struct->req_count * sizeof(MPI_Request));
+    int my_rank;
+
+    MPI_Comm_rank(parsec_ce_mpi_am_comm[tag], &my_rank);
+    for( int i = 0; i < tag_struct->req_count; i++ ) {
+        MPI_Isend(NULL, 0, MPI_BYTE, my_rank, (int)tag, parsec_ce_mpi_am_comm[tag], &self_sends[i]);
+    }
+    MPI_Waitall(tag_struct->req_count, tag_struct->reqs, MPI_STATUSES_IGNORE);
+    MPI_Waitall(tag_struct->req_count, self_sends, MPI_STATUSES_IGNORE);
+    free(self_sends);
+#else
+    for(int flag, i = 0; i < tag_struct->req_count; i++) {
+        MPI_Cancel(&tag_struct->reqs[i]);
+        MPI_Test(&tag_struct->reqs[i], &flag, MPI_STATUS_IGNORE);
+    }
+#endif  /* defined(CRAY_MPICH_VERSION) */
+    for( int i = 0; i < tag_struct->req_count; i++ ) {
+        MPI_Request_free(&tag_struct->reqs[i]);
+        assert( MPI_REQUEST_NULL == tag_struct->reqs[i] );
+    }
+    free(tag_struct->reqs);
+    tag_struct->reqs = NULL;
+    free(tag_struct->reqs_in_testsome);
+    tag_struct->reqs_in_testsome = NULL;
+    free(tag_struct->am_backend_memory);
+    tag_struct->am_backend_memory = NULL;
+}
+
 static int
 mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag)
 {
@@ -1336,23 +1348,7 @@ mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag)
 
     if( (PARSEC_CE_TAG_STATUS_ACTIVE == tag_struct->status) ||
         (PARSEC_CE_TAG_STATUS_DISABLE == tag_struct->status) ) {
-        MPI_Status status;
-
-        for(int flag, i = 0; i < tag_struct->req_count; i++) {
-#if !defined(CRAY_MPICH_VERSION)
-            // MPI Cancel broken on Cray
-            MPI_Cancel(&tag_struct->reqs[i]);
-            MPI_Test(&tag_struct->reqs[i], &flag, &status);
-#endif
-            MPI_Request_free(&tag_struct->reqs[i]);
-            assert( MPI_REQUEST_NULL == tag_struct->reqs[i] );
-        }
-        free(tag_struct->reqs);
-        tag_struct->reqs = NULL;
-        free(tag_struct->reqs_in_testsome);
-        tag_struct->reqs_in_testsome = NULL;
-        free(tag_struct->am_backend_memory);
-        tag_struct->am_backend_memory = NULL;
+        mpi_funnelled_tag_release_requests(tag);
     }
     tag_struct->callback = NULL;
     tag_struct->cb_data = NULL;
