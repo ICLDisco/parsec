@@ -132,6 +132,11 @@ if(PARSEC_HAVE_CUDA)
       set_tests_properties(runtime/cuda/${_name}:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
     endif()
   endforeach()
+  if(TARGET gpu_new_cpu_readers)
+    # Self-checking: the result is the exit code. The two readers need a thread each.
+    parsec_addtest_cmd(runtime/cuda/gpu_new_cpu_readers:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_new_cpu_readers --mca runtime_num_cores 4)
+    set_tests_properties(runtime/cuda/gpu_new_cpu_readers:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 60)
+  endif()
   if(TARGET gpu_writeback_version)
     # Self-checking: the result is the exit code.
     parsec_addtest_cmd(runtime/cuda/gpu_writeback_version:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_writeback_version)
