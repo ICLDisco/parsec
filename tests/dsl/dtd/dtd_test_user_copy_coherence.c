@@ -57,19 +57,23 @@ static int cpu_fallback_increment(parsec_execution_stream_t *stream, parsec_task
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cuda_decline(parsec_device_gpu_module_t *device, parsec_gpu_task_t *task,
-                        parsec_gpu_exec_stream_t *stream)
+static int cuda_decline(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    (void)device; (void)task; (void)stream;
+    (void)es; (void)args;
     return PARSEC_HOOK_RETURN_DISABLE;
 }
 
-static int cuda_increment(parsec_device_gpu_module_t *device, parsec_gpu_task_t *task,
-                          parsec_gpu_exec_stream_t *stream)
+static int cuda_increment(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                          parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *device = args->gpu.device;
+    parsec_gpu_exec_stream_t *stream = args->gpu.stream;
+    parsec_gpu_task_t *task = args->gpu.gpu_task;
+    (void)es;
     int *value;
     void *user_buffer = allocations[device->super.device_index].buffer;
-    parsec_dtd_unpack_args(task->ec, &value);
+    parsec_dtd_unpack_args(this_task, &value);
     if( value != user_buffer )
         parsec_fatal("CUDA task received %p instead of the user allocation %p", (void *)value, user_buffer);
     dtd_test_cpu_writer_after_gpu_add_one(value, 1, ((parsec_cuda_exec_stream_t *)stream)->cuda_stream);

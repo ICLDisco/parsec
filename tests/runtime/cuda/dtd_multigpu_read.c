@@ -62,15 +62,14 @@ static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-static int step_on_cuda(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    (void)es;
     int task_index;
     void *host_out, *host_in_a, *host_in_b;
     double staging[ARRAY_LEN];
-    (void)gpu_stream;
 
     parsec_dtd_unpack_args(this_task, &task_index, &host_out, &host_in_a, &host_in_b);
     double *dev_out  = parsec_dtd_get_dev_ptr(this_task, 0);

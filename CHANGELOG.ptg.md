@@ -17,6 +17,13 @@ Changelog for features specific to the PTG Domain Specific Language
    which goes into the incarnation. The BODY properties `<flow>.size` and
    `<flow>.dc` are removed and rejected: the device copy has the span of the
    data, and the stage functions find the data collection from the task.
+ - A CUDA, HIP or DPCPP BODY is generated as a `parsec_body_t`, run by the
+   generic GPU hook like an incarnation given at runtime: the runtime decides
+   which written flows go back to the host. The BODY sees `args`, and still
+   `gpu_device`, `gpu_stream` and the device-typed `<type>_device` and
+   `<type>_stream`. `parsec_body` and `gpu_task` are gone: use
+   `<type>_stream-><type>_stream` for the native stream, `args->gpu.pushout`
+   to send a flow back to the host, and `parsec_gpu_batch()` to batch.
 
 
 2026-11-16

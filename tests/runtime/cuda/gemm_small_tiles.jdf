@@ -61,7 +61,7 @@ RW   C <- (0 == k) ? descC(m, n) : C GEMM(m, n, k-1)
 BODY [type=CUDA]
 {
     cublasStatus_t status;
-    cublasSetKernelStream( parsec_body.stream );
+    cublasSetKernelStream( cuda_stream->cuda_stream );
     cublasDgemm( 'N', 'N',
                  descC->super.mb, descC->super.nb, descA->super.nb,
                  1.0, (double*)A, descA->super.mb,

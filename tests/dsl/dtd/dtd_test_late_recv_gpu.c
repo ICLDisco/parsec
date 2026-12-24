@@ -63,13 +63,14 @@ cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-gpu_inc(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-        parsec_gpu_exec_stream_t *gpu_stream)
+gpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task,
+        parsec_body_args_t *args)
 {
-    (void)gpu_device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     uint32_t *written;
     int salt;
-    parsec_dtd_unpack_args(gpu_task->ec, &written, &salt);
+    parsec_dtd_unpack_args(this_task, &written, &salt);
     memory_pressure_cuda_inc(written, salt, ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream);
     (void)parsec_atomic_fetch_inc_int32(&gpu_bodies_executed);
     return PARSEC_HOOK_RETURN_DONE;

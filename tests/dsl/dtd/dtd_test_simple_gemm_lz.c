@@ -185,9 +185,8 @@ int initialize_matrix(parsec_context_t *parsec_context, int rank, parsec_matrix_
 }
 
 /* Defined in dtd_test_simple_gemm_lz_kernel.dpcpp.C */
-int gemm_kernel_lz(parsec_device_gpu_module_t *gpu_device,
-                   parsec_gpu_task_t *gpu_task,
-                   parsec_gpu_exec_stream_t *gpu_stream);
+int gemm_kernel_lz(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                   parsec_body_args_t *args);
 
 #if defined(HAVE_BLAS)
 int gemm_kernel_cpu(parsec_execution_stream_t *es,

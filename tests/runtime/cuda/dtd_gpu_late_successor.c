@@ -129,15 +129,13 @@ static volatile int step_has_run;
 /* Add one to the array, and look at what it was on the way. */
 static double device_saw_lowest, device_saw_highest;
 
-static int step_on_cuda(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+static int step_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    (void)es; (void)args;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];
-    (void)gpu_device; (void)gpu_stream;
 
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     double *dev_array = parsec_dtd_get_dev_ptr(this_task, 0);
@@ -155,15 +153,13 @@ static int step_on_cuda(parsec_device_gpu_module_t *gpu_device,
 }
 
 /* Look at the array on a GPU, and leave it as it is. */
-static int read_on_cuda(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+static int read_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    (void)es; (void)args;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];
-    (void)gpu_device; (void)gpu_stream;
 
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     double *dev_array = parsec_dtd_get_dev_ptr(this_task, 0);
@@ -178,15 +174,13 @@ static int read_on_cuda(parsec_device_gpu_module_t *gpu_device,
 }
 
 /* Write the array from scratch: what init_on_host and step_on_cuda make of it together. */
-static int fill_on_cuda(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+static int fill_on_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    (void)es; (void)args;
     void *host_array;
     int exec_rank;
     double staging[ARRAY_LEN];
-    (void)gpu_device; (void)gpu_stream;
 
     parsec_dtd_unpack_args(this_task, &exec_rank, &host_array);
     double *dev_array = parsec_dtd_get_dev_ptr(this_task, 0);

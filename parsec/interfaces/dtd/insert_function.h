@@ -358,7 +358,9 @@ parsec_dtd_tile_t * parsec_dtd_tile_new(parsec_taskpool_t *dtd_tp, int rank);
  * For direct insertion, `device_type` must name exactly one concrete CPU/GPU
  * device type supported by the taskpool. Device masks are only accepted by
  * `parsec_dtd_insert_task_with_task_class()`, where they select among concrete
- * chores already registered on the task class.
+ * chores already registered on the task class. For a GPU device type,
+ * `fpointer` is a parsec_body_t cast to parsec_dtd_funcptr_t, see
+ * parsec_dtd_task_class_add_chore().
  *
  */
 void
@@ -523,6 +525,10 @@ parsec_dtd_task_class_release(parsec_taskpool_t *tp, parsec_task_class_t *tc );
  * `device_type` must name exactly one CPU/GPU device type, and that device type
  * must be available in the taskpool. Device masks are task-insertion filters,
  * not chore definitions.
+ *
+ * `function` is a parsec_dtd_funcptr_t for the CPU, and a parsec_body_t for a
+ * GPU, which the device calls once the data is on it with the device and the
+ * stream in args->gpu. Each GPU type has its own.
  */
 int parsec_dtd_task_class_add_chore(parsec_taskpool_t *tp,
                                     parsec_task_class_t *tc,

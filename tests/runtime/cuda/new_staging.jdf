@@ -92,7 +92,7 @@ CTL   ctla <- (k >= lookQ) ? ctla GEMM(m, 0 .. descC->nt-1, k-lookQ)
 BODY [type=CUDA evaluate=stage_on_gpu]
 {
     cudaError_t err = cudaMemcpyAsync(AP, A, (size_t)descA->mb * descA->nb * sizeof(double),
-                                      cudaMemcpyDeviceToDevice, parsec_body.stream);
+                                      cudaMemcpyDeviceToDevice, cuda_stream->cuda_stream);
     PARSEC_CUDA_CHECK_ERROR( "cudaMemcpyAsync", err, {return PARSEC_HOOK_RETURN_ERROR;} );
 }
 END
@@ -123,7 +123,7 @@ CTL   ctlb <- (k >= lookP) ? ctlb GEMM(0 .. descC->mt-1, n, k-lookP)
 BODY [type=CUDA evaluate=stage_on_gpu]
 {
     cudaError_t err = cudaMemcpyAsync(BP, B, (size_t)descB->mb * descB->nb * sizeof(double),
-                                      cudaMemcpyDeviceToDevice, parsec_body.stream);
+                                      cudaMemcpyDeviceToDevice, cuda_stream->cuda_stream);
     PARSEC_CUDA_CHECK_ERROR( "cudaMemcpyAsync", err, {return PARSEC_HOOK_RETURN_ERROR;} );
 }
 END

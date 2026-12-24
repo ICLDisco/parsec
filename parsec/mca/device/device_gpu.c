@@ -2472,7 +2472,8 @@ parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
     gpu_task->submit = NULL;  /* parsec_device_kernel_exec() calls the body of the incarnation */
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;
 #if defined(PARSEC_PROF_TRACE)
-    gpu_task->prof_exec_state = PARSEC_GPU_TASK_PROF_EXEC_PENDING;
+    gpu_task->prof_exec_state = (chore->flags & PARSEC_CHORE_FLAG_NO_EXEC_PROFILE) ? PARSEC_GPU_TASK_PROF_EXEC_DISABLED
+                                                                                 : PARSEC_GPU_TASK_PROF_EXEC_PENDING;
 #endif
     gpu_task->stage_in  = (NULL != chore->stage_in)  ? chore->stage_in  : parsec_default_gpu_stage_in;
     gpu_task->stage_out = (NULL != chore->stage_out) ? chore->stage_out : parsec_default_gpu_stage_out;
@@ -4090,7 +4091,7 @@ parsec_gpu_batch_match(parsec_gpu_task_t *candidate, parsec_gpu_task_t *batch_he
     return rc;
 }
 
-int parsec_gpu_batch(const parsec_body_args_t *args,
+int parsec_gpu_batch(parsec_body_args_t *args,
                      parsec_gpu_batch_match_t match, void *data,
                      parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE])
 {
@@ -6047,11 +6048,13 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
 #if defined(PARSEC_PROF_DRY_BODY)
         rc = PARSEC_HOOK_RETURN_DONE;
 #else
-        const parsec_body_args_t args = { .flags = PARSEC_BODY_ARGS_GPU,
-                                          .gpu   = { .device   = gpu_device,
-                                                     .stream   = gpu_stream,
-                                                     .gpu_task = gpu_task } };
+        parsec_body_args_t args = { .flags = PARSEC_BODY_ARGS_GPU,
+                                    .gpu   = { .device   = gpu_device,
+                                               .stream   = gpu_stream,
+                                               .gpu_task = gpu_task,
+                                               .pushout  = gpu_task->pushout } };
         rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, this_task, &args);
+        gpu_task->pushout = args.gpu.pushout;
 #endif
     }
 #if defined(PARSEC_PROF_TRACE)

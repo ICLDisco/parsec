@@ -4037,6 +4037,32 @@ static void jdf_generate_simulation_cost_fct(const jdf_t *jdf, const jdf_functio
     string_arena_free(sa1);
 }
 
+/**
+ * Is a BODY of the given type run by the generic GPU hook ?
+ */
+static int jdf_body_type_is_gpu(const jdf_def_list_t *type_property)
+{
+    return (NULL != type_property) &&
+        (!strcasecmp(type_property->expr->jdf_var, "cuda") ||
+         !strcasecmp(type_property->expr->jdf_var, "hip")  ||
+         !strcasecmp(type_property->expr->jdf_var, "dpcpp"));
+}
+
+/**
+ * The name of the function holding a GPU BODY of a task class. It is global for
+ * DPCPP, so it is unique among the JDFs. To be freed by the caller.
+ */
+static char* jdf_gpu_body_name(const jdf_function_entry_t *f, const char *dev_upper)
+{
+    char *body_name;
+
+    if( asprintf(&body_name, "body_of_%s_%s_%s", jdf_basename, f->fname, dev_upper) < 0 ) {
+        jdf_fatal(JDF_OBJECT_LINENO(f), "Out of memory naming the %s body of %s\n", dev_upper, f->fname);
+        exit(1);
+    }
+    return body_name;
+}
+
 static void
 jdf_generate_function_incarnation_list( const jdf_t *jdf,
                                         const jdf_function_entry_t *f,
@@ -4069,7 +4095,11 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
             string_arena_add_string(sa, " | PARSEC_DEV_CHORE_ALLOW_BATCH");
         }
         string_arena_add_string(sa, ",\n");
-        string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
+        if( jdf_body_type_is_gpu(type_property) &&
+            !(profile_enabled(f->properties) && profile_enabled(body->properties)) )
+            string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NO_EXEC_PROFILE,\n");
+        else
+            string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
         jdf_find_property(body->properties, "device", &device_property);
         if( evaluate_property && device_property ) {
             fprintf(stdout, "Warning: Property %s defined at line %d is overruled by %s defined at line %d.\n", device_property->name, JDF_OBJECT_LINENO(device_property), evaluate_property->name, JDF_OBJECT_LINENO(evaluate_property));
@@ -4081,7 +4111,14 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
         else
             string_arena_add_string(sa, "      .evaluate = (parsec_evaluate_function_t*)%s,\n",
                                     (NULL == evaluate_property) ? "NULL" : evaluate_property->expr->jdf_c_code.fname);
-        string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s", base_name, dev_upper);
+        if( jdf_body_type_is_gpu(type_property) ) {
+            char *body_name = jdf_gpu_body_name(f, dev_upper);
+            string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)parsec_generic_gpu_hook,\n"
+                                        "      .body     = %s", body_name);
+            free(body_name);
+        } else {
+            string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s", base_name, dev_upper);
+        }
         jdf_find_property(body->properties, "stage_in", &stage_in_property);
         if( NULL != stage_in_property )
             string_arena_add_string(sa, ",\n      .stage_in  = %s", stage_in_property->expr->jdf_var);
@@ -6640,6 +6677,10 @@ static int jdf_has_gpu_chore(const jdf_t *jdf, const char *fname, const char *dn
     return 0;
 }
 
+/**
+ * The body of a CUDA, HIP or DPCPP BODY, which the generic GPU hook runs once
+ * the data is on the device.
+ */
 static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                                        const jdf_function_entry_t *f,
                                        const jdf_body_t* body,
@@ -6655,19 +6696,17 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     jdf_dataflow_t *fl;
     expr_info_t info = EMPTY_EXPR_INFO;
     int di;
-    int profile_on;
     char* output;
-    /* Where to generate the code of the kernel_submit function and of the BODY: C and CUDA-like
-     * bodies are compiled with the C compiler, DPCPP needs a different compiler and a different file. */
+    /* Where to generate the code of the BODY: C and CUDA-like bodies are compiled with the
+     * C compiler, DPCPP needs a different compiler and a different file. */
     jdf_output_fn_t gpu_output = coutput;
     int *gpu_lineno = &cfile_lineno;
     const char *gpu_filename = jdf_cfilename;
 
-    profile_on = profile_enabled(f->properties) && profile_enabled(body->properties);
-
     jdf_find_property(body->properties, "type", &type_property);
     char* dev_upper = strdup_upper(type_property->expr->jdf_var);
     char* dev_lower = strdup_lower(type_property->expr->jdf_var);
+    char* body_name = jdf_gpu_body_name(f, dev_upper);
     const int is_dpcpp = (0 == strcmp(dev_lower, "dpcpp"));
 
     if( is_dpcpp ) {
@@ -6702,20 +6741,17 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                             UTIL_DUMP_LIST_FIELD(sa, f->locals, next, name,
                                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-    /* Generate the kernel_submit structure and function */
+    /* The body is run by the generic GPU hook once the data is on the device. It
+     * sees the runtime arguments through args, and the device and the stream it
+     * gets there under the names of the device type. */
     if( is_dpcpp ) {
-        /* The kernel_submit is compiled as C++, and must be visible from C code */
-        gpu_output("extern \"C\" {\n"
-                   "  int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
-                   "                                parsec_gpu_task_t          *gpu_task,\n"
-                   "                                parsec_gpu_exec_stream_t   *gpu_stream);\n"
-                   "}\n"
-                   "\n"
-                   "int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
-                   "                              parsec_gpu_task_t           *gpu_task,\n"
-                   "                              parsec_gpu_exec_stream_t    *gpu_stream )\n"
+        /* Compiled as C++, and must be visible from C code */
+        gpu_output("extern \"C\" parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
+                   "                                     parsec_body_args_t *args)\n"
                    "{\n"
-                   "  %s *this_task = reinterpret_cast<%s *>(gpu_task->ec);\n"
+                   "  %s *this_task = reinterpret_cast<%s *>(__parsec_task);\n"
+                   "  parsec_device_gpu_module_t *gpu_device = args->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;\n"
                    "  parsec_device_level_zero_module_t *level_zero_device = reinterpret_cast<parsec_device_level_zero_module_t*>(gpu_device);\n"
                    "  parsec_level_zero_exec_stream_t *level_zero_stream = reinterpret_cast<parsec_level_zero_exec_stream_t*>(gpu_stream);\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = reinterpret_cast<__parsec_%s_internal_taskpool_t *>(this_task->taskpool);\n"
@@ -6723,38 +6759,29 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                    "  parsec_sycl_wrapper_device_t *parsec_sycl_device = level_zero_device->swd;\n"
                    "  parsec_sycl_wrapper_queue_t *parsec_sycl_queue = level_zero_stream->swq;\n"
                    "%s\n"
-                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)level_zero_device; (void)level_zero_stream;\n"
+                   "  (void)es; (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)level_zero_device; (void)level_zero_stream;\n"
                    "  (void)parsec_sycl_platform; (void)parsec_sycl_device; (void)parsec_sycl_queue;\n",
-                   jdf_basename, f->fname,
-                   jdf_basename, f->fname,
+                   body_name,
                    parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
                    jdf_basename, jdf_basename,
                    string_arena_get_string( sa3 ));
     } else {
-        gpu_output("struct parsec_body_%s_%s_%s_s {\n"
-                   "  uint8_t      index;\n"
-                   "  %sStream_t stream;\n"
-                   "};\n"
-                   "\n"
-                   "static int %s_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
-                   "                                  parsec_gpu_task_t           *gpu_task,\n"
-                   "                                  parsec_gpu_exec_stream_t    *gpu_stream )\n"
+        gpu_output("static parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
+                   "                                     parsec_body_args_t *args)\n"
                    "{\n"
-                   "  %s *this_task = (%s *)gpu_task->ec;\n"
+                   "  %s *this_task = (%s *)__parsec_task;\n"
+                   "  parsec_device_gpu_module_t *gpu_device = args->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;\n"
                    "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
                    "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-                   "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream };\n"
                    "%s\n"
-                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)parsec_body; (void)%s_device; (void)%s_stream;\n",
-                   dev_lower, jdf_basename, f->fname,
-                   dev_lower,
-                   dev_lower, jdf_basename, f->fname,
+                   "  (void)es; (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)%s_device; (void)%s_stream;\n",
+                   body_name,
                    parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
                    dev_lower, dev_lower, dev_lower,
                    dev_lower, dev_lower, dev_lower,
                    jdf_basename, jdf_basename,
-                   dev_lower, jdf_basename, f->fname, dev_lower, dev_lower, dev_lower, dev_lower,
                    string_arena_get_string( sa3 ),
                    dev_lower, dev_lower);
     }
@@ -6800,7 +6827,7 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     gpu_output("#if defined(PARSEC_DEBUG_NOISIER)\n"
                "  {\n"
                "    char tmp[MAX_TASK_STRLEN];\n"
-               "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tEnqueue on device %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
+               "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tRun the body of %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
                "           parsec_task_snprintf(tmp, MAX_TASK_STRLEN, (parsec_task_t *)this_task));\n"
                "  }\n"
                "#endif /* defined(PARSEC_DEBUG_NOISIER) */\n");
@@ -6859,132 +6886,14 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     }
 
     if( is_dpcpp ) {
-        /* The kernel_submit lives in the DPCPP file */
-        coutput("extern int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
-                "                                     parsec_gpu_task_t          *gpu_task,\n"
-                "                                     parsec_gpu_exec_stream_t   *gpu_stream);\n"
+        coutput("extern parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_t *__parsec_task,\n"
+                "                                     parsec_body_args_t *args);\n"
                 "\n",
-                jdf_basename, f->fname);
-    }
-
-    /* Generate the hook device */
-    coutput("static int %s_%s(parsec_execution_stream_t *es, %s *this_task)\n"
-            "{\n"
-            "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-            "  parsec_gpu_task_t *gpu_task;\n"
-            "  parsec_device_module_t *dev;\n"
-            "  %s\n"
-            "  (void)es; (void)__parsec_tp;\n"
-            "\n",
-            name, dev_upper, parsec_get_name(jdf, f, "task_t"),
-            jdf_basename, jdf_basename,
-            string_arena_get_string( sa3 ));
-
-    coutput("  dev = this_task->selected_device;\n"
-            "  assert(NULL != dev);\n"
-            "  assert(PARSEC_DEV_IS_GPU(dev->type));\n"
-            "\n"
-            "  gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);"
-            "  gpu_task->ec = (parsec_task_t*)this_task;\n"
-            "  gpu_task->submit = &%s_kernel_submit_%s_%s;\n"
-            "  gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;\n",
-            dev_lower, jdf_basename, f->fname);
-
-    /* Execution profiling is emitted by the common GPU runtime after the
-     * submit hook has finalized a possible batch. Preserve the PTG body-level
-     * profiling property on the wrapper so that common path can honor it.
-     */
-    coutput("#if defined(PARSEC_PROF_TRACE)\n"
-            "  gpu_task->prof_exec_state = %s;\n"
-            "#endif\n",
-            profile_on ? "PARSEC_GPU_TASK_PROF_EXEC_PENDING"
-                       : "PARSEC_GPU_TASK_PROF_EXEC_DISABLED");
-
-    coutput("  {\n"
-            "    const __parsec_chore_t *chore = &this_task->task_class->incarnations[this_task->selected_chore];\n"
-            "    gpu_task->stage_in  = (NULL != chore->stage_in)  ? chore->stage_in  : parsec_default_gpu_stage_in;\n"
-            "    gpu_task->stage_out = (NULL != chore->stage_out) ? chore->stage_out : parsec_default_gpu_stage_out;\n"
-            "  }\n");
-
-    /* Dump the dataflow */
-    coutput("  gpu_task->pushout = 0;\n");
-    for(fl = f->dataflow, di = 0; fl != NULL; fl = fl->next, di++) {
-        coutput("  gpu_task->flow_info[%d].flow    = &%s;\n",
-                di, JDF_OBJECT_ONAME( fl ));
-        if(fl->flow_flags & JDF_FLOW_TYPE_CTL) {
-            coutput("  gpu_task->flow_info[%d].flow_span = 0;\n", di);
-        } else {
-            coutput("  if (gpu_task->ec->data[%d].data_in != NULL) {\n"
-                    "    gpu_task->flow_info[%d].flow_span = gpu_task->ec->data[%d].data_in->original->span;\n"
-                    "  }\n", di, di, di);
-        }
-
-        if (fl->flow_flags & JDF_FLOW_TYPE_WRITE) {
-            jdf_dep_t *dl;
-            int testtrue, testfalse;
-
-            /**
-             * We force the pushout for every data that is not only going to the
-             * same kind of kernel in the future.
-             * (TODO: could be avoided with different GPU compliant kernels)
-             */
-            for(dl = fl->deps; dl != NULL; dl = dl->next) {
-                if( dl->dep_flags & JDF_DEP_FLOW_IN )
-                    continue;
-
-                testtrue = (dl->guard->calltrue != NULL) &&
-                    ((dl->guard->calltrue->var == NULL ) ||
-                     (!jdf_has_gpu_chore(jdf, dl->guard->calltrue->func_or_mem, dev_lower)));
-
-                testfalse = (dl->guard->callfalse != NULL) &&
-                    ((dl->guard->callfalse->var == NULL ) ||
-                     (!jdf_has_gpu_chore(jdf, dl->guard->callfalse->func_or_mem, dev_lower)));
-
-                switch( dl->guard->guard_type ) {
-                case JDF_GUARD_UNCONDITIONAL:
-                    if(testtrue) {
-                        coutput("  gpu_task->pushout |= (1 << %d);\n", di);
-                        goto nextflow;
-                    }
-                    break;
-                case JDF_GUARD_BINARY:
-                    if(testtrue) {
-                        coutput("  if( %s ) {\n"
-                                "    gpu_task->pushout |= (1 << %d);\n"
-                                "  }",
-                                dump_expr((void**)dl->guard->guard, &info), di);
-                    }
-                    break;
-                case JDF_GUARD_TERNARY:
-                    if( testtrue ) {
-                        if( testfalse ) {
-                            coutput("  gpu_task->pushout |= (1 << %d);\n", di);
-                        } else {
-                            coutput("  if( %s ) {\n"
-                                    "    gpu_task->pushout |= (1 << %d);\n"
-                                    "  }\n",
-                                    dump_expr((void**)dl->guard->guard, &info), di);
-                        }
-                    } else if ( testfalse ) {
-                        coutput("  if( !(%s) ) {\n"
-                                "    gpu_task->pushout |= (1 << %d);\n"
-                                "  }\n",
-                                dump_expr((void**)dl->guard->guard, &info), di);
-                    }
-                    break;
-                }
-            }
-          nextflow:
-            ;
-        }
+                body_name);
     }
     string_arena_free(info.sa);
-    coutput("  gpu_task->nb_flows = %d;  /* inherit the flows from the task_class */\n", di);
 
-    coutput("\n"
-            "  return dev->kernel_scheduler(dev, es, gpu_task);\n"
-            "}\n\n");
-
+    free(body_name);
     free(dev_lower);
     free(dev_upper);
     string_arena_free(sa);

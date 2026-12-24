@@ -539,10 +539,13 @@ gemm_kernel_cuda_submit_cublas_batched(parsec_gpu_task_t *gpu_task,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-int gemm_kernel_cuda(parsec_device_gpu_module_t *gpu_device,
-                     parsec_gpu_task_t *gpu_task,
-                     parsec_gpu_exec_stream_t *gpu_stream)
+int gemm_kernel_cuda(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                     parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
+    (void)es;
     gemm_cuda_stream_state_t *stream_state;
     cublasHandle_t handle;
     double *one_device = NULL;

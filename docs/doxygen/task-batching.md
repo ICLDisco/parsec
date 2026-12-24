@@ -5,47 +5,63 @@ Copyright (c) 2026 NVIDIA Corporation.  All rights reserved.
 Task Batching {#task_batching}
 ==============
 
-Task batching lets a device submit hook combine several compatible ready tasks
-into one device operation. The runtime still owns dependency management, data
-movement, completion, and release; the submit hook only decides which pending
-tasks are compatible with the task it was asked to submit.
+Task batching lets the body of a GPU incarnation combine several compatible
+ready tasks into one device operation. The runtime still owns dependency
+management, data movement, completion, and release; the body only decides which
+pending tasks are compatible with the task it was called for.
 
-Batching is opt-in at the incarnation level and in the device submit hook. A
-batch-capable incarnation may call `parsec_gpu_task_collect_batch()` from its
-submit hook; a hook that does not call the collector always submits the
-singleton task it was given.
+Batching is opt-in at the incarnation level and in the body. A batch-capable
+incarnation may call `parsec_gpu_batch()` from its body; a body that does not
+always computes the singleton task it was given.
 
 Enabling batching
 -----------------
 
-For PTG-generated tasks, mark the body with `batch = true` and call the
-collector from the device body that can use a batch. The `batch` property marks
-that generated incarnation as batch-capable; it does not force the runtime to
-batch tasks.
+A GPU body, whether a PTG BODY, a DTD chore or an incarnation given with
+`parsec_taskpool_add_incarnation()`, is a `parsec_body_t`. The device calls it
+with a `parsec_body_args_t` whose `gpu` member holds the device and the stream,
+and `parsec_gpu_batch()` takes these arguments to collect the tasks of the
+batch, head first:
 
 ```c
-BODY [type=CUDA
-      batch = true]
+static int
+gemm_match(const parsec_task_t *candidate, const parsec_task_t *head, void *data)
 {
-    int nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
-                                                   gemm_batch_match, NULL);
-    if( nb_batched < 0 ) {
-        return nb_batched;
-    }
+    (void)data;
+    return (candidate->task_class == head->task_class) ? PARSEC_GPU_TASK_BATCH_ACCEPT
+                                                       : PARSEC_GPU_TASK_BATCH_REJECT;
+}
 
-    /* Submit gpu_task, whose ring may now contain 1 + nb_batched tasks. */
+static parsec_hook_return_t
+gemm_cuda(parsec_execution_stream_t *es, parsec_task_t *task, parsec_body_args_t *args)
+{
+    parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE];
+    int nb_tasks = parsec_gpu_batch(args, gemm_match, NULL, tasks);
+
+    (void)es; (void)task;
+    if( nb_tasks < 0 ) {
+        return nb_tasks;
+    }
+    /* Compute the nb_tasks tasks on args->gpu.stream. */
+    return PARSEC_HOOK_RETURN_DONE;
 }
 ```
 
-For DTD tasks, add `PARSEC_DEV_CHORE_ALLOW_BATCH` to the device type when
-registering the chore that can batch, then use the same collection approach
-inside the registered device hook:
+For PTG-generated tasks, mark the body with `batch = true`; the BODY sees
+`args`. The `batch` property marks that generated incarnation as batch-capable;
+it does not force the runtime to batch tasks. For DTD tasks and incarnations
+given at runtime, add `PARSEC_DEV_CHORE_ALLOW_BATCH` to the device type:
 
 ```c
 parsec_dtd_task_class_add_chore(tp, tc,
                                 PARSEC_DEV_CUDA | PARSEC_DEV_CHORE_ALLOW_BATCH,
-                                kernel_cuda);
+                                gemm_cuda);
 ```
+
+`parsec_gpu_batch()` builds on the device-level collector described below,
+which a body reaches through `args->gpu.stream` and `args->gpu.gpu_task`: the
+examples that follow call these `gpu_stream` and `gpu_task`, and call the body
+the submit hook.
 
 The head task's selected device type must support batching at runtime, and the
 selected incarnation of the task passed to the submit hook must be marked
@@ -72,11 +88,12 @@ one. The MCA parameter `device_cuda_exec_delay_batch`
 (`device_level_zero_exec_delay_batch` for Level Zero) set to 0 submits
 batch-capable tasks as soon as there is room on the stream instead.
 
-Recommended collection helper
------------------------------
+Device-level collection helper
+------------------------------
 
-The preferred interface for GPU submit hooks is
-`parsec_gpu_task_collect_batch()`. The runtime passes the submit hook a
+Under `parsec_gpu_batch()` is `parsec_gpu_task_collect_batch()`, which a body
+that needs the ring itself (to split it, or to continue it after `AGAIN`) calls
+directly. The runtime passes the submit hook a
 singleton `parsec_gpu_task_t *gpu_task` on its initial invocation. The hook
 calls the collector with a callback that decides, for each task currently
 pending on the same stream, whether that candidate can be added to the batch
@@ -134,14 +151,15 @@ gemm_batch_match(parsec_gpu_task_t *candidate,
 }
 
 int
-gemm_kernel_cuda(parsec_device_gpu_module_t *gpu_device,
-                 parsec_gpu_task_t *gpu_task,
-                 parsec_gpu_exec_stream_t *gpu_stream)
+gemm_kernel_cuda(parsec_execution_stream_t *es, parsec_task_t *task,
+                 parsec_body_args_t *args)
 {
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
     int nb_batched;
     parsec_gpu_task_t *current;
 
-    (void)gpu_device;
+    (void)es; (void)task;
 
     nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
                                                gemm_batch_match, NULL);
@@ -277,13 +295,14 @@ for every member before reporting that another continuation is needed:
 
 ```c
 int
-submit_coroutine_batch(parsec_device_gpu_module_t *gpu_device,
-                       parsec_gpu_task_t *gpu_task,
-                       parsec_gpu_exec_stream_t *gpu_stream)
+submit_coroutine_batch(parsec_execution_stream_t *es, parsec_task_t *task,
+                       parsec_body_args_t *args)
 {
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    parsec_gpu_task_t *gpu_task = args->gpu.gpu_task;
     int nb_batched;
 
-    (void)gpu_device;
+    (void)es; (void)task;
     nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
                                                batch_match, NULL);
     if( nb_batched < 0 ) {

@@ -60,7 +60,7 @@ BODY [type=CUDA]
 {
     cudaError_t status = cudaMemsetAsync(A, k + 1,
                                          (size_t)descA->super.bsiz * sizeof(double),
-                                         parsec_body.stream);
+                                         cuda_stream->cuda_stream);
     if(cudaSuccess != status) {
         return PARSEC_HOOK_RETURN_ERROR;
     }

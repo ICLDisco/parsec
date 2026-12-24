@@ -60,12 +60,10 @@ parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task
 /* The tasks of a run write concurrently and cannot push the data out, so the epilogue has a GPU chore
  * for that: it computes nothing, the pushout is what the runtime does after the body. */
 static int
-parsec_dtd_atomic_write_epilogue_gpu_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-                                          parsec_gpu_exec_stream_t *gpu_stream)
+parsec_dtd_atomic_write_epilogue_gpu_body(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                                          parsec_body_args_t *args)
 {
-    (void)gpu_device;
-    (void)gpu_task;
-    (void)gpu_stream;
+    (void)es; (void)args;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

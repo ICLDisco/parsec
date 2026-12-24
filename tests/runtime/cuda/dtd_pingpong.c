@@ -78,17 +78,18 @@ int cpu_pong( parsec_execution_stream_t *es,
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 extern void cuda_pong_kernel(int *dev_data, int idx, void *stream);
 
-int cuda_pong(parsec_device_gpu_module_t *gpu_device,
-              parsec_gpu_task_t *gpu_task,
-              parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_pong(parsec_execution_stream_t *es, parsec_task_t *this_task,
+              parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     (void)gpu_device;
 
     int *dev_data;
     int rank, idx;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
-    parsec_task_t *this_task = gpu_task->ec;
     parsec_dtd_unpack_args(this_task, &rank, &dev_data, &idx);
 
     if(verbose)
@@ -103,17 +104,18 @@ int cuda_pong(parsec_device_gpu_module_t *gpu_device,
 #if defined(PARSEC_HAVE_DEV_HIP_SUPPORT)
 extern void hip_pong_kernel(int *dev_data, int idx, void *stream);
 
-int hip_pong(parsec_device_gpu_module_t *gpu_device,
-              parsec_gpu_task_t *gpu_task,
-              parsec_gpu_exec_stream_t *gpu_stream)
+int hip_pong(parsec_execution_stream_t *es, parsec_task_t *this_task,
+             parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     (void)gpu_device;
 
     int *dev_data;
     int rank, idx;
     parsec_hip_exec_stream_t *hip_stream = (parsec_hip_exec_stream_t*)gpu_stream;
 
-    parsec_task_t *this_task = gpu_task->ec;
     parsec_dtd_unpack_args(this_task, &rank, &dev_data, &idx);
 
     if(verbose)

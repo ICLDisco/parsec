@@ -286,8 +286,8 @@ BODY [type=CUDA]
     int remote = (rank_of_tile(descA, prev) != rank_of_tile(descA, t));
     int err = 0;
     double *u = (double*)malloc((size_t)bytes);
-    if( (cudaSuccess != cudaMemcpyAsync(u, U, (size_t)bytes, cudaMemcpyDeviceToHost, parsec_body.stream)) ||
-        (cudaSuccess != cudaStreamSynchronize(parsec_body.stream)) ) {
+    if( (cudaSuccess != cudaMemcpyAsync(u, U, (size_t)bytes, cudaMemcpyDeviceToHost, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaStreamSynchronize(cuda_stream->cuda_stream)) ) {
         fprintf(stderr, "tlr_bench: RECV_AUTO(%d, %d) cannot read the data back from the GPU\n", i, t);
         err++;
     } else {
@@ -339,8 +339,8 @@ BODY [type=CUDA]
     int remote = (rank_of_tile(descA, prev) != rank_of_tile(descA, t));
     int err = 0;
     double *u = (double*)malloc((size_t)bytes);
-    if( (cudaSuccess != cudaMemcpyAsync(u, U, (size_t)bytes, cudaMemcpyDeviceToHost, parsec_body.stream)) ||
-        (cudaSuccess != cudaStreamSynchronize(parsec_body.stream)) ) {
+    if( (cudaSuccess != cudaMemcpyAsync(u, U, (size_t)bytes, cudaMemcpyDeviceToHost, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaStreamSynchronize(cuda_stream->cuda_stream)) ) {
         fprintf(stderr, "tlr_bench: RECV_FIXED(%d, %d) cannot read the data back from the GPU\n", i, t);
         err++;
     } else {

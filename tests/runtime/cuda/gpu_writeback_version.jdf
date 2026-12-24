@@ -128,7 +128,7 @@ RW A <- descA(0, k)
 
 BODY [type=CUDA]
 {
-    cudaError_t status = cudaMemsetAsync(A, base, TILE_BYTES, parsec_body.stream);
+    cudaError_t status = cudaMemsetAsync(A, base, TILE_BYTES, cuda_stream->cuda_stream);
     if( cudaSuccess != status ) return PARSEC_HOOK_RETURN_ERROR;
 }
 END

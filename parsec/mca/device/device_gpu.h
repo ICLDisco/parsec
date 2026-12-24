@@ -807,7 +807,7 @@ typedef int (*parsec_gpu_batch_match_t)(const parsec_task_t *candidate,
  * @return The number of tasks in tasks, or a negative PARSEC_HOOK_RETURN_*
  *         if match returned an invalid action.
  */
-int parsec_gpu_batch(const parsec_body_args_t *args,
+int parsec_gpu_batch(parsec_body_args_t *args,
                      parsec_gpu_batch_match_t match, void *data,
                      parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE]);
 

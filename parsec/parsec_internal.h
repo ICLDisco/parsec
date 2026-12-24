@@ -489,16 +489,20 @@ typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
 #define PARSEC_BODY_ARGS_GPU                    0x01
 
 /**
- * What the runtime gives a body beyond the execution stream and the task. It
- * is built for each call, and is only valid during that call.
+ * What the runtime gives a body beyond the execution stream and the task, and
+ * what the body hands back. It is built for each call, and is only valid
+ * during that call.
  */
 typedef struct parsec_body_args_s {
-    uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
+    const uint32_t flags;  /**< PARSEC_BODY_ARGS_* of the members that are set */
     union {
         struct {
             parsec_device_gpu_module_t *const device;    /**< The device the task runs on */
             parsec_gpu_exec_stream_t   *const stream;    /**< The stream to submit the work to */
             parsec_gpu_task_t          *const gpu_task;  /**< For parsec_gpu_batch(), the body has no other use for it */
+            uint32_t                    pushout;         /**< The flows, by index, whose data goes back to the host
+                                                          *   once the body has run. The runtime sets the ones it
+                                                          *   knows of, the body may add others. */
         } gpu;
     };
 } parsec_body_args_t;
@@ -508,10 +512,11 @@ typedef struct parsec_body_args_s {
  * signature for every device type. It returns what a BODY returns.
  */
 typedef parsec_hook_return_t (parsec_body_t)(struct parsec_execution_stream_s *es, parsec_task_t *task,
-                                             const parsec_body_args_t *args);
+                                             parsec_body_args_t *args);
 
 #define PARSEC_CHORE_FLAG_NONE                  0x00
 #define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01
+#define PARSEC_CHORE_FLAG_NO_EXEC_PROFILE       0x02  /**< Do not trace the execution of a task run by an accelerator */
 typedef struct __parsec_internal_incarnation_s {
     int32_t                     type;
     int32_t                     flags;

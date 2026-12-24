@@ -62,17 +62,18 @@ int cpu_set_to_i( parsec_execution_stream_t *es,
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && defined(PARSEC_HAVE_CU_COMPILER)
-int cuda_set_to_i(parsec_device_gpu_module_t *gpu_device,
-                  parsec_gpu_task_t *gpu_task,
-                  parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_set_to_i(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                  parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     (void)gpu_device;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
     int *dev_data;
     int rank, nb, idx;
 
-    parsec_task_t *this_task = gpu_task->ec;
     parsec_dtd_unpack_args(this_task, &rank, &dev_data, &nb, &idx);
 
     if(verbose)
@@ -121,17 +122,18 @@ int cpu_multiply_by_2( parsec_execution_stream_t *es,
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && defined(PARSEC_HAVE_CU_COMPILER)
-int cuda_multiply_by_2(parsec_device_gpu_module_t *gpu_device,
-                       parsec_gpu_task_t *gpu_task,
-                       parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_multiply_by_2(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                       parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     (void)gpu_device;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
     int *dev_data;
     int nb, idx;
 
-    parsec_task_t *this_task = gpu_task->ec;
     parsec_dtd_unpack_args(this_task, &dev_data, &nb, &idx);
 
     if(verbose)
@@ -183,10 +185,12 @@ int cpu_accumulate( parsec_execution_stream_t *es,
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && defined(PARSEC_HAVE_CU_COMPILER)
-int cuda_accumulate(parsec_device_gpu_module_t *gpu_device,
-                    parsec_gpu_task_t *gpu_task,
-                    parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_accumulate(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                    parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)gpu_device;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
@@ -194,7 +198,6 @@ int cuda_accumulate(parsec_device_gpu_module_t *gpu_device,
     int nb, idx;
     int32_t *acc, **gpu_accs;
 
-    parsec_task_t *this_task = gpu_task->ec;
     parsec_dtd_unpack_args(this_task, &dev_data, &nb, &idx, &acc, &gpu_accs);
 
     if(verbose)

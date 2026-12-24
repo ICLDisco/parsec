@@ -2688,7 +2688,7 @@ parsec_hook_return_t parsec_generic_cpu_hook(parsec_execution_stream_t *es, pars
 {
     const parsec_task_class_t *tc = task->task_class;
     parsec_body_t *body = tc->incarnations[task->selected_chore].body;
-    const parsec_body_args_t args = { .flags = 0 };
+    parsec_body_args_t args = { .flags = 0 };
     const parsec_flow_t *flows[MAX_PARAM_COUNT];
 
     parsec_task_class_flows_by_index(tc, flows);

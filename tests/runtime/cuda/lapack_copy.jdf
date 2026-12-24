@@ -67,7 +67,7 @@ BODY [type=CUDA]
         __atomic_fetch_add(&wrong_datatype, 1, __ATOMIC_RELAXED);
     }
     status = cudaMemcpyAsync(B, A, descA->bsiz * sizeof(double),
-                             cudaMemcpyDeviceToDevice, parsec_body.stream);
+                             cudaMemcpyDeviceToDevice, cuda_stream->cuda_stream);
     if( cudaSuccess != status ) {
         return PARSEC_HOOK_RETURN_ERROR;
     }

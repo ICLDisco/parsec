@@ -125,7 +125,7 @@ RW   C <- (m == 0) ? C MAKE_C(g, r) : C GEMM(m-1, g, r)
 BODY [type=CUDA]
 {
     cublasStatus_t status;
-    cublasSetKernelStream( parsec_body.stream );
+    cublasSetKernelStream( cuda_stream->cuda_stream );
     cublasDgemm( 'N', 'N',
                  descA->super.mb, descA->super.nb, descA->super.mb,
                  0.0, (double*)A, descA->super.mb,

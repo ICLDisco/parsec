@@ -79,7 +79,7 @@ CTL P -> P SECOND(0 .. NE-1)
 
 BODY [type=CUDA]
 {
-    cudaError_t status = cudaMemsetAsync(A, j + 1, BLOCK_SIZE, parsec_body.stream);
+    cudaError_t status = cudaMemsetAsync(A, j + 1, BLOCK_SIZE, cuda_stream->cuda_stream);
     if(cudaSuccess != status) {
         return PARSEC_HOOK_RETURN_ERROR;
     }

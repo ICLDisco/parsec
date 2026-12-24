@@ -69,14 +69,13 @@ static int cpu_atomic_add_one(parsec_execution_stream_t *es, parsec_task_t *this
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cuda_add_one(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+static int cuda_add_one(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
-    parsec_task_t *this_task = gpu_task->ec;
     int on_rank, nb, *dev_data;
-    (void)gpu_device;
     parsec_dtd_unpack_args(this_task, &on_rank, &nb, &dev_data);
     dtd_test_cpu_writer_after_gpu_add_one(dev_data, nb, cuda_stream->cuda_stream);
     return PARSEC_HOOK_RETURN_DONE;

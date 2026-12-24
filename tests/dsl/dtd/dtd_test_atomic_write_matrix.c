@@ -129,14 +129,17 @@ task_cpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* ATOMIC_WRITE on a GPU */
 static int
-task_gpu_atomic_write(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-                      parsec_gpu_exec_stream_t *gpu_stream)
+task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int slot;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &slot);
+    parsec_dtd_unpack_args(this_task, &dev_data, &slot);
     used_device[slot] = gpu_device->super.device_index;
     (void)parsec_atomic_fetch_inc_int32((int32_t *)&executed[slot]);
     dtd_test_atomic_write_cuda_write(dev_data, slot, 1, cuda_stream->cuda_stream);
@@ -164,15 +167,16 @@ task_cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* The same on a GPU */
 static int
-task_gpu_check(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-               parsec_gpu_exec_stream_t *gpu_stream)
+task_gpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task,
+               parsec_body_args_t *args)
 {
-    (void)gpu_device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int expected_counter, expected_slots, set_marker;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &expected_counter, &expected_slots, &set_marker);
+    parsec_dtd_unpack_args(this_task, &dev_data, &expected_counter, &expected_slots, &set_marker);
     dtd_test_atomic_write_matrix_check(dev_data, expected_counter, expected_slots, set_marker, MARKER,
                                        gpu_errors, cuda_stream->cuda_stream);
     cudaStreamSynchronize(cuda_stream->cuda_stream);

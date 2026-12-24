@@ -115,8 +115,8 @@ stage_stride_out(parsec_gpu_task_t *gtask,
 static int64_t gemm_time_estimate(const parsec_task_t *task, parsec_device_module_t *dev);
 
 static int
-stage_custom_batch_match(parsec_gpu_task_t *candidate,
-                         parsec_gpu_task_t *batch_head,
+stage_custom_batch_match(const parsec_task_t *candidate,
+                         const parsec_task_t *batch_head,
                          void *callback_data)
 {
     int *how_many = (int *)callback_data;
@@ -127,7 +127,7 @@ stage_custom_batch_match(parsec_gpu_task_t *candidate,
     if( *how_many >= 5 ) {
         return PARSEC_GPU_TASK_BATCH_STOP;
     }
-    if( batch_head->ec->task_class == candidate->ec->task_class ) {
+    if( batch_head->task_class == candidate->task_class ) {
         (*how_many)++;
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output,
                              "Add task %p to the %p batch\n",
@@ -168,16 +168,15 @@ BODY [type=CUDA
       batch = true]
 {
     int how_many = 1;
-    int nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
-                                                   stage_custom_batch_match,
-                                                   &how_many);
-    if( nb_batched < 0 ) {
-        return nb_batched;
+    parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE];
+    int nb_tasks = parsec_gpu_batch(args, stage_custom_batch_match, &how_many, tasks);
+    if( nb_tasks < 0 ) {
+        return nb_tasks;
     }
-    if( nb_batched > 0 ) {
+    if( nb_tasks > 1 ) {
         PARSEC_DEBUG_VERBOSE(10, parsec_debug_output,
-                             "submit multiple tasks into one %p on stream %s{%p}\n",
-                             gpu_task, gpu_stream->name, (void*)gpu_stream);
+                             "submit %d tasks into one on stream %s{%p}\n",
+                             nb_tasks, gpu_stream->name, (void*)gpu_stream);
     }
     double lalpha = 1.0;
     double lbeta  = 2.0;
@@ -185,11 +184,10 @@ BODY [type=CUDA
     int ldam   = descA->mb;
 
     cublasStatus_t status;
-    cublasSetKernelStream( parsec_body.stream );
+    cublasSetKernelStream( cuda_stream->cuda_stream );
 
-    parsec_gpu_task_t* current_gpu_task = gpu_task;
-    do {
-        __parsec_stage_custom_TASK_GPU_task_t *task = (__parsec_stage_custom_TASK_GPU_task_t*)current_gpu_task->ec;
+    for( int i = 0; i < nb_tasks; i++ ) {
+        __parsec_stage_custom_TASK_GPU_task_t *task = (__parsec_stage_custom_TASK_GPU_task_t*)tasks[i];
         _f_A = task->data._f_A.data_out;
         A = PARSEC_DATA_COPY_GET_PTR(_f_A);
         cublasDgemm(  'N', 'N',
@@ -200,8 +198,7 @@ BODY [type=CUDA
         status = cublasGetError();
         PARSEC_CUDA_CHECK_ERROR( "cublasDgemm", status,
                                 {return PARSEC_HOOK_RETURN_ERROR;} );
-        current_gpu_task = (parsec_gpu_task_t*)current_gpu_task->list_item.list_next;
-    } while( current_gpu_task != gpu_task );
+    }
 }
 END
 
@@ -230,7 +227,7 @@ BODY [type=CUDA
     int ldbm   = descB->mb;
 
     cublasStatus_t status;
-    cublasSetKernelStream( parsec_body.stream );
+    cublasSetKernelStream( cuda_stream->cuda_stream );
     cublasDgemm(  'N', 'N',
                  tempmm, tempmm, tempmm,
                  lalpha, (double*)B, ldbm,

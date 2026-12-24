@@ -342,8 +342,7 @@ struct parsec_dtd_task_class_s {
     int8_t                     count_of_params;
     int                        ref_count;
     parsec_dtd_param_t        *params;
-    parsec_hook_t             *cpu_func_ptr;
-    parsec_advance_task_function_t gpu_func_ptr;
+    parsec_hook_t             *cpu_func_ptr;       /**< The GPU chores keep their body in the incarnation */
     int8_t                     atomic_write_fence; /**< prologue or epilogue of an ATOMIC_WRITE run */
     int8_t                     ordering_only;      /**< takes its data INOUT to order the other tasks, see
                                                     *   parsec_dtd_is_ordering_only() */

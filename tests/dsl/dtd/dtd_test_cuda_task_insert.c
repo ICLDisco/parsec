@@ -36,14 +36,15 @@ static unsigned int unique_id(int myrank, int i, int mt, int j, int nb)
     return myrank + (j + i * nb) * mt + 1;
 }
 
-int print_cuda_info_task(parsec_device_gpu_module_t *gpu_device,
-                         parsec_gpu_task_t *gpu_task,
-                         parsec_gpu_exec_stream_t *gpu_stream)
+int print_cuda_info_task(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                         parsec_body_args_t *args)
 {
+    parsec_device_gpu_module_t *gpu_device = args->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     int i;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
     parsec_device_cuda_module_t *cuda_device= (parsec_device_cuda_module_t*)gpu_device;
-    parsec_task_t *this_task = gpu_task->ec;
 
     parsec_dtd_unpack_args(this_task, &i);
 
@@ -111,18 +112,16 @@ int test_cuda_print_info(int world, int rank, parsec_context_t *parsec_context)
     return error_count;
 }
 
-int cuda_memset_task_fn(parsec_device_gpu_module_t *gpu_device,
-                        parsec_gpu_task_t *gpu_task,
-                        parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_memset_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                        parsec_body_args_t *args)
 {
-    (void)gpu_device;
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
     int *dev_data;
     int rank;
     int nb;
-
-    parsec_task_t *this_task = gpu_task->ec;
 
     parsec_dtd_unpack_args(this_task, &dev_data, &nb, &rank);
 
@@ -450,18 +449,16 @@ int write_task_fn(parsec_execution_stream_t *es,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-int cuda_read_task_fn(parsec_device_gpu_module_t *gpu_device,
-                      parsec_gpu_task_t *gpu_task,
-                      parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_read_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                      parsec_body_args_t *args)
 {
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     int *dev_data;
     int rank;
     int nb;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
-    parsec_task_t *this_task = gpu_task->ec;
-
-    (void)gpu_device;
 
     parsec_dtd_unpack_args(this_task, &dev_data, &nb, &rank);
 
@@ -650,18 +647,16 @@ int *get_cuda_device_index()
     return dev_index;
 }
 
-int cuda_cpy_task_fn(parsec_device_gpu_module_t *gpu_device,
-                     parsec_gpu_task_t *gpu_task,
-                     parsec_gpu_exec_stream_t *gpu_stream)
+int cuda_cpy_task_fn(parsec_execution_stream_t *es, parsec_task_t *this_task,
+                     parsec_body_args_t *args)
 {
+    parsec_gpu_exec_stream_t *gpu_stream = args->gpu.stream;
+    (void)es;
     int *dev_data_0, *dev_data_1;
     int rank;
     int nb;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
 
-    (void)gpu_device;
-
-    parsec_task_t *this_task = gpu_task->ec;
 
     parsec_dtd_unpack_args(this_task, &dev_data_0, &dev_data_1, &nb, &rank);
 
