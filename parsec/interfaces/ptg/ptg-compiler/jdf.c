@@ -1093,6 +1093,10 @@ static int jdf_sanity_check_remote_memory_references(void)
  * The BODY properties dyld and dyldtype had the runtime look a function up for
  * the incarnation. The body calls the function itself now, and the
  * application chooses which incarnations to give a task class.
+ *
+ * <flow>.size gave the device copy a span other than the span of the data,
+ * which is already the size of what the device holds, and <flow>.dc gave the
+ * stage functions a data collection, which they can reach from the task.
  */
 static int jdf_sanity_check_removed_body_properties(void)
 {
@@ -1102,11 +1106,61 @@ static int jdf_sanity_check_removed_body_properties(void)
     for( jdf_function_entry_t *f = current_jdf.functions; NULL != f; f = f->next ) {
         for( jdf_body_t *body = f->bodies; NULL != body; body = body->next ) {
             for( jdf_def_list_t *property = body->properties; NULL != property; property = property->next ) {
+                const char *suffix = strrchr(property->name, '.');
                 for( int i = 0; NULL != removed[i]; i++ ) {
                     if( strcmp(property->name, removed[i]) ) continue;
                     jdf_fatal(JDF_OBJECT_LINENO(property),
                               "the BODY property %s of task class %s is deprecated and no longer supported:"
                               " call the function from the body\n", removed[i], f->fname);
+                    rc = -1;
+                }
+                if( (NULL != suffix) && (0 == strcmp(suffix, ".size")) ) {
+                    jdf_fatal(JDF_OBJECT_LINENO(property),
+                              "the BODY property %s of task class %s is deprecated and no longer supported:"
+                              " the device copy has the span of the data\n", property->name, f->fname);
+                    rc = -1;
+                }
+                if( (NULL != suffix) && (0 == strcmp(suffix, ".dc")) ) {
+                    jdf_fatal(JDF_OBJECT_LINENO(property),
+                              "the BODY property %s of task class %s is deprecated and no longer supported:"
+                              " the stage functions find the data collection from the task\n",
+                              property->name, f->fname);
+                    rc = -1;
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+/**
+ * The stage functions of a GPU body are stored in its incarnation, so they
+ * must name a function.
+ */
+static int jdf_sanity_check_stage_properties(void)
+{
+    static const char *stages[] = { "stage_in", "stage_out", NULL };
+    int rc = 0;
+
+    for( jdf_function_entry_t *f = current_jdf.functions; NULL != f; f = f->next ) {
+        for( jdf_body_t *body = f->bodies; NULL != body; body = body->next ) {
+            jdf_expr_t *type = jdf_find_property(body->properties, "type", NULL);
+            int on_gpu = (NULL != type) && (JDF_VAR == type->op) &&
+                         (!strcasecmp(type->jdf_var, "CUDA") || !strcasecmp(type->jdf_var, "HIP") ||
+                          !strcasecmp(type->jdf_var, "DPCPP"));
+            for( int i = 0; NULL != stages[i]; i++ ) {
+                jdf_def_list_t *property;
+                jdf_expr_t *stage = jdf_find_property(body->properties, stages[i], &property);
+                if( NULL == stage ) continue;
+                if( !on_gpu ) {
+                    jdf_fatal(JDF_OBJECT_LINENO(property),
+                              "the BODY property %s of task class %s is only valid on a GPU body\n",
+                              stages[i], f->fname);
+                    rc = -1;
+                } else if( JDF_VAR != stage->op ) {
+                    jdf_fatal(JDF_OBJECT_LINENO(property),
+                              "the BODY property %s of task class %s must name a function\n",
+                              stages[i], f->fname);
                     rc = -1;
                 }
             }
@@ -1154,6 +1208,7 @@ int jdf_sanity_checks( jdf_warning_mask_t mask )
     /* Check the control validity */
     DO_CHECK( jdf_sanity_check_control() );
     DO_CHECK( jdf_sanity_check_removed_body_properties() );
+    DO_CHECK( jdf_sanity_check_stage_properties() );
     if( mask & JDF_WARN_DEPRECATED ) {
         DO_CHECK( jdf_sanity_check_deprecated_keywords() );
     }

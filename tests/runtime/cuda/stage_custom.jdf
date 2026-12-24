@@ -44,7 +44,7 @@ stage_stride_in(parsec_gpu_task_t *gtask,
                                                       but parsec_device_data_stage_in already selected the best
                                                       source for this input, so use it instead. */
             copy_out = task->data[i].data_out;
-            dc = (parsec_tiled_matrix_t*)gtask->flow_info[i].flow_dc;
+            dc = ((parsec_stage_custom_taskpool_t*)task->taskpool)->_g_descB;  /* the only flow staged this way */
             elem_sz = parsec_datadist_getsizeoftype(dc->mtype);
             in_elem_dev = (parsec_device_gpu_module_t*)parsec_mca_device_get( copy_in->device_index);
             if( !(in_elem_dev->super.type & PARSEC_DEV_CUDA) ) {
@@ -91,7 +91,7 @@ stage_stride_out(parsec_gpu_task_t *gtask,
         if(flow_mask & (1U << i)){
             copy_in = task->data[i].data_out;
             copy_out = copy_in->original->device_copies[0];
-            dc = (parsec_tiled_matrix_t*)gtask->flow_info[i].flow_dc;
+            dc = ((parsec_stage_custom_taskpool_t*)task->taskpool)->_g_descB;  /* the only flow staged this way */
             elem_sz = parsec_datadist_getsizeoftype(dc->mtype);
             /* copy width bytes height times, skipping pitch - width bytes every time */
             size_t dpitch = dc->llm * elem_sz;
@@ -222,10 +222,7 @@ RW B <- descB(m, k)
 
 BODY [type=CUDA
       stage_in=stage_stride_in
-      stage_out=stage_stride_out
-      /* B device default size will already be this one*/
-      B.size=%{return descB->mb*descB->nb*parsec_datadist_getsizeoftype(descB->mtype);%}
-      B.dc=descB]
+      stage_out=stage_stride_out]
 {
     double lalpha = 1.0;
     double lbeta  = 2.0;

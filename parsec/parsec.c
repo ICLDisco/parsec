@@ -2615,7 +2615,9 @@ void parsec_task_class_flows_by_index(const parsec_task_class_t *tc,
 }
 
 int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
-                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body)
+                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body,
+                                    parsec_stage_in_function_t *stage_in,
+                                    parsec_stage_out_function_t *stage_out)
 {
     parsec_task_class_t *tc = NULL;
     __parsec_chore_t *chores;
@@ -2657,6 +2659,11 @@ int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, 
                        type & PARSEC_DEV_ANY_TYPE, tc_name);
         return PARSEC_ERR_BAD_PARAM;
     }
+    if( ((NULL != stage_in) || (NULL != stage_out)) && (parsec_generic_cpu_hook == hook) ) {
+        parsec_warning("The incarnation 0x%x of %s does not run on a GPU, it cannot have stage functions",
+                       type & PARSEC_DEV_ANY_TYPE, tc_name);
+        return PARSEC_ERR_BAD_PARAM;
+    }
 
     for( nb_chores = 0; PARSEC_DEV_NONE != (tc->incarnations[nb_chores].type & PARSEC_DEV_ANY_TYPE); nb_chores++ );
     /* A task selects its incarnations through the 8 bits of its chore_mask */
@@ -2667,11 +2674,13 @@ int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, 
     chores = (__parsec_chore_t*)realloc((void*)tc->incarnations, (nb_chores + 2) * sizeof(__parsec_chore_t));
     if( NULL == chores ) return PARSEC_ERR_OUT_OF_RESOURCE;
     chores[nb_chores + 1] = chores[nb_chores];  /* the end marker */
-    chores[nb_chores] = (__parsec_chore_t){ .type     = type,
-                                            .flags    = PARSEC_CHORE_FLAG_NONE,
-                                            .evaluate = evaluate,
-                                            .hook     = hook,
-                                            .body     = body };
+    chores[nb_chores] = (__parsec_chore_t){ .type      = type,
+                                            .flags     = PARSEC_CHORE_FLAG_NONE,
+                                            .evaluate  = evaluate,
+                                            .hook      = hook,
+                                            .body      = body,
+                                            .stage_in  = stage_in,
+                                            .stage_out = stage_out };
     tc->incarnations = chores;
     return PARSEC_SUCCESS;
 }

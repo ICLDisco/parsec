@@ -13,6 +13,10 @@ Changelog for features specific to the PTG Domain Specific Language
  - The BODY properties `dyld` and `dyldtype`, and `parsec_body.dyld_fn`, are
    removed: `ptgpp` rejects a JDF that uses them. A body calls the function
    itself.
+ - The `stage_in` and `stage_out` properties of a GPU BODY must name a function,
+   which goes into the incarnation. The BODY properties `<flow>.size` and
+   `<flow>.dc` are removed and rejected: the device copy has the span of the
+   data, and the stage functions find the data collection from the task.
 
 
 2026-11-16

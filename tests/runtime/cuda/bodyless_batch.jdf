@@ -90,7 +90,7 @@ static int run(parsec_context_t *parsec, int M, int MB)
 
     tp = parsec_bodyless_batch_new((parsec_tiled_matrix_t *)&descA, &nb_batched, &max_batch);
     rc = parsec_taskpool_add_incarnation(&tp->super, "SCALE", PARSEC_DEV_CUDA | PARSEC_DEV_CHORE_ALLOW_BATCH,
-                                         NULL, scale_cuda);
+                                         NULL, scale_cuda, NULL, NULL);
     PARSEC_CHECK_ERROR(rc, "parsec_taskpool_add_incarnation");
     rc = parsec_context_add_taskpool(parsec, &tp->super);
     PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");

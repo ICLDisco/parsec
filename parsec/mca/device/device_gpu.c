@@ -2459,6 +2459,7 @@ parsec_hook_return_t
 parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 {
     const parsec_task_class_t *tc = task->task_class;
+    const __parsec_chore_t *chore = &tc->incarnations[task->selected_chore];
     parsec_device_module_t *dev = task->selected_device;
     const parsec_flow_t *flows[MAX_PARAM_COUNT];
     parsec_gpu_task_t *gpu_task;
@@ -2473,8 +2474,8 @@ parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 #if defined(PARSEC_PROF_TRACE)
     gpu_task->prof_exec_state = PARSEC_GPU_TASK_PROF_EXEC_PENDING;
 #endif
-    gpu_task->stage_in  = parsec_default_gpu_stage_in;
-    gpu_task->stage_out = parsec_default_gpu_stage_out;
+    gpu_task->stage_in  = (NULL != chore->stage_in)  ? chore->stage_in  : parsec_default_gpu_stage_in;
+    gpu_task->stage_out = (NULL != chore->stage_out) ? chore->stage_out : parsec_default_gpu_stage_out;
     gpu_task->pushout = 0;
 
     parsec_task_class_flows_by_index(tc, flows);
@@ -2485,7 +2486,6 @@ parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
         assert(NULL != flow);
         access = flow->flow_flags & PARSEC_FLOW_ACCESS_MASK;
         gpu_task->flow_info[i].flow = flow;
-        gpu_task->flow_info[i].flow_dc = NULL;
         gpu_task->flow_info[i].flow_span = 0;
         if( PARSEC_FLOW_ACCESS_NONE == access ) continue;  /* control flow */
         if( NULL != task->data[i].data_in )

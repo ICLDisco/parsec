@@ -39,12 +39,6 @@ BEGIN_C_DECLS
  * and the reader steps back out.
  */
 #define PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL 1024
-struct parsec_gpu_task_s;
-typedef struct parsec_gpu_task_s parsec_gpu_task_t;
-
-struct parsec_gpu_exec_stream_s;
-typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
-
 struct parsec_device_gpu_module_s;
 typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
 
@@ -117,45 +111,12 @@ typedef int (*parsec_gpu_task_split_cb_t)(parsec_gpu_task_t *member,
                                           parsec_gpu_task_t *batch_head,
                                           void *callback_data);
 
-/* Function type to transfer data to the GPU device.
- * Transfer transfer the <count> contiguous bytes from
- * task->data[i].data_in to task->data[i].data_out.
- *
- * @param[in] task parsec_task_t containing task->data[i].data_in, task->data[i].data_out.
- * @param[in] flow_mask indicating task flows for which to transfer.
- * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
- *
- */
-typedef int (parsec_stage_in_function_t)(parsec_gpu_task_t        *gtask,
-                                         uint32_t                  flow_mask,
-                                         parsec_gpu_exec_stream_t *gpu_stream);
-
-
-/* Function type to transfer data from the GPU device.
- * Transfer transfer the <count> contiguous bytes from
- * task->data[i].data_out to the copy on device 0.
- *
- * @param[in] task parsec_task_t containing task->data[i].data_in, task->data[i].data_out.
- * @param[in] flow_mask indicating task flows for which to transfer.
- * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
- *
- */
-typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
-                                          uint32_t                  flow_mask,
-                                          parsec_gpu_exec_stream_t *gpu_stream);
-
 typedef struct parsec_gpu_flow_info_s {
     const parsec_flow_t      *flow;         /* Some DSL might not have a task_class, but they still need to provide a flow. */
     size_t                    flow_span;    /* the span of the data on the device. For contiguous layout this is equal to the
                                              * size of the data, for all the other copies this should be the amount of memory
                                              * needed on the device.
                                              */
-    parsec_data_collection_t *flow_dc; /* the data collection from which the data originates. When the data copy is local, the data
-                                        * collection can be accessed via the data_t, but for all copies coming from the network there
-                                        * is no known data collection. Thus, for such cases the DSL need to provide a reference to the
-                                        * local data collection to be used for all transfers. This data collection is needed to get
-                                        * access to the mtype, to get the memory layout of the copy.
-                                        */
     /* The is private to the device code and should not be used outside the device driver */
     parsec_data_copy_t       *source; /* If the driver decides to acquire the data from a different
                                         * source, it will temporary store the best candidate here.

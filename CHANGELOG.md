@@ -40,6 +40,9 @@ Unreleased
  - A GPU body reaches its device stream with `parsec_gpu_current_stream()`,
    and batches pending tasks with `parsec_gpu_batch()`, which hands it the
    `parsec_task_t` of the batch.
+ - An incarnation carries the `stage_in` and `stage_out` functions that move
+   its data to and from a GPU, given to `parsec_taskpool_add_incarnation()`, so
+   each device type can have its own.
 
 ### Changed
 
@@ -56,6 +59,8 @@ Unreleased
    devices, `parsec_device_find_function()`, the MCA parameter
    `device_cuda_path` and the environment variables `PARSEC_CUCORES_LIB` and
    `PARSEC_LZCORES_LIB` are gone. A body calls the function it needs.
+ - The `flow_dc` field of the flows of a GPU task is gone: the stage functions
+   find the data collection of a flow from the task.
 
 ### Fixed
 

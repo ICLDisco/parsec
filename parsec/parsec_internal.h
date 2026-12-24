@@ -448,6 +448,36 @@ int parsec_update_deps_with_counter_count_task(parsec_taskpool_t *tp,
                                                const parsec_flow_t* PARSEC_RESTRICT origin_flow,
                                                const parsec_flow_t* PARSEC_RESTRICT dest_flow);
 
+struct parsec_gpu_task_s;
+typedef struct parsec_gpu_task_s parsec_gpu_task_t;
+
+struct parsec_gpu_exec_stream_s;
+typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
+
+/* Function type to transfer data to the GPU device.
+ * Transfer the flow_span bytes of every flow in flow_mask from the source
+ * copy selected by the device to task->data[i].data_out.
+ *
+ * @param[in] gtask the GPU task, whose ec is the task.
+ * @param[in] flow_mask indicating task flows for which to transfer.
+ * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
+ */
+typedef int (parsec_stage_in_function_t)(parsec_gpu_task_t        *gtask,
+                                         uint32_t                  flow_mask,
+                                         parsec_gpu_exec_stream_t *gpu_stream);
+
+/* Function type to transfer data from the GPU device.
+ * Transfer the flow_span bytes of every flow in flow_mask from
+ * task->data[i].data_out to the copy on device 0.
+ *
+ * @param[in] gtask the GPU task, whose ec is the task.
+ * @param[in] flow_mask indicating task flows for which to transfer.
+ * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
+ */
+typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
+                                          uint32_t                  flow_mask,
+                                          parsec_gpu_exec_stream_t *gpu_stream);
+
 #define PARSEC_CHORE_FLAG_NONE                  0x00
 #define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01
 typedef struct __parsec_internal_incarnation_s {
@@ -457,6 +487,8 @@ typedef struct __parsec_internal_incarnation_s {
     parsec_hook_t              *hook;
     parsec_hook_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
                                            *   generic hook of its device type once the flows are managed. */
+    parsec_stage_in_function_t  *stage_in;  /**< How a GPU incarnation brings its data to the device, and */
+    parsec_stage_out_function_t *stage_out; /**< sends it back; NULL for the default transfers. */
 } __parsec_chore_t;
 
 typedef struct parsec_property_s {
@@ -609,12 +641,19 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
  * @param[in] body
  *          The incarnation.
  *
+ * @param[in] stage_in, stage_out
+ *          How a GPU incarnation moves its data to and from the device, NULL
+ *          for the default transfers. Must be NULL on other device types.
+ *
  * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if the taskpool is already
  *         running, has no such task class, cannot hold one more incarnation
- *         for it, or no generic hook exists for this device type.
+ *         for it, no generic hook exists for this device type, or stage
+ *         functions are given to an incarnation that is not on a GPU.
  */
 int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
-                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body);
+                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body,
+                                    parsec_stage_in_function_t *stage_in,
+                                    parsec_stage_out_function_t *stage_out);
 
 /**
  * The hook of the incarnations given at runtime for PARSEC_DEV_CPU and

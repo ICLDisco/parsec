@@ -4048,6 +4048,8 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
     jdf_def_list_t* evaluate_property = NULL;
     jdf_def_list_t* device_property = NULL;
     jdf_def_list_t* batch_property = NULL;
+    jdf_def_list_t* stage_in_property = NULL;
+    jdf_def_list_t* stage_out_property = NULL;
 
     (void)jdf;
     string_arena_add_string(sa, "static const __parsec_chore_t __%s_chores[] ={\n", base_name);
@@ -4079,7 +4081,14 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
         else
             string_arena_add_string(sa, "      .evaluate = (parsec_evaluate_function_t*)%s,\n",
                                     (NULL == evaluate_property) ? "NULL" : evaluate_property->expr->jdf_c_code.fname);
-        string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s },\n", base_name, dev_upper);
+        string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s", base_name, dev_upper);
+        jdf_find_property(body->properties, "stage_in", &stage_in_property);
+        if( NULL != stage_in_property )
+            string_arena_add_string(sa, ",\n      .stage_in  = %s", stage_in_property->expr->jdf_var);
+        jdf_find_property(body->properties, "stage_out", &stage_out_property);
+        if( NULL != stage_out_property )
+            string_arena_add_string(sa, ",\n      .stage_out = %s", stage_out_property->expr->jdf_var);
+        string_arena_add_string(sa, " },\n");
         string_arena_add_string(sa, "#endif  /* defined(PARSEC_HAVE_DEV_%s_SUPPORT) */\n", dev_upper);
         free(dev_upper);
     }
@@ -6637,10 +6646,6 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                                        const char *name)
 {
     jdf_def_list_t *type_property;
-    jdf_def_list_t *stage_in_property;
-    jdf_def_list_t *stage_out_property;
-    jdf_def_list_t *size_property;
-    jdf_def_list_t *desc_property;
     jdf_def_list_t *device_property;
     jdf_def_list_t *prop;
     const char *device_expr;
@@ -6895,55 +6900,23 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
             profile_on ? "PARSEC_GPU_TASK_PROF_EXEC_PENDING"
                        : "PARSEC_GPU_TASK_PROF_EXEC_DISABLED");
 
-    /* Set up stage in/out callbacks */
-    jdf_find_property(body->properties, "stage_in", &stage_in_property);
-    coutput("  gpu_task->stage_in  = %s;\n", (NULL == stage_in_property) ? "parsec_default_gpu_stage_in"
-                                                                         : dump_expr((void **)stage_in_property->expr, &info));
-
-    jdf_find_property(body->properties, "stage_out", &stage_out_property);
-    coutput("  gpu_task->stage_out = %s;\n", (NULL == stage_out_property) ? "parsec_default_gpu_stage_out"
-                                                                          : dump_expr((void **)stage_out_property->expr, &info));
+    coutput("  {\n"
+            "    const __parsec_chore_t *chore = &this_task->task_class->incarnations[this_task->selected_chore];\n"
+            "    gpu_task->stage_in  = (NULL != chore->stage_in)  ? chore->stage_in  : parsec_default_gpu_stage_in;\n"
+            "    gpu_task->stage_out = (NULL != chore->stage_out) ? chore->stage_out : parsec_default_gpu_stage_out;\n"
+            "  }\n");
 
     /* Dump the dataflow */
     coutput("  gpu_task->pushout = 0;\n");
     for(fl = f->dataflow, di = 0; fl != NULL; fl = fl->next, di++) {
         coutput("  gpu_task->flow_info[%d].flow    = &%s;\n",
                 di, JDF_OBJECT_ONAME( fl ));
-
-        sprintf(sa->ptr, "%s.dc", fl->varname);
-        jdf_find_property(body->properties, sa->ptr, &desc_property);
-        if(desc_property == NULL) {
-            coutput("  gpu_task->flow_info[%d].flow_dc = NULL;\n", di);
-        }else{
-            coutput("  gpu_task->flow_info[%d].flow_dc = (parsec_data_collection_t *)%s;\n", di,
-                        dump_expr((void**)desc_property->expr, &info));
-        }
-
-        sprintf(sa->ptr, "%s.size", fl->varname);
-        jdf_find_property(body->properties, sa->ptr, &size_property);
-
         if(fl->flow_flags & JDF_FLOW_TYPE_CTL) {
-            if(size_property != NULL) {
-                fprintf(stderr, "Error: specifying GPU buffer size for CTL flow %s at line %d\n",
-                        fl->varname, JDF_OBJECT_LINENO(fl));
-                exit(-1);
-            }
             coutput("  gpu_task->flow_info[%d].flow_span = 0;\n", di);
         } else {
-            coutput("  // A shortcut to check if the flow exists\n");
-            coutput("  if (gpu_task->ec->data[%d].data_in != NULL) {\n", di);
-            if(size_property == NULL){
-                coutput("  gpu_task->flow_info[%d].flow_span = gpu_task->ec->data[%d].data_in->original->span;\n", di, di);
-            } else {
-                coutput("  gpu_task->flow_info[%d].flow_span = %s;\n",
-                        di, dump_expr((void **)size_property->expr, &info));
-                if( (stage_in_property == NULL) || ( stage_out_property == NULL )){
-                    coutput("  assert(gpu_task->ec->data[%d].data_in->original->span <= %s);\n",
-                            di, dump_expr((void**)size_property->expr, &info));
-                }
-
-            }
-            coutput("}\n");
+            coutput("  if (gpu_task->ec->data[%d].data_in != NULL) {\n"
+                    "    gpu_task->flow_info[%d].flow_span = gpu_task->ec->data[%d].data_in->original->span;\n"
+                    "  }\n", di, di, di);
         }
 
         if (fl->flow_flags & JDF_FLOW_TYPE_WRITE) {
