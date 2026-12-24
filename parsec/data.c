@@ -6,7 +6,6 @@
  */
 
 #include "parsec/parsec_config.h"
-#include "parsec/class/lifo.h"
 #include "parsec/constants.h"
 #include "parsec/mca/device/device.h"
 #include "parsec/utils/debug.h"
@@ -18,10 +17,6 @@
 #include "parsec/parsec_internal.h"
 #include "parsec/utils/zone_malloc.h"
 #include "parsec/mca/device/device_gpu.h"
-
-static parsec_lifo_t parsec_data_lifo;
-static parsec_lifo_t parsec_data_copies_lifo;
-
 
 static void parsec_data_copy_construct(parsec_data_copy_t* obj)
 {
@@ -186,8 +181,6 @@ PARSEC_OBJ_CLASS_INSTANCE(parsec_data_t, parsec_object_t,
 
 int parsec_data_init(parsec_context_t* context)
 {
-    PARSEC_OBJ_CONSTRUCT(&parsec_data_lifo, parsec_lifo_t);
-    PARSEC_OBJ_CONSTRUCT(&parsec_data_copies_lifo, parsec_lifo_t);
     /**
      * This is a trick. Now that we know the number of available devices
      * we can update the size of the parsec_data_t class to the correct value.
@@ -204,8 +197,6 @@ int parsec_data_init(parsec_context_t* context)
 
 int parsec_data_fini(parsec_context_t* context)
 {
-    PARSEC_OBJ_DESTRUCT(&parsec_data_lifo);
-    PARSEC_OBJ_DESTRUCT(&parsec_data_copies_lifo);
     /* back to the static size, the number of devices may differ next time */
     parsec_data_t_class.cls_sizeof = sizeof(parsec_data_t);
     (void)context;
@@ -217,23 +208,7 @@ int parsec_data_fini(parsec_context_t* context)
  */
 parsec_data_t* parsec_data_new(void)
 {
-    parsec_data_t* item = (parsec_data_t*)parsec_lifo_pop(&parsec_data_lifo);
-    if( NULL == item ) {
-        item = PARSEC_OBJ_NEW(parsec_data_t);
-        if( NULL == item ) return NULL;
-    } else {
-        PARSEC_OBJ_CONSTRUCT(item, parsec_object_t);
-    }
-    return item;
-}
-
-/**
- *
- */
-void parsec_data_delete(parsec_data_t* data)
-{
-    PARSEC_LIST_ITEM_SINGLETON((parsec_list_item_t*)data);
-    parsec_lifo_push(&parsec_data_lifo, (parsec_list_item_t*)data);
+    return PARSEC_OBJ_NEW(parsec_data_t);
 }
 
 inline int
@@ -304,16 +279,9 @@ int parsec_data_copy_detach(parsec_data_t* data,
 parsec_data_copy_t* parsec_data_copy_new(parsec_data_t* data, uint8_t device,
                                          parsec_datatype_t dtt, parsec_data_flag_t flags)
 {
-    parsec_data_copy_t* copy;
-
-    copy = (parsec_data_copy_t*)parsec_lifo_pop(&parsec_data_copies_lifo);
+    parsec_data_copy_t* copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
     if( NULL == copy ) {
-        copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
-        if( NULL == copy ) {
-            return NULL;
-        }
-    } else {
-        PARSEC_OBJ_CONSTRUCT(copy, parsec_data_copy_t);
+        return NULL;
     }
     copy->flags = flags;
     copy->dtt = dtt;
