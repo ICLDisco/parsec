@@ -810,8 +810,8 @@ parsec_device_new_prefetch(parsec_data_copy_t *source, parsec_taskpool_t *taskpo
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_PREFETCH;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_data_prefetch_tc;
     gpu_task->ec->taskpool = taskpool;
     /* Advice bypasses the scheduler, which normally inherits this priority. */
@@ -4223,8 +4223,8 @@ parsec_device_send_transfercomplete_cmd_to_device(parsec_data_copy_t *copy,
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_D2D_COMPLETE;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_d2d_complete_tc;
     gpu_task->ec->priority = INT32_MAX; /* This task should be executed as soon as possible */
     /* The pending heap compares gpu_task->priority, not gpu_task->ec->priority: priority
@@ -4284,8 +4284,8 @@ parsec_device_send_release_copy_cmd_to_device(parsec_data_copy_t *copy,
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_RELEASE_COPY;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_d2d_complete_tc;
     gpu_task->ec->priority = INT32_MAX;
     /* The pending heap orders on gpu_task->priority, which this direct-enqueue
@@ -4384,7 +4384,7 @@ static parsec_task_class_t parsec_device_writeback_request_tc = {
 /* What a request for a write-back is made of. The task comes first, because it
  * is what the command carries around and what is freed with the command. */
 typedef struct {
-    parsec_task_t                 task;
+    parsec_full_task_t            task;
     parsec_taskpool_t            *asker_taskpool;   /* of the running task that asked; the request has none */
     int                           has_host_layout;  /* @p host_layout tells how to make the host copy */
     parsec_dep_data_description_t host_layout;
@@ -4451,8 +4451,8 @@ parsec_device_request_writeback( parsec_execution_stream_t *es, parsec_data_copy
     gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_WRITEBACK;
     request = (parsec_device_writeback_request_t*)calloc(1, sizeof(parsec_device_writeback_request_t));
-    gpu_task->ec = &request->task;
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = &request->task.super;
+    PARSEC_OBJ_CONSTRUCT(&request->task, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_writeback_request_tc;
     gpu_task->ec->priority = INT32_MAX;
     gpu_task->priority = INT32_MAX;

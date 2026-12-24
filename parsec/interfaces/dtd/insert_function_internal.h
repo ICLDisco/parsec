@@ -200,6 +200,7 @@ typedef struct parsec_dtd_task_atomic_write_s {
 
 struct parsec_dtd_task_s {
     parsec_task_t                super;
+    parsec_task_storage_t        storage;  /**< the locals and data of super */
     parsec_hash_table_item_t     ht_item;
     parsec_thread_mempool_t     *mempool_owner;
     int32_t                      rank;

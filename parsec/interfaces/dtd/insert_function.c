@@ -360,6 +360,7 @@ typedef struct {
     uint32_t            action_mask;
     parsec_data_copy_t *host_copy;        /* read by the activation, set by the manager when it wakes us */
     volatile int32_t    arrivals;         /* the task that asked, and the manager that answered: the second one goes on */
+    parsec_task_storage_t storage;        /* the locals and data of super */
 } parsec_dtd_deferred_activation_t;
 
 static void
@@ -484,6 +485,7 @@ parsec_dtd_activate_remote_successor(parsec_execution_stream_t *es,
         parsec_device_copy_out_of_reach_of_comm(copy) ) {
         deferred = (parsec_dtd_deferred_activation_t *)calloc(1, sizeof(*deferred));
         PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
+        PARSEC_TASK_ATTACH_STORAGE(&deferred->super, &deferred->storage);
         deferred->super.task_class = &parsec_dtd_deferred_activation_tc;
         deferred->super.taskpool   = parent_task->super.taskpool;
         deferred->super.chore_mask = 1;
@@ -784,8 +786,13 @@ parsec_dtd_enqueue_taskpool(parsec_taskpool_t *tp, void *data)
 /* To create object of class parsec_dtd_task_t that inherits parsec_task_t
  * class
  */
+static void parsec_dtd_task_constructor(parsec_dtd_task_t *task)
+{
+    PARSEC_TASK_ATTACH_STORAGE(&task->super, &task->storage);
+}
+
 PARSEC_OBJ_CLASS_INSTANCE(parsec_dtd_task_t, parsec_task_t,
-                          NULL, NULL);
+                          parsec_dtd_task_constructor, NULL);
 
 /* To create object of class dtd_tile_t that inherits parsec_list_item_t
  * class

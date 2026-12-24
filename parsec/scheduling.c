@@ -1246,6 +1246,7 @@ int parsec_context_add_taskpool( parsec_context_t* context, parsec_taskpool_t* t
     }
 
     tp->context = context;  /* save the context */
+    parsec_taskpool_task_mempools_construct(tp, context);
     /* From here on the taskpool is started: on_enqueue and the startup hook below create its
      * state and its tasks. Close for good what can only be chosen before. */
     tp->flags |= PARSEC_TASKPOOL_FLAG_STARTED;

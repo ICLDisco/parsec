@@ -194,6 +194,9 @@ struct parsec_taskpool_s {
     struct parsec_device_memory_entry_s** memory_entries; /**< Distinct ranges retained until taskpool destruction,
                                                            *   shared across devices and collection views */
     uint32_t                    nb_memory_entries;
+    int32_t                     nb_task_mempools; /**< One per virtual process of the context, 0 if none */
+    parsec_mempool_t           *task_mempools;    /**< The tasks of the task classes with a task_size, sized
+                                                   *   for the largest of them */
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
@@ -503,6 +506,11 @@ struct parsec_task_class_s {
 
     uint8_t                      task_class_type;
 
+    uint32_t                     task_size;          /**< Size of a task with the storage of this class, or 0 when its
+                                                      *   tasks do not come from parsec_task_allocate() */
+    uint32_t                     task_locals_offset; /**< Offset of the locals in such a task */
+    uint32_t                     task_data_offset;   /**< Offset of the data in such a task */
+
     parsec_dependency_t          dependencies_goal;
     const parsec_symbol_t       *params[MAX_LOCAL_COUNT];
     const parsec_symbol_t       *locals[MAX_LOCAL_COUNT];
@@ -759,47 +767,104 @@ PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
                                                 */
 
 
-struct parsec_minimal_execution_context_s {
-    PARSEC_MINIMAL_EXECUTION_CONTEXT
-#if defined(PARSEC_PROF_TRACE)
-    parsec_task_prof_info_t         prof_info;
-#endif /* defined(PARSEC_PROF_TRACE) */
-    /* WARNING: The following locals field must ABSOLUTELY stay contiguous with
-     * prof_info so that the locals are part of the event specific infos */
-    parsec_assignment_t             locals[MAX_LOCAL_COUNT];
-};
-
+/**
+ * The locals and the data of a task live in storage laid out by its task
+ * class, after the task itself: the runtime reaches them through these two
+ * pointers. A task class of a DSL compiler appends its own layout, of exactly
+ * its flows, and allocates its tasks with parsec_task_allocate(). The locals
+ * always have room for MAX_LOCAL_COUNT values.
+ */
 struct parsec_task_s {
     PARSEC_MINIMAL_EXECUTION_CONTEXT
 #if defined(PARSEC_PROF_TRACE)
     parsec_task_prof_info_t    prof_info;
 #endif /* defined(PARSEC_PROF_TRACE) */
-    /* WARNING: The following locals field must ABSOLUTELY stay contiguous with
-     * prof_info so that the locals are part of the event specific infos */
-    parsec_assignment_t        locals[MAX_LOCAL_COUNT];
+    parsec_assignment_t       *locals;
 #if defined(PARSEC_SIM)
     int                        sim_exec_date;
 #endif
-    parsec_data_pair_t         data[MAX_PARAM_COUNT];
+    parsec_data_pair_t        *data;
 };
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_task_t);
 
+/**
+ * Storage for the locals and the data of a task of any task class, for the
+ * tasks that do not come from the storage of their task class: placeholders
+ * on the stack, and the tasks of the context mempool.
+ */
+typedef struct parsec_task_storage_s {
+    parsec_assignment_t locals[MAX_LOCAL_COUNT];
+    parsec_data_pair_t  data[MAX_PARAM_COUNT];
+} parsec_task_storage_t;
+
+#define PARSEC_TASK_ATTACH_STORAGE(TASK, STORAGE)  \
+    do {                                           \
+        (TASK)->locals = (STORAGE)->locals;        \
+        (TASK)->data   = (STORAGE)->data;          \
+    } while (0)
+
+/**
+ * A task with the storage of any task class. Its constructor attaches the
+ * storage, so it can be allocated and constructed as a plain task.
+ */
+typedef struct parsec_full_task_s {
+    parsec_task_t         super;
+    parsec_task_storage_t storage;
+} parsec_full_task_t;
+PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_full_task_t);
+
+/**
+ * Copy the task @p src into @p dest, which comes from a mempool with its
+ * storage attached: dest keeps its own storage and receives the locals of src.
+ */
 #define PARSEC_COPY_EXECUTION_CONTEXT(dest, src) \
     do {                                                                \
         /* this should not be copied over from the old execution context */ \
         parsec_thread_mempool_t *_mpool = (dest)->mempool_owner;        \
+        parsec_assignment_t *_locals = (dest)->locals;                  \
+        parsec_data_pair_t *_data = (dest)->data;                       \
         /* we copy everything but the parsec_list_item_t at the beginning, to \
          * avoid copying uninitialized stuff from the stack             \
          */                                                             \
         memcpy( ((char*)(dest)) + sizeof(parsec_list_item_t),           \
                 ((char*)(src)) + sizeof(parsec_list_item_t),            \
-                sizeof(struct parsec_minimal_execution_context_s) - sizeof(parsec_list_item_t) ); \
+                sizeof(parsec_task_t) - sizeof(parsec_list_item_t) );  \
         (dest)->mempool_owner = _mpool;                                 \
+        (dest)->locals = _locals;                                       \
+        (dest)->data = _data;                                           \
+        memcpy( _locals, (src)->locals, MAX_LOCAL_COUNT * sizeof(parsec_assignment_t) ); \
         (dest)->repo_entry = NULL;                                      \
         /* construct (or reset) dest, to be returned to its mempool */  \
         PARSEC_OBJ_CONSTRUCT(dest, parsec_task_t,                       \
                              (NULL != _mpool) ? &_mpool->super : NULL); \
     } while (0)
+
+/**
+ * Allocate and construct a task of the task class @p tc for the taskpool
+ * @p tp, on behalf of the execution stream @p es, with its locals and data
+ * pointing into the storage of the task class.
+ */
+PARSEC_DECLSPEC parsec_task_t *
+parsec_task_allocate(parsec_execution_stream_t *es,
+                     const parsec_taskpool_t *tp,
+                     const parsec_task_class_t *tc);
+
+/**
+ * Like parsec_task_allocate(), but the task is not constructed: only its
+ * mempool owner and its storage pointers are set (see
+ * PARSEC_COPY_EXECUTION_CONTEXT).
+ */
+PARSEC_DECLSPEC parsec_task_t *
+parsec_task_allocate_raw(parsec_execution_stream_t *es,
+                         const parsec_taskpool_t *tp,
+                         const parsec_task_class_t *tc);
+
+/**
+ * Construct the task mempools of @p tp for the virtual processes of
+ * @p context, once all its task classes are known (no-op when they exist, or
+ * when no task class has a task_size).
+ */
+void parsec_taskpool_task_mempools_construct(parsec_taskpool_t *tp, parsec_context_t *context);
 
 /**
  * Profiling data.

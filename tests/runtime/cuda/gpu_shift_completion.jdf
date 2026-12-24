@@ -125,7 +125,7 @@ READ A <- A PRODUCE(k)
 
 BODY [type=CUDA]
 {
-    if( !parsec_mca_device_is_gpu(this_task->data._f_A.data_in->device_index) ) {
+    if( !parsec_mca_device_is_gpu(this_task->data->_f_A.data_in->device_index) ) {
         __atomic_fetch_add(&consume_on_host, 1, __ATOMIC_RELAXED);
     }
 }

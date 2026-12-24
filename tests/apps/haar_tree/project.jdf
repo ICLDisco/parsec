@@ -180,7 +180,7 @@ BODY
     err = fabs(d) * pow(2.0, -0.5 * n);
 
     if ((n >= 3) && (err <= thresh)) {
-        this_task->locals.larger_than_thresh.value = 0;
+        this_task->locals->larger_than_thresh.value = 0;
     } else {
         node_t *node = (node_t*)NODE;
 
@@ -323,31 +323,31 @@ static int my_project_startup(parsec_execution_stream_t * es, __parsec_project_P
   new_task->task_class = __tp->super.super.task_classes_array[project_PROJECT.task_class_id];
   new_task->chore_mask = PARSEC_DEV_ALL;
 
-  new_task->locals.n.value = 0;
-  new_task->locals.l.value = 0;
-  new_task->locals.larger_than_thresh.value = 1;
-  new_task->data._f_RL.source_repo = NULL;
-  new_task->data._f_RL.source_repo_entry = NULL;
-  new_task->data._f_RL.data_in = NULL;
-  new_task->data._f_RL.data_out = NULL;
-  new_task->data._f_NODE.source_repo = NULL;
-  new_task->data._f_NODE.source_repo_entry = NULL;
-  new_task->data._f_NODE.data_in = NULL;
-  new_task->data._f_NODE.data_out = NULL;
+  new_task->locals->n.value = 0;
+  new_task->locals->l.value = 0;
+  new_task->locals->larger_than_thresh.value = 1;
+  new_task->data->_f_RL.source_repo = NULL;
+  new_task->data->_f_RL.source_repo_entry = NULL;
+  new_task->data->_f_RL.data_in = NULL;
+  new_task->data->_f_RL.data_out = NULL;
+  new_task->data->_f_NODE.source_repo = NULL;
+  new_task->data->_f_NODE.source_repo_entry = NULL;
+  new_task->data->_f_NODE.data_in = NULL;
+  new_task->data->_f_NODE.data_out = NULL;
 
   new_task->repo_entry = NULL;
 
-  new_task->data._f_RL.source_repo = NULL;
-  new_task->data._f_RL.source_repo_entry = NULL;
-  new_task->data._f_RL.data_in = NULL;
-  new_task->data._f_RL.data_out = NULL;
-  new_task->data._f_RL.fulfill = 0;
+  new_task->data->_f_RL.source_repo = NULL;
+  new_task->data->_f_RL.source_repo_entry = NULL;
+  new_task->data->_f_RL.data_in = NULL;
+  new_task->data->_f_RL.data_out = NULL;
+  new_task->data->_f_RL.fulfill = 0;
 
-  new_task->data._f_NODE.source_repo = NULL;
-  new_task->data._f_NODE.source_repo_entry = NULL;
-  new_task->data._f_NODE.data_in = NULL;
-  new_task->data._f_NODE.data_out = NULL;
-  new_task->data._f_NODE.fulfill = 0;
+  new_task->data->_f_NODE.source_repo = NULL;
+  new_task->data->_f_NODE.source_repo_entry = NULL;
+  new_task->data->_f_NODE.data_in = NULL;
+  new_task->data->_f_NODE.data_out = NULL;
+  new_task->data->_f_NODE.fulfill = 0;
 
   new_task->priority = 1;
   parsec_dependencies_mark_task_as_startup((parsec_task_t *) new_task, es);

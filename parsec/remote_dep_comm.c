@@ -1336,9 +1336,11 @@ remote_dep_get_datatypes(parsec_execution_stream_t* es,
         }
     } else {
         parsec_task_t task;
+        parsec_task_storage_t task_storage;
         uint32_t idx;
         uint32_t *data_sizes = (uint32_t*)origin->eager_msg;
 
+        PARSEC_TASK_ATTACH_STORAGE(&task, &task_storage);
         task.taskpool   = origin->taskpool;
         task.priority = 0;  /* unknown yet */
         task.task_class = task.taskpool->task_classes_array[origin->msg.task_class_id];
@@ -1443,6 +1445,7 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
                             remote_dep_datakey_t complete_mask)
 {
     parsec_task_t task;
+    parsec_task_storage_t task_storage;
     const parsec_flow_t* target;
     int i, pidx;
     uint32_t action_mask = 0;
@@ -1492,6 +1495,7 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
         remote_dep_inc_flying_messages(held_taskpool);
     }
 
+    PARSEC_TASK_ATTACH_STORAGE(&task, &task_storage);
     task.taskpool = origin->taskpool;
     task.task_class = task.taskpool->task_classes_array[origin->msg.task_class_id];
     task.priority = origin->priority;

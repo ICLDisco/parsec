@@ -153,6 +153,14 @@ const parsec_task_class_t __parsec_generic_startup = {
 void *parsec_task_profile_info(void *dst, const void *task_, size_t size)
 {
     parsec_task_t *task = (parsec_task_t *)task_;
-    return memcpy(dst, &task->prof_info, size);
+    size_t prof_size = (size < sizeof(parsec_task_prof_info_t)) ? size : sizeof(parsec_task_prof_info_t);
+
+    /* the profiling information, followed by the locals */
+    memcpy(dst, &task->prof_info, prof_size);
+    if( size > prof_size ) {
+        assert(size - prof_size <= MAX_LOCAL_COUNT * sizeof(parsec_assignment_t));
+        memcpy((char*)dst + prof_size, task->locals, size - prof_size);
+    }
+    return dst;
 }
 #endif

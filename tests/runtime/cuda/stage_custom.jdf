@@ -188,7 +188,7 @@ BODY [type=CUDA
 
     for( int i = 0; i < nb_tasks; i++ ) {
         __parsec_stage_custom_TASK_GPU_task_t *task = (__parsec_stage_custom_TASK_GPU_task_t*)tasks[i];
-        _f_A = task->data._f_A.data_out;
+        _f_A = task->data->_f_A.data_out;
         A = PARSEC_DATA_COPY_GET_PTR(_f_A);
         cublasDgemm(  'N', 'N',
                     tempmm, tempmm, tempmm,

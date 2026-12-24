@@ -129,7 +129,7 @@ c = 0 .. (((MASK / 1) % 2) ? NC-1 : -1)
 READ T <- T root_lower(0) [type_remote = LOWER]
 BODY
     pb_check("lower", c, T, NODD, NB, PB_LAYOUT_CONTIG, PB_LAYOUT_LOWER,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 2: a rendezvous int8 payload into a transposed tile (lb 0, extent == size,
@@ -149,7 +149,7 @@ c = 0 .. (((MASK / 2) % 2) ? NC-1 : -1)
 READ T <- T root_trans(0) [type_remote = TRANS]
 BODY
     pb_check("trans", c, T, NBIG, NB, PB_LAYOUT_TRANS, PB_LAYOUT_CONTIG,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 4: a short int8 payload into NB*NB doubles of an 8-byte arena. The buffer
@@ -169,7 +169,7 @@ c = 0 .. (((MASK / 4) % 2) ? NC-1 : -1)
 READ T <- T root_dbl(0) [type_remote = DBL count_remote = NB*NB]
 BODY
     pb_check("dbl", c, T, NODD, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 8: NRB bytes into NRB elements of a byte resized to an 8-byte extent. A
@@ -189,7 +189,7 @@ c = 0 .. (((MASK / 8) % 2) ? NC-1 : -1)
 READ T <- T root_rb(0) [type_remote = RB count_remote = NRB]
 BODY
     pb_check("rb", c, T, NRB, NB, PB_LAYOUT_RBYTE, -1,
-             this_task->data._f_T.data_in, (size_t)NRB * 8);
+             this_task->data->_f_T.data_in, (size_t)NRB * 8);
 END
 
 /* 16: a short int8 payload into the tile: one arena element, not one per
@@ -208,7 +208,7 @@ c = 0 .. (((MASK / 16) % 2) ? NC-1 : -1)
 READ T <- T root_tile(0)
 BODY
     pb_check("tile", c, T, NODD, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 32: a rendezvous int8 payload into the tile: forwarded as int8, and the
@@ -227,7 +227,7 @@ c = 0 .. (((MASK / 32) % 2) ? NC-1 : -1)
 READ T <- T root_bigtile(0)
 BODY
     pb_check("bigtile", c, T, NBIG, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 64: a rendezvous payload of whole doubles into NB*NB doubles: the receive
@@ -246,7 +246,7 @@ c = 0 .. (((MASK / 64) % 2) ? NC-1 : -1)
 READ T <- T root_bigdbl(0) [type_remote = DBL count_remote = NB*NB]
 BODY
     pb_check("bigdbl", c, T, (size_t)(NBIG / 8) * 8, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 128: a rendezvous payload of doubles into one tile, not a whole element:
@@ -265,7 +265,7 @@ c = 0 .. (((MASK / 128) % 2) ? NC-1 : -1)
 READ T <- T root_bigtyped(0)
 BODY
     pb_check("bigtyped", c, T, (size_t)(NBIG / 8) * 8, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 256: exactly one element into a receive of two transposed tiles: the type
@@ -284,7 +284,7 @@ c = 0 .. (((MASK / 256) % 2) ? NC-1 : -1)
 READ T <- T root_trans2(0) [type_remote = TRANS count_remote = 2]
 BODY
     pb_check("trans2", c, T, (size_t)NB * NB * 8, NB, PB_LAYOUT_TRANS, -1,
-             this_task->data._f_T.data_in, (size_t)2 * NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)2 * NB * NB * sizeof(double));
 END
 
 /* 512: two consumers per rank with different receive types take the packed
@@ -305,7 +305,7 @@ c = 0 .. (((MASK / 512) % 2) ? NC-1 : -1)
 READ T <- T root_pk(0)
 BODY
     pb_check("pka", c, T, NBIG, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 pkb(c)
@@ -314,7 +314,7 @@ c = 0 .. (((MASK / 512) % 2) ? NC-1 : -1)
 READ T <- T root_pk(0) [type_remote = DBL count_remote = NB*NB]
 BODY
     pb_check("pkb", c, T, NBIG, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 1024: a short payload longer than the declared receive (NODD bytes into 50
@@ -333,7 +333,7 @@ c = 0 .. (((MASK / 1024) % 2) ? NC-1 : -1)
 READ T <- T root_over(0) [type_remote = DBL count_remote = 50]
 BODY
     pb_check("over", c, T, 400, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)400);
+             this_task->data->_f_T.data_in, (size_t)400);
 END
 
 /* 2048: the consumers on even ranks declare the tile, those on odd ranks
@@ -356,7 +356,7 @@ c = 0 .. (((MASK / 2048) % 2) ? NC-1 : -1) .. 2
 READ T <- T root_mixd(0)
 BODY
     pb_check("mixd_tile", c, T, (size_t)(NBIG / 8) * 8, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 mixd_dbl(c)
@@ -365,7 +365,7 @@ c = 1 .. (((MASK / 2048) % 2) ? NC-1 : -1) .. 2
 READ T <- T root_mixd(0) [type_remote = DBL count_remote = NB*NB]
 BODY
     pb_check("mixd_dbl", c, T, (size_t)(NBIG / 8) * 8, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 /* 4096: the consumers on even ranks declare a transposed tile, those on odd
@@ -388,7 +388,7 @@ c = 0 .. (((MASK / 4096) % 2) ? NC-1 : -1) .. 2
 READ T <- T root_mixt(0) [type_remote = TRANS]
 BODY
     pb_check("mixt_trans", c, T, NBIG, NB, PB_LAYOUT_TRANS, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END
 
 mixt_tile(c)
@@ -397,5 +397,5 @@ c = 1 .. (((MASK / 4096) % 2) ? NC-1 : -1) .. 2
 READ T <- T root_mixt(0)
 BODY
     pb_check("mixt_tile", c, T, NBIG, NB, PB_LAYOUT_CONTIG, -1,
-             this_task->data._f_T.data_in, (size_t)NB * NB * sizeof(double));
+             this_task->data->_f_T.data_in, (size_t)NB * NB * sizeof(double));
 END

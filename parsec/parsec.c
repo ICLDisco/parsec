@@ -212,10 +212,14 @@ static void __parsec_taskpool_constructor(parsec_taskpool_t* tp)
     tp->repo_array = NULL;
     tp->memory_entries = NULL;
     tp->nb_memory_entries = 0;
+    tp->nb_task_mempools = 0;
+    tp->task_mempools = NULL;
     tp->tdm.callback = NULL;
     tp->tdm.monitor = NULL;
     tp->tdm.module = NULL;
 }
+
+static void parsec_taskpool_task_mempools_destruct(parsec_taskpool_t *tp);
 
 static void __parsec_taskpool_destructor(parsec_taskpool_t* tp)
 {
@@ -228,6 +232,7 @@ static void __parsec_taskpool_destructor(parsec_taskpool_t* tp)
     parsec_mca_device_taskpool_release_memory(tp);
     parsec_mca_overlay_destroy(&tp->overlay);
     (void)parsec_config_free(&tp->config);
+    parsec_taskpool_task_mempools_destruct(tp);
 }
 
 /* To create object of class parsec_taskpool_t that inherits parsec_list_t
@@ -245,16 +250,103 @@ static void __parsec_task_constructor(parsec_task_t* task) {
     task->status = PARSEC_TASK_STATUS_NONE;
     task->pinned_input_mask = 0;
     task->held_output_mask = 0;
-#if defined(PARSEC_DEBUG_NOISIER)
-    /* used during task_snprintf for non-fully initialized task_t */
-    memset(&task->data, 0, MAX_PARAM_COUNT * sizeof(parsec_data_pair_t));
-#endif
+    /* locals and data are left alone: whoever owns the storage sets them */
 }
 
 /*
  * Taskpool based task definition (no specialized constructor and destructor) */
 PARSEC_OBJ_CLASS_INSTANCE(parsec_task_t, parsec_list_item_t,
                    __parsec_task_constructor, NULL);
+
+static void __parsec_full_task_constructor(parsec_full_task_t* task) {
+    PARSEC_TASK_ATTACH_STORAGE(&task->super, &task->storage);
+#if defined(PARSEC_DEBUG_NOISIER)
+    /* used during task_snprintf for non-fully initialized task_t */
+    memset(task->storage.data, 0, sizeof(task->storage.data));
+#endif
+}
+
+PARSEC_OBJ_CLASS_INSTANCE(parsec_full_task_t, parsec_task_t,
+                          __parsec_full_task_constructor, NULL);
+
+/* The tasks of tc come from the task mempools of tp, in the storage of tc,
+ * or else from the context mempool, in the storage of a parsec_full_task_t.
+ * The thread-mempool used matches the context mempool of es. */
+static inline parsec_task_t *
+parsec_task_allocate_internal(parsec_execution_stream_t *es,
+                              const parsec_taskpool_t *tp,
+                              const parsec_task_class_t *tc,
+                              int construct)
+{
+    parsec_vp_t *vp = es->virtual_process;
+    parsec_thread_mempool_t *mempool = es->context_mempool;
+    parsec_task_t *task;
+    int class_storage = (0 != tc->task_size) && (NULL != tp->task_mempools);
+
+    if( class_storage ) {
+        assert(vp->vp_id < tp->nb_task_mempools);
+        mempool = &tp->task_mempools[vp->vp_id].thread_mempools[es->context_mempool - vp->context_mempool.thread_mempools];
+    }
+    task = (parsec_task_t*)(construct ? parsec_thread_mempool_allocate(mempool)
+                                      : parsec_thread_mempool_pop(mempool));
+    if( class_storage ) {
+        task->locals = (parsec_assignment_t*)((char*)task + tc->task_locals_offset);
+        task->data   = (parsec_data_pair_t*)((char*)task + tc->task_data_offset);
+    } else {
+        PARSEC_TASK_ATTACH_STORAGE(task, &((parsec_full_task_t*)task)->storage);
+    }
+    return task;
+}
+
+parsec_task_t *
+parsec_task_allocate_raw(parsec_execution_stream_t *es,
+                         const parsec_taskpool_t *tp,
+                         const parsec_task_class_t *tc)
+{
+    return parsec_task_allocate_internal(es, tp, tc, 0);
+}
+
+parsec_task_t *
+parsec_task_allocate(parsec_execution_stream_t *es,
+                     const parsec_taskpool_t *tp,
+                     const parsec_task_class_t *tc)
+{
+    return parsec_task_allocate_internal(es, tp, tc, 1);
+}
+
+/* Called when tp is enqueued in context: one task mempool per virtual
+ * process, sized for the largest task class of tp. */
+void parsec_taskpool_task_mempools_construct(parsec_taskpool_t *tp, parsec_context_t *context)
+{
+    uint32_t task_size = 0;
+
+    if( NULL != tp->task_mempools ) return;
+    for( uint32_t i = 0; i < tp->nb_task_classes; i++ ) {
+        const parsec_task_class_t *tc = tp->task_classes_array[i];
+        if( (NULL != tc) && (tc->task_size > task_size) ) task_size = tc->task_size;
+    }
+    if( 0 == task_size ) return;
+
+    tp->task_mempools = (parsec_mempool_t*)calloc(context->nb_vp, sizeof(parsec_mempool_t));
+    for( int vpid = 0; vpid < context->nb_vp; vpid++ ) {
+        parsec_mempool_construct(&tp->task_mempools[vpid],
+                                 PARSEC_OBJ_CLASS(parsec_task_t), task_size,
+                                 offsetof(parsec_task_t, mempool_owner),
+                                 context->virtual_processes[vpid]->nb_cores);
+    }
+    tp->nb_task_mempools = context->nb_vp;
+}
+
+static void parsec_taskpool_task_mempools_destruct(parsec_taskpool_t *tp)
+{
+    if( NULL == tp->task_mempools ) return;
+    for( int vpid = 0; vpid < tp->nb_task_mempools; vpid++ ) {
+        parsec_mempool_destruct(&tp->task_mempools[vpid]);
+    }
+    free(tp->task_mempools);
+    tp->task_mempools = NULL;
+    tp->nb_task_mempools = 0;
+}
 
 static void parsec_taskpool_release_resources(void);
 
@@ -349,7 +441,7 @@ static void* __parsec_thread_init( __parsec_temporary_thread_initialization_t* s
         parsec_vp_t *vp = startup->virtual_process;
 
         parsec_mempool_construct( &vp->context_mempool,
-                                  PARSEC_OBJ_CLASS(parsec_task_t), sizeof(parsec_task_t),
+                                  PARSEC_OBJ_CLASS(parsec_full_task_t), sizeof(parsec_full_task_t),
                                   offsetof(parsec_task_t, mempool_owner),
                                   vp->nb_cores );
 
@@ -1936,7 +2028,7 @@ parsec_release_local_OUT_dependencies(parsec_execution_stream_t* es,
          */
         {
             /* raw storage: PARSEC_COPY_EXECUTION_CONTEXT constructs the task */
-            parsec_task_t *new_context = (parsec_task_t *) parsec_thread_mempool_pop(es->context_mempool);
+            parsec_task_t *new_context = parsec_task_allocate_raw(es, origin->taskpool, tc);
 
             PARSEC_COPY_EXECUTION_CONTEXT(new_context, task);
             PARSEC_AYU_ADD_TASK(new_context);
@@ -3341,11 +3433,13 @@ parsec_debug_taskpool_count_local_tasks( parsec_taskpool_t *tp,
                                          int *ntotal)
 {
     parsec_task_t task;
+    parsec_task_storage_t storage;
     parsec_dependency_t *dep;
     parsec_data_ref_t ref;
     int li, init;
 
     PARSEC_OBJ_CONSTRUCT(&task, parsec_task_t);
+    PARSEC_TASK_ATTACH_STORAGE(&task, &storage);
     PARSEC_LIST_ITEM_SINGLETON( &task.super );
     task.mempool_owner = NULL;
     task.taskpool = tp;
