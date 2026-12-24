@@ -62,31 +62,31 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
     dc->super.nb_local_tiles = 0;
     dc->distrib = distrib;
 
+    /*
+     * The segments stored here must be exactly those rank_of() gives to this
+     * process, and data_of() stores segment m at index m / lcm.
+     */
     switch ( distrib ) {
     case PARSEC_VECTOR_DISTRIB_DIAG:
     {
-        int pmq   = dc->grid.crank - dc->grid.rrank;
-        int gcdpq = gcd( P, Q );
         int lcmpq = lcm( P, Q );
 
         dc->lcm = lcmpq;
 
         /*
-         * Compute the number of segment stored locally
-         * Segments are owned only if pmq is part of the corpse gcdZ.
+         * Segment m is on process (m % P, m % Q). Some m has both remainders
+         * only if they are congruent modulo gcd(P, Q), and then the segments
+         * of this process are those congruent to the first one modulo lcm(P, Q).
          */
-        if ( pmq % gcdpq == 0 ) {
-            int drank = pmq;
+        if ( (dc->grid.crank - dc->grid.rrank) % gcd( P, Q ) == 0 ) {
+            int first = dc->grid.rrank;
+
+            while ( first % Q != dc->grid.crank ) {
+                first += P;
+            }
 
             dc->super.nb_local_tiles = dc->super.lmt / lcmpq;
-
-            /* Compute rank on the diagonal */
-            while ( drank % Q != 0 ) {
-                drank += Q;
-            }
-            drank = drank + dc->grid.rrank;
-
-            if ( drank < (dc->super.lmt % lcmpq) )
+            if ( first < (dc->super.lmt % lcmpq) )
                 (dc->super.nb_local_tiles)++;
         }
     }
@@ -94,12 +94,13 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
 
     case PARSEC_VECTOR_DISTRIB_ROW:
     {
-        dc->lcm = Q;
+        /* Segment m is on process (m % P, 0). */
+        dc->lcm = P;
 
-        if ( dc->grid.rrank == 0 ) {
-            dc->super.nb_local_tiles = dc->super.lmt / Q;
+        if ( dc->grid.crank == 0 ) {
+            dc->super.nb_local_tiles = dc->super.lmt / P;
 
-            if ( dc->grid.rrank < (dc->super.lmt % Q) )
+            if ( dc->grid.rrank < (dc->super.lmt % P) )
                 (dc->super.nb_local_tiles)++;
         }
     }
@@ -107,12 +108,13 @@ void parsec_vector_two_dim_cyclic_init( parsec_vector_two_dim_cyclic_t * dc,
 
     case PARSEC_VECTOR_DISTRIB_COL:
     default:
-        dc->lcm = P;
+        /* Segment m is on process (0, m % Q). */
+        dc->lcm = Q;
 
-        if ( dc->grid.crank == 0 ) {
-            dc->super.nb_local_tiles = dc->super.lmt / P;
+        if ( dc->grid.rrank == 0 ) {
+            dc->super.nb_local_tiles = dc->super.lmt / Q;
 
-            if ( dc->grid.crank < (dc->super.lmt % P) )
+            if ( dc->grid.crank < (dc->super.lmt % Q) )
                 (dc->super.nb_local_tiles)++;
         }
     }
@@ -212,12 +214,12 @@ static int32_t vector_twoDBC_vpid_of(parsec_data_collection_t *desc, ...)
     m = (int)va_arg(ap, unsigned int);
     va_end(ap);
 
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-
 #if defined(DISTRIBUTED)
     assert(desc->myrank == desc->rank_of(desc, m));
 #endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += dc->super.i / dc->super.mb;
 
     /* Compute the local tile row */
     if ( dc->distrib != PARSEC_VECTOR_DISTRIB_COL )
@@ -246,12 +248,12 @@ static parsec_data_t* vector_twoDBC_data_of(parsec_data_collection_t *desc, ...)
     m = (int)va_arg(ap, unsigned int);
     va_end(ap);
 
-    /* Offset by (i,j) to translate (m,n) in the global matrix */
-    m += dc->super.i / dc->super.mb;
-
 #if defined(DISTRIBUTED)
     assert(desc->myrank == desc->rank_of(desc, m));
 #endif
+
+    /* Offset by (i,j) to translate (m,n) in the global matrix */
+    m += dc->super.i / dc->super.mb;
 
     /* Compute the local tile row */
     assert( dc->super.bsiz == (size_t)dc->super.mb );
