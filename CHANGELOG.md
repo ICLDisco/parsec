@@ -33,6 +33,13 @@ Unreleased
    (`packed_dtt`, `packed_bottom_dtt`, `packed_right_dtt`, `packed_corner_dtt`),
    instead of a full mb-by-nb `packed_dtt`. A device copy sent to another
    process now carries as many elements as its host copy.
+ - `parsec_taskpool_add_incarnation()` gives a task class an incarnation at
+   runtime, before the taskpool is enqueued. The runtime manages the flows of
+   the task the same way whatever the device, and calls the body, a
+   `parsec_hook_t` for every device type, once the data is in place.
+ - A GPU body reaches its device stream with `parsec_gpu_current_stream()`,
+   and batches pending tasks with `parsec_gpu_batch()`, which hands it the
+   `parsec_task_t` of the batch.
 
 ### Changed
 

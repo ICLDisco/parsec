@@ -1,0 +1,140 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * A task class without BODY, given a batched CUDA incarnation at runtime: the
+ * body batches the pending SCALE tasks with the one it is called for, and
+ * scales the tile of each of them.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device_gpu.h"
+#include "parsec/mca/device/cuda/device_cuda.h"
+#include "parsec/utils/debug.h"
+#include "tests/tests_runtime.h"
+#include "tests/tests_data.h"
+
+#include <cublas.h>
+#include <stdio.h>
+#include <stdlib.h>
+%}
+
+descA      [type = "parsec_tiled_matrix_t*"]
+nb_batched [type = "int*"]
+max_batch  [type = "int*"]
+
+SCALE(m, k)
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+RW A <- descA(m, k)
+     -> descA(m, k)
+
+extern "C" %{
+
+static int scale_batch_match(const parsec_task_t *candidate, const parsec_task_t *head, void *data)
+{
+    (void)data;
+    return (candidate->task_class == head->task_class) ? PARSEC_GPU_TASK_BATCH_ACCEPT
+                                                       : PARSEC_GPU_TASK_BATCH_REJECT;
+}
+
+static parsec_hook_return_t scale_cuda(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)parsec_gpu_current_stream(es);
+    parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE];
+    int nb_tasks = parsec_gpu_batch(es, task, scale_batch_match, NULL, tasks);
+
+    if( nb_tasks < 0 ) {
+        return nb_tasks;
+    }
+    cublasSetKernelStream(cuda_stream->cuda_stream);
+    for( int i = 0; i < nb_tasks; i++ ) {
+        PARSEC_bodyless_batch_SCALE_BODY_ARGS(tasks[i]);
+        cublasDscal(descA->mb * descA->nb, 2.0, (double *)A, 1);
+        if( CUBLAS_STATUS_SUCCESS != cublasGetError() ) {
+            return PARSEC_HOOK_RETURN_ERROR;
+        }
+    }
+    {   /* only the thread managing the device runs the bodies */
+        PARSEC_bodyless_batch_SCALE_BODY_ARGS(task);
+        *nb_batched += nb_tasks - 1;
+        if( nb_tasks > *max_batch ) *max_batch = nb_tasks;
+    }
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int run(parsec_context_t *parsec, int M, int MB)
+{
+    parsec_matrix_block_cyclic_t descA;
+    parsec_bodyless_batch_taskpool_t *tp;
+    int nb_batched = 0, max_batch = 0, errors = 0, rc;
+    size_t nb_elems, mat_bytes;
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
+                                    parsec->my_rank, MB, MB, M, M, 0, 0,
+                                    M, M, 1, 1, 1, 1, 0, 0);
+    mat_bytes = test_tile_storage_bytes(&descA);
+    nb_elems = mat_bytes / sizeof(double);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    for( size_t i = 0; i < nb_elems; i++ )
+        ((double *)descA.mat)[i] = (double)i;
+    parsec_data_collection_set_key((parsec_data_collection_t *)&descA, "descA");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register descA");
+
+    tp = parsec_bodyless_batch_new((parsec_tiled_matrix_t *)&descA, &nb_batched, &max_batch);
+    rc = parsec_taskpool_add_incarnation(&tp->super, "SCALE", PARSEC_DEV_CUDA | PARSEC_DEV_CHORE_ALLOW_BATCH,
+                                         NULL, scale_cuda);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_add_incarnation");
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free(&tp->super);
+
+    for( size_t i = 0; i < nb_elems; i++ ) {
+        if( ((double *)descA.mat)[i] != 2.0 * (double)i ) errors++;
+    }
+    printf("M %d MB %d: %d tasks, %d of them batched behind another, largest batch %d, %d wrong elements\n",
+           M, MB, (M / MB) * (M / MB), nb_batched, max_batch, errors);
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister descA");
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&descA);
+    return errors;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec = NULL;
+    int size = 1, errors = 0, rc;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, NULL, &size);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    if( 0 == parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) ) {
+        printf("TEST SKIPPED: no CUDA device\n");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    errors += run(parsec, 40, 40);
+    errors += run(parsec, 1600, 40);
+    errors += run(parsec, 4000, 100);
+
+    printf("%s\n", (0 == errors) ? "TEST PASSED" : "TEST FAILED");
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+%}

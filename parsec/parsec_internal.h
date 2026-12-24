@@ -457,6 +457,8 @@ typedef struct __parsec_internal_incarnation_s {
     parsec_hook_t              *hook;
     char                       *dyld;
     parsec_hook_t              *dyld_fn;
+    parsec_hook_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
+                                           *   generic hook of its device type once the flows are managed. */
 } __parsec_chore_t;
 
 typedef struct parsec_property_s {
@@ -571,6 +573,70 @@ int parsec_task_class_drop_chores(const parsec_task_class_t *tc, uint8_t drop_ty
  *         task class would have been left with none.
  */
 int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint8_t drop_types);
+
+/**
+ * Give a task class of a taskpool one more incarnation, after the ones it
+ * already has.
+ *
+ * @details
+ *   The DSL describes the dataflow, and the runtime manages the flows of the
+ *   task the same way whatever the incarnation: it sets the output copies,
+ *   hands the ownership of the written data to the device that runs the task,
+ *   and for an accelerator stages the data in and out. The body only computes.
+ *
+ *   The body is a parsec_hook_t whatever the device type: it is called with
+ *   the execution stream and the task, and returns what a BODY returns. For an
+ *   accelerator it is called by the thread managing the device once the data
+ *   is on it, task->selected_device is the device, and the execution stream
+ *   gives the device stream to submit to and the tasks to batch with (see
+ *   parsec_gpu_current_stream() and parsec_gpu_batch()).
+ *
+ *   The incarnations are tried in the order they were given. Like
+ *   parsec_task_class_drop_chores(), this has to be called before the
+ *   taskpool is given to a context.
+ *
+ * @param[in,out] tp
+ *          The taskpool.
+ *
+ * @param[in] tc_name
+ *          The task class, compared without regard to case.
+ *
+ * @param[in] type
+ *          The device type of the incarnation, possibly ored with
+ *          PARSEC_DEV_CHORE_ALLOW_BATCH.
+ *
+ * @param[in] evaluate
+ *          Called before the incarnation is selected for a task, or NULL.
+ *
+ * @param[in] body
+ *          The incarnation.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if the taskpool is already
+ *         running, has no such task class, cannot hold one more incarnation
+ *         for it, or no generic hook exists for this device type.
+ */
+int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
+                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body);
+
+/**
+ * The hook of the incarnations given at runtime for PARSEC_DEV_CPU and
+ * PARSEC_DEV_RECURSIVE: manage the flows of the task, then call the body.
+ */
+parsec_hook_return_t parsec_generic_cpu_hook(struct parsec_execution_stream_s *es, parsec_task_t *task);
+
+/**
+ * Collect the flows of a task class by their index, which is also the index of
+ * their data in the task. A flow appears in the input flows, the output flows,
+ * or both, so neither array alone reaches all of them.
+ *
+ * @param[in] tc
+ *          The task class.
+ *
+ * @param[out] flows
+ *          Set for the tc->nb_flows first indexes.
+ */
+void parsec_task_class_flows_by_index(const parsec_task_class_t *tc,
+                                      const parsec_flow_t *flows[MAX_PARAM_COUNT]);
 
 struct parsec_data_pair_s {
     struct parsec_data_copy_s    *data_in;

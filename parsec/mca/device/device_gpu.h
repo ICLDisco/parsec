@@ -814,6 +814,72 @@ parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
                              uint32_t                  flow_mask,
                              parsec_gpu_exec_stream_t *gpu_stream);
 
+/**
+ * The hook of the incarnations given at runtime for an accelerator (see
+ * parsec_taskpool_add_incarnation): describe the flows of the task to the
+ * device, which calls the body once the data is in place.
+ *
+ * A written flow is pushed out to the host when one of the successors it
+ * goes to for this task is the memory, or a task class without an
+ * incarnation for this type of device.
+ */
+parsec_hook_return_t
+parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task);
+
+/**
+ * The GPU submission an execution stream runs the body of. The device code
+ * records it on the execution stream for the duration of the call.
+ */
+typedef struct parsec_gpu_submission_s {
+    parsec_device_gpu_module_t *gpu_device;
+    parsec_gpu_task_t          *gpu_task;
+    parsec_gpu_exec_stream_t   *gpu_stream;
+} parsec_gpu_submission_t;
+
+/**
+ * The device stream a body called by the device code submits its work to.
+ * Only valid during that call.
+ */
+parsec_gpu_exec_stream_t *parsec_gpu_current_stream(const parsec_execution_stream_t *es);
+
+/**
+ * Decide whether a pending task joins the batch of head, with the same return
+ * values and restrictions as a parsec_gpu_task_batch_cb_t.
+ */
+typedef int (*parsec_gpu_batch_match_t)(const parsec_task_t *candidate,
+                                        const parsec_task_t *head,
+                                        void *data);
+
+/**
+ * Batch other pending tasks with the task a body called by the device code is
+ * running, for an incarnation given with PARSEC_DEV_CHORE_ALLOW_BATCH. The
+ * body then computes all of them, and the runtime completes each one.
+ *
+ * Collection stops at PARSEC_DEVICE_MAX_BATCH_SIZE tasks. A body that returns
+ * AGAIN gets the same batch back when it is called again, without collecting.
+ *
+ * @param[in] es
+ *          The execution stream the body was called with.
+ *
+ * @param[in] head
+ *          The task the body was called with.
+ *
+ * @param[in] match
+ *          Decides which pending tasks join, see parsec_gpu_batch_match_t.
+ *
+ * @param[in] data
+ *          Given to match.
+ *
+ * @param[out] tasks
+ *          The tasks of the batch, head first.
+ *
+ * @return The number of tasks in tasks, or a negative PARSEC_HOOK_RETURN_*
+ *         if match returned an invalid action.
+ */
+int parsec_gpu_batch(parsec_execution_stream_t *es, parsec_task_t *head,
+                     parsec_gpu_batch_match_t match, void *data,
+                     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE]);
+
 END_C_DECLS
 
 #endif //PARSEC_DEVICE_GPU_H

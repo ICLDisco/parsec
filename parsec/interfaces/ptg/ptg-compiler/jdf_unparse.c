@@ -373,8 +373,7 @@ static int jdf_function_entry_unparse( const jdf_function_entry_t *f, FILE *out 
     if( NULL != f->parameters &&
         NULL != f->locals     &&
         NULL != f->predicate  &&
-        NULL != f->dataflow   &&
-        NULL != f->bodies          ){
+        NULL != f->dataflow        ){
 
         fprintf(out, "%s(", f->fname);
         err = jdf_param_list_unparse(f->parameters, out);
@@ -428,17 +427,13 @@ static int jdf_function_entry_unparse( const jdf_function_entry_t *f, FILE *out 
             fprintf(out, "\n");
         }
 
-        {
-            jdf_body_t* body = f->bodies;
-            do {  /* There must be at least one */
-                fprintf(out, "BODY\n");
-                jdf_properties_unparse(body->properties, out);
-                fprintf(out, "{\n");
-                fprintf(out, "%s\n", body->external_code);
-                fprintf(out, "}\n");
-                fprintf(out, "END\n\n");
-                body = body->next;
-            } while (NULL != body);
+        for( jdf_body_t* body = f->bodies; NULL != body; body = body->next ) {
+            fprintf(out, "BODY\n");
+            jdf_properties_unparse(body->properties, out);
+            fprintf(out, "{\n");
+            fprintf(out, "%s\n", body->external_code);
+            fprintf(out, "}\n");
+            fprintf(out, "END\n\n");
         }
     }
 

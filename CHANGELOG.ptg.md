@@ -1,6 +1,17 @@
 Changelog for features specific to the PTG Domain Specific Language
 
 
+2026-12-23
+
+ - A task class may be declared without BODY: the JDF describes the dataflow,
+   and the application gives the incarnations at runtime with
+   `parsec_taskpool_add_incarnation()`. A taskpool started with a task class
+   that has none aborts.
+ - The generated header defines `PARSEC_<jdf>_<task class>_BODY_ARGS(task)`,
+   which declares in a body the names a BODY sees: `this_task`, the globals,
+   the locals, and each flow with its data copy.
+
+
 2026-11-16
 
  - A dependency describes the data it moves with `[ shape = %{ ... %} ]`, one

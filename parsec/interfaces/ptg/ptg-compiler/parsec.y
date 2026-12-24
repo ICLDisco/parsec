@@ -295,6 +295,10 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 
 %glr-parser
 %expect 6
+/* A task class without BODY ends on its flows. A VAR that follows can start
+ * a flow without type or the next declaration, and only the token after it
+ * tells them apart. */
+%expect-rr 2
 
 %type <function>function
 %type <param_list>param_list
@@ -557,9 +561,9 @@ body:         BODY_START properties BODY_END
                  $$ = body;
              }
        ;
-bodies: body
+bodies:      /* empty: the incarnations are provided at runtime */
              {
-                 $$ = $1;
+                 $$ = NULL;
              }
        | body bodies
              {

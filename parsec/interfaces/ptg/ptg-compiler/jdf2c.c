@@ -1437,6 +1437,52 @@ static inline char* jdf_generate_task_typedef(void **elt, void* arg)
     return string_arena_get_string(sa);
 }
 
+/**
+ * Generate in the header a macro that declares, for a task of the task class f,
+ * the variables a BODY can use: this_task, __parsec_tp, the globals, the locals,
+ * and for every data flow X the copy _f_X and its pointer X. An incarnation
+ * provided at runtime starts with it and can then be written as the BODY would.
+ */
+static void jdf_generate_task_body_args(const jdf_t *jdf, const jdf_function_entry_t *f)
+{
+    expr_info_t info = EMPTY_EXPR_INFO;
+    jdf_global_entry_t *g;
+    jdf_variable_list_t *vl;
+    jdf_dataflow_t *fl;
+
+    info.sa = string_arena_new(64);
+    info.prefix = "";
+    info.suffix = "";
+    info.assignments = "assignments";
+
+    houtput("#define PARSEC_%s_%s_BODY_ARGS(TASK) \\\n"
+            "  %s *this_task = (%s *)(TASK); \\\n"
+            "  parsec_%s_taskpool_t *__parsec_tp = (parsec_%s_taskpool_t *)this_task->taskpool; \\\n",
+            jdf_basename, f->fname,
+            parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
+            jdf_basename, jdf_basename);
+    for( g = jdf->globals; NULL != g; g = g->next ) {
+        jdf_expr_t *type_str = jdf_find_property(g->properties, "type", NULL);
+        string_arena_init(info.sa);
+        houtput("  %s %s = __parsec_tp->_g_%s; (void)%s; \\\n",
+                (NULL == type_str) ? "int" : dump_expr((void**)type_str, &info),
+                g->name, g->name, g->name);
+    }
+    for( vl = f->locals; NULL != vl; vl = vl->next ) {
+        houtput("  const int %s = this_task->locals.%s.value; (void)%s; \\\n",
+                vl->name, vl->name, vl->name);
+    }
+    for( fl = f->dataflow; NULL != fl; fl = fl->next ) {
+        if( fl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        houtput("  parsec_data_copy_t *_f_%s = this_task->data._f_%s.data_out; (void)_f_%s; \\\n"
+                "  void *%s = PARSEC_DATA_COPY_GET_PTR(_f_%s); (void)%s; \\\n",
+                fl->varname, fl->varname, fl->varname,
+                fl->varname, fl->varname, fl->varname);
+    }
+    houtput("  (void)this_task; (void)__parsec_tp\n\n");
+    string_arena_free(info.sa);
+}
+
 static void jdf_generate_header_file(const jdf_t* jdf)
 {
     string_arena_t *sa1, *sa2, *sa3;
@@ -1501,6 +1547,8 @@ static void jdf_generate_header_file(const jdf_t* jdf)
 
     houtput("%s", UTIL_DUMP_LIST(sa1, jdf->functions, next, jdf_generate_task_typedef, sa3,
                                  "", "", "\n", "\n"));
+    for( jdf_function_entry_t *f = jdf->functions; NULL != f; f = f->next )
+        jdf_generate_task_body_args(jdf, f);
     string_arena_free(sa1);
     string_arena_free(sa2);
     string_arena_free(sa3);
@@ -4004,7 +4052,7 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
 
     (void)jdf;
     string_arena_add_string(sa, "static const __parsec_chore_t __%s_chores[] ={\n", base_name);
-    do {
+    for( ; NULL != body; body = body->next ) {
         char* dev_upper;
         jdf_find_property(body->properties, "type", &type_property);
         jdf_find_property(body->properties, "dyld", &dyld_property);
@@ -4049,8 +4097,7 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
         string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s },\n", base_name, dev_upper);
         string_arena_add_string(sa, "#endif  /* defined(PARSEC_HAVE_DEV_%s_SUPPORT) */\n", dev_upper);
         free(dev_upper);
-        body = body->next;
-    } while (NULL != body);
+    }
     string_arena_add_string(sa,
                             "    { .type     = PARSEC_DEV_NONE,\n"
                             "      .flags    = PARSEC_CHORE_FLAG_NONE,\n"
@@ -4534,6 +4581,13 @@ static void jdf_generate_startup_hook( const jdf_t *jdf )
             "    else if( NULL != device->taskpool_unregister ) device->taskpool_unregister(device, __parsec_base);\n"
             "  }\n"
             "  __parsec_base->devices_index_mask = __parsec_devices_mask;\n");
+    coutput("  /* A task class declared without BODY gets its incarnations from parsec_taskpool_add_incarnation */\n"
+            "  for( i = 0; i < PARSEC_%s_NB_TASK_CLASSES; i++ ) {\n"
+            "    const parsec_task_class_t *tc = __parsec_base->task_classes_array[i];\n"
+            "    if( PARSEC_DEV_NONE == (tc->incarnations[0].type & PARSEC_DEV_ANY_TYPE) )\n"
+            "      parsec_fatal(\"Task class %%s of taskpool %%s has no incarnation\", tc->name, __parsec_base->taskpool_name);\n"
+            "  }\n",
+            jdf_basename);
     coutput("  /* Remove all the chores without a backend device. A task class that would be\n"
             "   * left with none keeps them and warns; there is nothing startup can do about\n"
             "   * it here, so the count is dropped. */\n"
@@ -7221,11 +7275,8 @@ static void jdf_generate_code_hooks(const jdf_t *jdf,
                                     const jdf_function_entry_t *f,
                                     const char *name)
 {
-    jdf_body_t* body = f->bodies;
-    do {
+    for( jdf_body_t* body = f->bodies; NULL != body; body = body->next )
         jdf_generate_code_hook(jdf, f, body, name);
-        body = body->next;
-    } while (NULL != body);
     jdf_generate_code_complete_hook(jdf, f, name);
 }
 

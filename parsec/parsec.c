@@ -29,6 +29,9 @@
 #include "parsec/mca/pins/pins.h"
 #include "parsec/mca/sched/sched.h"
 #include "parsec/mca/device/device.h"
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+#include "parsec/mca/device/device_gpu.h"
+#endif
 #include "parsec/utils/output.h"
 #include "parsec/utils/show_help.h"
 #include "parsec/data_internal.h"
@@ -330,6 +333,7 @@ static void* __parsec_thread_init( __parsec_temporary_thread_initialization_t* s
     es->nb_tasks_deferred    = 0;
     es->nb_tasks_defer_ok    = 0;
     es->runtime_critical     = 0;
+    es->gpu_submission       = NULL;
     startup->virtual_process->execution_streams[startup->th_id] = es;
     es->core_id          = startup->bindto;
 #if defined(PARSEC_HAVE_HWLOC)
@@ -2598,6 +2602,109 @@ int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint
                              (NULL == tp->taskpool_name) ? "(anonymous)" : tp->taskpool_name, tc_name);
     }
     return dropped;
+}
+
+void parsec_task_class_flows_by_index(const parsec_task_class_t *tc,
+                                      const parsec_flow_t *flows[MAX_PARAM_COUNT])
+{
+    for( int i = 0; i < MAX_PARAM_COUNT; i++ ) flows[i] = NULL;
+    for( int i = 0; (i < MAX_PARAM_COUNT) && (NULL != tc->in[i]); i++ )
+        flows[tc->in[i]->flow_index] = tc->in[i];
+    for( int i = 0; (i < MAX_PARAM_COUNT) && (NULL != tc->out[i]); i++ )
+        flows[tc->out[i]->flow_index] = tc->out[i];
+}
+
+int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
+                                    parsec_evaluate_function_t *evaluate, parsec_hook_t *body)
+{
+    parsec_task_class_t *tc = NULL;
+    __parsec_chore_t *chores;
+    parsec_hook_t *hook;
+    int nb_chores;
+
+    if( (NULL == tp) || (NULL == tc_name) || (NULL == body) ) return PARSEC_ERR_BAD_PARAM;
+    if( NULL != tp->context ) {
+        parsec_warning("Taskpool %s is already running, incarnations can no longer be added to %s",
+                       tp->taskpool_name, tc_name);
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    for( uint32_t i = 0; i < tp->nb_task_classes; i++ ) {
+        if( (NULL != tp->task_classes_array[i]) &&
+            (0 == strcasecmp(tp->task_classes_array[i]->name, tc_name)) ) {
+            tc = (parsec_task_class_t*)tp->task_classes_array[i];
+            break;
+        }
+    }
+    if( NULL == tc ) {
+        parsec_warning("Taskpool %s has no task class named %s", tp->taskpool_name, tc_name);
+        return PARSEC_ERR_BAD_PARAM;
+    }
+
+    switch( type & PARSEC_DEV_ANY_TYPE ) {
+    case PARSEC_DEV_CPU:
+    case PARSEC_DEV_RECURSIVE:
+        hook = parsec_generic_cpu_hook;
+        break;
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+    case PARSEC_DEV_CUDA:
+    case PARSEC_DEV_HIP:
+    case PARSEC_DEV_LEVEL_ZERO:
+        hook = parsec_generic_gpu_hook;
+        break;
+#endif
+    default:
+        parsec_warning("No generic hook for the device type 0x%x of the incarnation of %s",
+                       type & PARSEC_DEV_ANY_TYPE, tc_name);
+        return PARSEC_ERR_BAD_PARAM;
+    }
+
+    for( nb_chores = 0; PARSEC_DEV_NONE != (tc->incarnations[nb_chores].type & PARSEC_DEV_ANY_TYPE); nb_chores++ );
+    /* A task selects its incarnations through the 8 bits of its chore_mask */
+    if( nb_chores >= 8 ) {
+        parsec_warning("Task class %s cannot hold more than 8 incarnations", tc_name);
+        return PARSEC_ERR_BAD_PARAM;
+    }
+    chores = (__parsec_chore_t*)realloc((void*)tc->incarnations, (nb_chores + 2) * sizeof(__parsec_chore_t));
+    if( NULL == chores ) return PARSEC_ERR_OUT_OF_RESOURCE;
+    chores[nb_chores + 1] = chores[nb_chores];  /* the end marker */
+    chores[nb_chores] = (__parsec_chore_t){ .type     = type,
+                                            .flags    = PARSEC_CHORE_FLAG_NONE,
+                                            .evaluate = evaluate,
+                                            .hook     = hook,
+                                            .dyld     = NULL,
+                                            .dyld_fn  = NULL,
+                                            .body     = body };
+    tc->incarnations = chores;
+    return PARSEC_SUCCESS;
+}
+
+parsec_hook_return_t parsec_generic_cpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    const parsec_task_class_t *tc = task->task_class;
+    parsec_hook_t *body = tc->incarnations[task->selected_chore].body;
+    const parsec_flow_t *flows[MAX_PARAM_COUNT];
+
+    parsec_task_class_flows_by_index(tc, flows);
+    for( int i = 0; i < tc->nb_flows; i++ ) {
+        uint8_t access;
+        parsec_data_copy_t *copy;
+
+        assert(NULL != flows[i]);
+        access = flows[i]->flow_flags & PARSEC_FLOW_ACCESS_MASK;
+        if( PARSEC_FLOW_ACCESS_NONE == access ) continue;  /* control flow */
+        copy = task->data[i].data_out = task->data[i].data_in;
+        if( !(access & PARSEC_FLOW_ACCESS_WRITE) || (NULL == copy) ) continue;
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+        parsec_data_transfer_ownership_to_copy(copy->original, 0 /* device */, access);
+#endif
+        copy->version++;
+    }
+#if defined(PARSEC_PROF_DRY_BODY)
+    (void)es; (void)body;
+    return PARSEC_HOOK_RETURN_DONE;
+#else
+    return body(es, task);
+#endif
 }
 
 /**

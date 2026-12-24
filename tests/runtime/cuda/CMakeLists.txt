@@ -61,6 +61,11 @@ if(PARSEC_HAVE_CUDA)
     target_ptg_sources(stage PRIVATE "stage_custom.jdf")
     target_link_libraries(stage PRIVATE CUDA::cublas)
 
+    parsec_addtest_executable(C bodyless_batch)
+    target_include_directories(bodyless_batch PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_sources(bodyless_batch PRIVATE "bodyless_batch.jdf")
+    target_link_libraries(bodyless_batch PRIVATE tests_runtime_common CUDA::cublas)
+
   endif( NOT TARGET CUDA::cublas )
 
   # Testing for getting best device

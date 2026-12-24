@@ -18,6 +18,7 @@
 #include "parsec/profiling_internal.h"
 #include "parsec/remote_dep.h"
 #include "parsec/scheduling.h"
+#include "parsec/interfaces/interface.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -2461,6 +2462,68 @@ parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
+static int
+parsec_generic_gpu_flow_pushout(const parsec_task_t *task, const parsec_flow_t *flow, uint8_t dev_type)
+{
+    const parsec_taskpool_t *tp = task->taskpool;
+
+    for( int i = 0; (i < MAX_DEP_OUT_COUNT) && (NULL != flow->dep_out[i]); i++ ) {
+        const parsec_dep_t *dep = flow->dep_out[i];
+
+        if( NULL != dep->cond ) {
+            assert(PARSEC_EXPR_OP_INLINE == dep->cond->op);
+            if( 0 == dep->cond->u_expr.v_func.func.inline_func_int32(tp, task->locals) ) continue;
+        }
+        if( PARSEC_LOCAL_DATA_TASK_CLASS_ID == dep->task_class_id ) return 1;
+        if( !(parsec_task_class_device_types(tp->task_classes_array[dep->task_class_id]) & dev_type) ) return 1;
+    }
+    return 0;
+}
+
+parsec_hook_return_t
+parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    const parsec_task_class_t *tc = task->task_class;
+    parsec_device_module_t *dev = task->selected_device;
+    const parsec_flow_t *flows[MAX_PARAM_COUNT];
+    parsec_gpu_task_t *gpu_task;
+
+    assert(NULL != dev);
+    assert(PARSEC_DEV_IS_GPU(dev->type));
+
+    gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
+    gpu_task->ec = task;
+    gpu_task->submit = NULL;  /* parsec_device_kernel_exec() calls the body of the incarnation */
+    gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;
+#if defined(PARSEC_PROF_TRACE)
+    gpu_task->prof_exec_state = PARSEC_GPU_TASK_PROF_EXEC_PENDING;
+#endif
+    gpu_task->stage_in  = parsec_default_gpu_stage_in;
+    gpu_task->stage_out = parsec_default_gpu_stage_out;
+    gpu_task->pushout = 0;
+
+    parsec_task_class_flows_by_index(tc, flows);
+    for( int i = 0; i < tc->nb_flows; i++ ) {
+        const parsec_flow_t *flow = flows[i];
+        uint8_t access;
+
+        assert(NULL != flow);
+        access = flow->flow_flags & PARSEC_FLOW_ACCESS_MASK;
+        gpu_task->flow_info[i].flow = flow;
+        gpu_task->flow_info[i].flow_dc = NULL;
+        gpu_task->flow_info[i].flow_span = 0;
+        if( PARSEC_FLOW_ACCESS_NONE == access ) continue;  /* control flow */
+        if( NULL != task->data[i].data_in )
+            gpu_task->flow_info[i].flow_span = task->data[i].data_in->original->span;
+        if( (access & PARSEC_FLOW_ACCESS_WRITE) &&
+            parsec_generic_gpu_flow_pushout(task, flow, dev->type & PARSEC_DEV_ANY_TYPE) )
+            gpu_task->pushout |= (1U << i);
+    }
+    gpu_task->nb_flows = tc->nb_flows;
+
+    return dev->kernel_scheduler(dev, es, gpu_task);
+}
+
 static inline int
 parsec_gpu_data_copy_acquire_reader(parsec_data_copy_t *copy,
                                     parsec_data_t *expected_original,
@@ -4027,6 +4090,61 @@ parsec_gpu_task_collect_batch(parsec_gpu_exec_stream_t *gpu_stream,
         }
     }
 
+    return nb_tasks;
+}
+
+parsec_gpu_exec_stream_t *parsec_gpu_current_stream(const parsec_execution_stream_t *es)
+{
+    assert(NULL != es->gpu_submission);
+    return es->gpu_submission->gpu_stream;
+}
+
+typedef struct parsec_gpu_batch_match_data_s {
+    parsec_gpu_batch_match_t match;
+    void                    *data;
+    int                      nb_tasks;
+} parsec_gpu_batch_match_data_t;
+
+static int
+parsec_gpu_batch_match(parsec_gpu_task_t *candidate, parsec_gpu_task_t *batch_head, void *data)
+{
+    parsec_gpu_batch_match_data_t *batch = (parsec_gpu_batch_match_data_t *)data;
+    int rc;
+
+    if( batch->nb_tasks >= PARSEC_DEVICE_MAX_BATCH_SIZE ) {
+        return PARSEC_GPU_TASK_BATCH_STOP;
+    }
+    rc = batch->match(candidate->ec, batch_head->ec, batch->data);
+    if( PARSEC_GPU_TASK_BATCH_ACCEPT == rc ) {
+        batch->nb_tasks++;
+    }
+    return rc;
+}
+
+int parsec_gpu_batch(parsec_execution_stream_t *es, parsec_task_t *head,
+                     parsec_gpu_batch_match_t match, void *data,
+                     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE])
+{
+    parsec_gpu_submission_t *submission = es->gpu_submission;
+    parsec_gpu_batch_match_data_t batch = { .match = match, .data = data, .nb_tasks = 1 };
+    parsec_gpu_task_t *member;
+    int rc, nb_tasks = 0;
+
+    assert(NULL != submission);
+    assert(head == submission->gpu_task->ec);
+    (void)head;
+
+    rc = parsec_gpu_task_collect_batch(submission->gpu_stream, submission->gpu_task,
+                                       parsec_gpu_batch_match, &batch);
+    if( rc < 0 ) {
+        return rc;
+    }
+    member = submission->gpu_task;
+    do {
+        assert(nb_tasks < PARSEC_DEVICE_MAX_BATCH_SIZE);
+        tasks[nb_tasks++] = member->ec;
+        member = (parsec_gpu_task_t *)member->list_item.list_next;
+    } while( member != submission->gpu_task );
     return nb_tasks;
 }
 
@@ -5957,8 +6075,25 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
         PARSEC_LIST_ITEM_SINGLETON(&gpu_task->list_item);
     }
 
-    (void)this_task;
-    rc = progress_fct( gpu_device, gpu_task, gpu_stream );
+    assert(NULL != es);
+    {
+        parsec_gpu_submission_t submission = { .gpu_device = gpu_device,
+                                               .gpu_task   = gpu_task,
+                                               .gpu_stream = gpu_stream };
+        parsec_gpu_submission_t *outer = es->gpu_submission;
+
+        es->gpu_submission = &submission;
+        if( NULL != progress_fct ) {
+            rc = progress_fct( gpu_device, gpu_task, gpu_stream );
+        } else {
+#if defined(PARSEC_PROF_DRY_BODY)
+            rc = PARSEC_HOOK_RETURN_DONE;
+#else
+            rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, this_task);
+#endif
+        }
+        es->gpu_submission = outer;
+    }
 #if defined(PARSEC_PROF_TRACE)
     if( !continuing_batch &&
         ((rc >= 0) || (PARSEC_HOOK_RETURN_AGAIN == rc)) ) {
