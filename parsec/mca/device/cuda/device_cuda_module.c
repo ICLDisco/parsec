@@ -41,7 +41,6 @@
  * https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html#virtual-architecture-feature-list
  * we should limit the list of supported architectures to more recent setups.
  */
-static int cuda_legal_compute_capabilities[] = {35, 37, 50, 52, 53, 60, 61, 62, 70, 72, 75, 80, 90};
 
 /* look up how many FMA per cycle in single/double, per cuda MP
  * precision.
@@ -289,74 +288,6 @@ static int parsec_cuda_memory_unregister(parsec_device_module_t* device, void* p
     PARSEC_CUDA_CHECK_ERROR( "(parsec_cuda_memory_unregister) cudaHostUnregister", status,
                             { return PARSEC_ERROR; } );
     return PARSEC_SUCCESS;
-}
-
-static void* parsec_cuda_find_incarnation(parsec_device_gpu_module_t* gpu_device,
-                                          const char* fname)
-{
-    char library_name[FILENAME_MAX], function_name[FILENAME_MAX], *env;
-    parsec_device_cuda_module_t *cuda_device = (parsec_device_cuda_module_t*)gpu_device;
-    int index, capability = cuda_device->major * 10 + cuda_device->minor;
-    int rc;
-    void *fn = NULL;
-    char** argv = NULL;
-
-    rc = gpu_device->set_device(gpu_device);
-    if( PARSEC_SUCCESS != rc )
-        return NULL;
-
-    for( index = 0; index < (int)(sizeof(cuda_legal_compute_capabilities)/sizeof(int)); index++ ) {
-        if(cuda_legal_compute_capabilities[index] >= capability) {
-            break;
-        }
-    }
-    /* Current position is either equal or larger than the current capability,
-     * so we need to move one position back for the next iteration, such that
-     * the first test is with the device capability and then we fall back on
-     * the list of supported architectures.
-     */
-    index--;
-
-    /**
-     * Prepare the list of PATH or FILE to be searched for a CUDA shared library.
-     * In any case this list might be a list of ; separated possible targets,
-     * where each target can be either a directory or a specific file.
-     */
-    env = getenv("PARSEC_CUCORES_LIB");
-    if( NULL != env ) {
-        argv = parsec_argv_split(env, ';');
-    } else if( NULL != parsec_cuda_lib_path ) {
-        argv = parsec_argv_split(parsec_cuda_lib_path, ';');
-    }
-
-    snprintf(function_name, FILENAME_MAX, "%s_sm%2d", fname, capability);
-  retry_lesser_sm_version:
-    /* Try this by default, if not present its fine. CUCORES_LIB above can
-     * contain a path to the fully named library if this default does not make
-     * sense. */
-    snprintf(library_name, FILENAME_MAX, "%s.so", fname);
-
-    fn = parsec_device_find_function(function_name, library_name, (const char**)argv);
-    if( NULL == fn ) {  /* look for the function with lesser capabilities */
-        parsec_debug_verbose(10, parsec_gpu_output_stream,
-                            "No function %s found for CUDA device %s",
-                            function_name, gpu_device->super.name);
-        if( -1 <= index ) {  /* we bail out at -2 */
-            if( -1 == index ) {
-                snprintf(function_name, FILENAME_MAX, "%s", fname);
-            } else {
-               capability = cuda_legal_compute_capabilities[index];
-               snprintf(function_name, FILENAME_MAX, "%s_sm%2d", fname, capability);
-            }
-            index--;
-            goto retry_lesser_sm_version;
-        }
-    }
-
-    if( NULL != argv )
-        parsec_argv_free(argv);
-
-    return fn;
 }
 
 static int parsec_cuda_set_device(parsec_device_gpu_module_t *gpu)
@@ -932,7 +863,6 @@ parsec_cuda_module_init( int dev_id, parsec_device_module_t** module )
     gpu_device->memory_info      = parsec_cuda_memory_info;
     gpu_device->memory_allocate  = parsec_cuda_memory_allocate;
     gpu_device->memory_free      = parsec_cuda_memory_free;
-    gpu_device->find_incarnation = parsec_cuda_find_incarnation;
 
     if( PARSEC_SUCCESS != parsec_device_memory_reserve(gpu_device,
                                                        parsec_cuda_memory_percentage,

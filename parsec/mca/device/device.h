@@ -183,7 +183,6 @@ typedef int   (*parsec_device_memory_release_f)(parsec_device_module_t*);
  *        set, as if a task had just accessed this data.
  */
 typedef int   (*parsec_device_data_advise_f)(parsec_device_module_t*, parsec_data_t*, int);
-typedef void* (*parsec_device_find_function_f)(parsec_device_module_t*, char*);
 
 /**
  * Schedules some kernel represented by @p task on the device @p module,
@@ -218,7 +217,6 @@ struct parsec_device_module_s {
     uint32_t                              memory_registration_mask; /**< Devices served by one driver registration */
     parsec_device_memory_release_f         memory_release;
     parsec_device_data_advise_f            data_advise;
-    parsec_device_find_function_f          find_function;
     parsec_device_kernel_scheduler_function_t  kernel_scheduler;
     parsec_device_all_devices_attached_f   all_devices_attached;
 
@@ -698,18 +696,6 @@ PARSEC_DECLSPEC int parsec_devices_release_memory(void);
  * policies wrt prefetching and caching through MCA parameters.
  */
 PARSEC_DECLSPEC int parsec_advise_data_on_device(parsec_data_t *data, int device, int advice);
-
-/**
- * Find a function is a set of shared libraries specified in paths. If a path
- * points to a directory, the libname is added to pinpoint to the expected shared
- * library. If no functions has been found on the paths the scope of the current
- * application is searched for the function_name. Upon success the pointer to the
- * function is returned, otherwise NULL.
- */
-PARSEC_DECLSPEC void*
-parsec_device_find_function(const char* function_name,
-                            const char* libname,
-                            const char* paths[]);
 
 /**
  * Macro for use in components that are of type sched

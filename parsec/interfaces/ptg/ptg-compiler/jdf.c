@@ -1089,6 +1089,32 @@ static int jdf_sanity_check_remote_memory_references(void)
     return rc;
 }
 
+/**
+ * The BODY properties dyld and dyldtype had the runtime look a function up for
+ * the incarnation. The body calls the function itself now, and the
+ * application chooses which incarnations to give a task class.
+ */
+static int jdf_sanity_check_removed_body_properties(void)
+{
+    static const char *removed[] = { "dyld", "dyldtype", NULL };
+    int rc = 0;
+
+    for( jdf_function_entry_t *f = current_jdf.functions; NULL != f; f = f->next ) {
+        for( jdf_body_t *body = f->bodies; NULL != body; body = body->next ) {
+            for( jdf_def_list_t *property = body->properties; NULL != property; property = property->next ) {
+                for( int i = 0; NULL != removed[i]; i++ ) {
+                    if( strcmp(property->name, removed[i]) ) continue;
+                    jdf_fatal(JDF_OBJECT_LINENO(property),
+                              "the BODY property %s of task class %s is deprecated and no longer supported:"
+                              " call the function from the body\n", removed[i], f->fname);
+                    rc = -1;
+                }
+            }
+        }
+    }
+    return rc;
+}
+
 int jdf_sanity_checks( jdf_warning_mask_t mask )
 {
     int rc = 0;
@@ -1127,6 +1153,7 @@ int jdf_sanity_checks( jdf_warning_mask_t mask )
     }
     /* Check the control validity */
     DO_CHECK( jdf_sanity_check_control() );
+    DO_CHECK( jdf_sanity_check_removed_body_properties() );
     if( mask & JDF_WARN_DEPRECATED ) {
         DO_CHECK( jdf_sanity_check_deprecated_keywords() );
     }

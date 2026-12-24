@@ -251,8 +251,6 @@ int parsec_select_best_device( parsec_task_t* this_task ) {
      * execute this task */
     for(chore_id = 0; PARSEC_DEV_NONE != (tc->incarnations[chore_id].type & PARSEC_DEV_ANY_TYPE); chore_id++) {
         if( 0 == (this_task->chore_mask & (1<<chore_id)) ) continue;
-        if( NULL == tc->incarnations[chore_id].hook ) continue; /* dyld hook not found during initialization */
-
         if( NULL != (eval = tc->incarnations[chore_id].evaluate) ) {
             rc = eval(this_task);
             if( PARSEC_HOOK_RETURN_DONE != rc ) {
@@ -876,93 +874,6 @@ int parsec_mca_device_fini(void)
     return PARSEC_SUCCESS;
 }
 
-void*
-parsec_device_find_function(const char* function_name,
-                            const char* libname,
-                            const char* paths[])
-{
-    char library_name[FILENAME_MAX];
-    const char **target;
-    void *fn = NULL;
-
-    for( target = paths; (NULL != target) && (NULL != *target); target++ ) {
-        struct stat status;
-        if( 0 != stat(*target, &status) ) {
-            parsec_debug_verbose(80, parsec_device_output,
-                                 "Could not stat the %s path (%s)", *target, strerror(errno));
-            continue;
-        }
-        if( S_ISDIR(status.st_mode) ) {
-            if( NULL == libname )
-                continue;
-            snprintf(library_name,  FILENAME_MAX, "%s/%s", *target, libname);
-        } else {
-            snprintf(library_name,  FILENAME_MAX, "%s", *target);
-        }
-#if defined(__WINDOWS__)
-        wchar_t wlibrary_name[FILENAME_MAX];
-        MultiByteToWideChar(CP_ACP, MB_COMPOSITE, library_name, strlen(library_name),
-                            wlibrary_name, FILENAME_MAX);
-        HMODULE dlh = LoadLibraryW(wlibrary_name);
-        if(NULL == dlh) {
-            parsec_debug_verbose(80, parsec_device_output,
-                                 "Could not find %s dynamic library (%s)", library_name, GetLastError());
-            continue;
-        }
-        fn = GetProcAddress(dlh, function_name);
-        FreeLibrary(dlh);
-#elif defined(PARSEC_HAVE_DLFCN_H)
-        void* dlh = dlopen(library_name, RTLD_NOW | RTLD_NODELETE );
-        if(NULL == dlh) {
-            parsec_debug_verbose(80, parsec_device_output,
-                                 "Could not find %s dynamic library (%s)", library_name, dlerror());
-            continue;
-        }
-        fn = dlsym(dlh, function_name);
-        dlclose(dlh);
-#else
-#error Lacking dynamic loading capabilities.
-#endif
-        if( NULL != fn ) {
-            parsec_debug_verbose(4, parsec_device_output,
-                                 "Function %s found in shared library %s",
-                                 function_name, library_name);
-            break;  /* we got one, stop here */
-        }
-    }
-    /* Couldn't load from named dynamic libs, try linked/static */
-    if(NULL == fn) {
-        parsec_output_verbose(80, parsec_device_output,
-                              "No dynamic function %s found, trying from compile time linked in\n",
-                              function_name);
-#if defined(__WINDOWS__)
-        HMODULE dlh = GetModuleHandleA(NULL);
-        if(NULL != dlh) {
-            fn = GetProcAddress(dlh, function_name);
-            FreeLibrary(dlh);
-        }
-#elif defined(PARSEC_HAVE_DLFCN_H)
-        void* dlh = dlopen(NULL, RTLD_NOW | RTLD_NODELETE);
-        if(NULL != dlh) {
-            fn = dlsym(dlh, function_name);
-            dlclose(dlh);
-        }
-#else
-#error Lacking dynamic loading capabilities.
-#endif
-            if(NULL != fn) {
-                parsec_debug_verbose(4, parsec_device_output,
-                                     "Function %s found in the application symbols",
-                                     function_name);
-            }
-    }
-    if(NULL == fn) {
-        parsec_debug_verbose(10, parsec_device_output,
-                             "No function %s found", function_name);
-    }
-    return fn;
-}
-
 int parsec_mca_device_registration_complete(parsec_context_t* context)
 {
     int64_t total_gflops_fp16 = 0, total_gflops_fp32 = 0, total_gflops_fp64 = 0, total_gflops_tf32 = 0, c;
@@ -1172,36 +1083,13 @@ static int
 device_taskpool_register_static(parsec_device_module_t* device, parsec_taskpool_t* tp)
 {
     int32_t rc = PARSEC_ERR_NOT_FOUND;
-    uint32_t i, j;
 
-    /**
-     * Detect if a particular chore has a dynamic load dependency and if yes
-     * load the corresponding module and find the function.
-     */
     assert(tp->devices_index_mask & (1 << device->device_index));
 
-    for( i = 0; i < tp->nb_task_classes; i++ ) {
+    for( uint32_t i = 0; (i < tp->nb_task_classes) && (PARSEC_SUCCESS != rc); i++ ) {
         const parsec_task_class_t* tc = tp->task_classes_array[i];
-        if(NULL == tp->task_classes_array[i])
-            continue;
-        __parsec_chore_t* chores = (__parsec_chore_t*)tc->incarnations;
-        for( j = 0; NULL != chores[j].hook; j++ ) {
-            if( !(chores[j].type & device->type) )
-                continue;
-            if(  NULL != chores[j].dyld_fn ) {
-                continue;  /* the function has been set for another device of the same type */
-            }
-            if ( NULL == chores[j].dyld ) {
-                assert( NULL == chores[j].dyld_fn );  /* No dynamic support required for this kernel */
-                rc = PARSEC_SUCCESS;
-            } else {
-                void* devf = parsec_device_find_function(chores[j].dyld, NULL, NULL);
-                if( NULL != devf ) {
-                    chores[j].dyld_fn = devf;
-                    rc = PARSEC_SUCCESS;
-                }
-            }
-        }
+        if( NULL == tc ) continue;
+        if( parsec_task_class_device_types(tc) & device->type ) rc = PARSEC_SUCCESS;
     }
     if( PARSEC_SUCCESS != rc ) {
         tp->devices_index_mask &= ~(1 << device->device_index);  /* discard this type */

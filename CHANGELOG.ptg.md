@@ -10,6 +10,9 @@ Changelog for features specific to the PTG Domain Specific Language
  - The generated header defines `PARSEC_<jdf>_<task class>_BODY_ARGS(task)`,
    which declares in a body the names a BODY sees: `this_task`, the globals,
    the locals, and each flow with its data copy.
+ - The BODY properties `dyld` and `dyldtype`, and `parsec_body.dyld_fn`, are
+   removed: `ptgpp` rejects a JDF that uses them. A body calls the function
+   itself.
 
 
 2026-11-16

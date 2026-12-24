@@ -455,8 +455,6 @@ typedef struct __parsec_internal_incarnation_s {
     int32_t                     flags;
     parsec_evaluate_function_t *evaluate;
     parsec_hook_t              *hook;
-    char                       *dyld;
-    parsec_hook_t              *dyld_fn;
     parsec_hook_t              *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
                                            *   generic hook of its device type once the flows are managed. */
 } __parsec_chore_t;

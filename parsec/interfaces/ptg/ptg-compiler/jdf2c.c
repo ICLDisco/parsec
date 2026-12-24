@@ -4045,7 +4045,6 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
 {
     jdf_body_t* body = f->bodies;
     jdf_def_list_t* type_property;
-    jdf_def_list_t* dyld_property;
     jdf_def_list_t* evaluate_property = NULL;
     jdf_def_list_t* device_property = NULL;
     jdf_def_list_t* batch_property = NULL;
@@ -4055,7 +4054,6 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
     for( ; NULL != body; body = body->next ) {
         char* dev_upper;
         jdf_find_property(body->properties, "type", &type_property);
-        jdf_find_property(body->properties, "dyld", &dyld_property);
         jdf_find_property(body->properties, JDF_BODY_PROP_EVALUATE, &evaluate_property);
         jdf_find_property(body->properties, "batch", &batch_property);
         if( NULL == type_property) {
@@ -4070,19 +4068,6 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
         }
         string_arena_add_string(sa, ",\n");
         string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
-        if( NULL == dyld_property ) {
-            string_arena_add_string(sa, "      .dyld     = NULL,\n");
-        } else {
-            jdf_def_list_t* dyld_proptotype_property;
-            jdf_find_property(body->properties, "dyldtype", &dyld_proptotype_property);
-            if ( NULL == dyld_proptotype_property ) {
-                fprintf(stderr,
-                        "Internal Error: function prototype (dyldtype) of dyld function (%s) is not defined in %s body of task %s at line %d\n",
-                        dyld_property->expr->jdf_var, dev_upper, f->fname, JDF_OBJECT_LINENO( body ) );
-                assert( NULL != dyld_proptotype_property );
-            }
-            string_arena_add_string(sa, "      .dyld     = \"%s\",\n", dyld_property->expr->jdf_var);
-        }
         jdf_find_property(body->properties, "device", &device_property);
         if( evaluate_property && device_property ) {
             fprintf(stdout, "Warning: Property %s defined at line %d is overruled by %s defined at line %d.\n", device_property->name, JDF_OBJECT_LINENO(device_property), evaluate_property->name, JDF_OBJECT_LINENO(evaluate_property));
@@ -6658,8 +6643,6 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     jdf_def_list_t *desc_property;
     jdf_def_list_t *device_property;
     jdf_def_list_t *prop;
-    const char *dyld;
-    const char *dyldtype;
     const char *device_expr;
     string_arena_t *sa, *sa2, *sa3;
     assignment_info_t ai;
@@ -6697,10 +6680,6 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                 "-- Property 'weight' ignored.",
                 f->fname, dev_upper);
     }
-
-    /* Get the dynamic function properties */
-    dyld = jdf_property_get_string(body->properties, "dyld", NULL);
-    dyldtype = jdf_property_get_string(body->properties, "dyldtype", "void*");
 
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
@@ -6750,7 +6729,6 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
         gpu_output("struct parsec_body_%s_%s_%s_s {\n"
                    "  uint8_t      index;\n"
                    "  %sStream_t stream;\n"
-                   "  %s           dyld_fn;\n"
                    "};\n"
                    "\n"
                    "static int %s_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
@@ -6761,12 +6739,11 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                    "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
                    "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-                   "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream, NULL };\n"
+                   "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream };\n"
                    "%s\n"
                    "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)parsec_body; (void)%s_device; (void)%s_stream;\n",
                    dev_lower, jdf_basename, f->fname,
                    dev_lower,
-                   dyldtype,
                    dev_lower, jdf_basename, f->fname,
                    parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
                    dev_lower, dev_lower, dev_lower,
@@ -6825,26 +6802,6 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
 
     jdf_generate_code_dry_run_before(jdf, f, gpu_output);
     jdf_prettycomment(gpu_output, '-', "%s BODY", f->fname);
-
-    if ( NULL != dyld ) {
-        if( is_dpcpp ) {
-            jdf_fatal(JDF_OBJECT_LINENO(body),
-                      "The property 'dyld' is not supported in the DPCPP BODY of task class %s\n",
-                      f->fname);
-            exit(1);
-        }
-        gpu_output("  /* Pointer to dynamic gpu function */\n"
-                   "  {\n"
-                   "    int chore_idx = 0;\n"
-                   "    for ( ; PARSEC_DEV_NONE != (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_ANY_TYPE); ++chore_idx) {\n"
-                   "      if (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_%s) break;\n"
-                   "    }\n"
-                   "    /* The void* cast prevents the compiler from complaining about the type change */\n"
-                   "    parsec_body.dyld_fn = (%s)(void*)this_task->task_class->incarnations[chore_idx].dyld_fn;\n"
-                   "  }\n\n",
-                   dev_upper,
-                   dyldtype );
-    }
 
     gpu_output("%s\n", body->external_code);
     if( !JDF_COMPILER_GLOBAL_ARGS.noline ) {

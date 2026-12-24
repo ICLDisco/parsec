@@ -25,8 +25,7 @@ batch tasks.
 
 ```c
 BODY [type=CUDA
-      batch = true
-      dyld=cublasDgemm dyldtype=cublas_dgemm_t]
+      batch = true]
 {
     int nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
                                                    gemm_batch_match, NULL);

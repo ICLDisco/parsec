@@ -2671,8 +2671,6 @@ int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, 
                                             .flags    = PARSEC_CHORE_FLAG_NONE,
                                             .evaluate = evaluate,
                                             .hook     = hook,
-                                            .dyld     = NULL,
-                                            .dyld_fn  = NULL,
                                             .body     = body };
     tc->incarnations = chores;
     return PARSEC_SUCCESS;

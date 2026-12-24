@@ -111,11 +111,6 @@ stage_stride_out(parsec_gpu_task_t *gtask,
     return PARSEC_SUCCESS;
 }
 
-typedef void (*cublas_dgemm_t) ( char TRANSA, char TRANSB, int m, int n, int k,
-                                 double alpha, double *d_A, int lda,
-                                 double *d_B, int ldb,
-                                 double beta,  double *d_C, int ldc );
-
 /* Pre-declare function used as a property of some parameterized task */
 static int64_t gemm_time_estimate(const parsec_task_t *task, parsec_device_module_t *dev);
 
@@ -170,8 +165,7 @@ RW A <- descA(m, k)
      -> A TASK_CHECK(m,k)
 
 BODY [type=CUDA
-      batch = true
-      dyld=cublasDgemm dyldtype=cublas_dgemm_t]
+      batch = true]
 {
     int how_many = 1;
     int nb_batched = parsec_gpu_task_collect_batch(gpu_stream, gpu_task,
@@ -198,11 +192,11 @@ BODY [type=CUDA
         __parsec_stage_custom_TASK_GPU_task_t *task = (__parsec_stage_custom_TASK_GPU_task_t*)current_gpu_task->ec;
         _f_A = task->data._f_A.data_out;
         A = PARSEC_DATA_COPY_GET_PTR(_f_A);
-        parsec_body.dyld_fn(  'N', 'N',
-                            tempmm, tempmm, tempmm,
-                            lalpha, (double*)A, ldam,
-                                    (double*)A, ldam,
-                            lbeta,  (double*)A, ldam );
+        cublasDgemm(  'N', 'N',
+                    tempmm, tempmm, tempmm,
+                    lalpha, (double*)A, ldam,
+                            (double*)A, ldam,
+                    lbeta,  (double*)A, ldam );
         status = cublasGetError();
         PARSEC_CUDA_CHECK_ERROR( "cublasDgemm", status,
                                 {return PARSEC_HOOK_RETURN_ERROR;} );
@@ -231,8 +225,7 @@ BODY [type=CUDA
       stage_out=stage_stride_out
       /* B device default size will already be this one*/
       B.size=%{return descB->mb*descB->nb*parsec_datadist_getsizeoftype(descB->mtype);%}
-      B.dc=descB
-      dyld=cublasDgemm dyldtype=cublas_dgemm_t]
+      B.dc=descB]
 {
     double lalpha = 1.0;
     double lbeta  = 2.0;
@@ -241,11 +234,11 @@ BODY [type=CUDA
 
     cublasStatus_t status;
     cublasSetKernelStream( parsec_body.stream );
-    parsec_body.dyld_fn(  'N', 'N',
-                         tempmm, tempmm, tempmm,
-                         lalpha, (double*)B, ldbm,
-                                 (double*)B, ldbm,
-                         lbeta,  (double*)B, ldbm );
+    cublasDgemm(  'N', 'N',
+                 tempmm, tempmm, tempmm,
+                 lalpha, (double*)B, ldbm,
+                         (double*)B, ldbm,
+                 lbeta,  (double*)B, ldbm );
     status = cublasGetError();
     PARSEC_CUDA_CHECK_ERROR( "cublasDgemm", status,
                             {return PARSEC_HOOK_RETURN_ERROR;} );

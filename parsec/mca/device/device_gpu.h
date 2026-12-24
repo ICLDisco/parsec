@@ -427,15 +427,6 @@ typedef int (*parsec_device_memory_allocate_fn_t)(struct parsec_device_gpu_modul
  */
 typedef int (*parsec_device_memory_free_fn_t)(struct parsec_device_gpu_module_s *gpu, void *addr);
 
-/**
- * @brief Find a function incarnation for the given function name
- *
- * @param gpu_device the target GPU
- * @param fname the function name to look for
- * @return address of the symbol that implements this function
- */
-typedef void* (*parsec_device_find_incarnation_fn_t)(parsec_device_gpu_module_t* gpu_device, const char* fname);
-
 struct parsec_device_gpu_module_s {
     parsec_device_module_t     super;
 
@@ -448,7 +439,6 @@ struct parsec_device_gpu_module_s {
     parsec_device_memory_info_fn_t      memory_info;
     parsec_device_memory_allocate_fn_t  memory_allocate;
     parsec_device_memory_free_fn_t      memory_free;
-    parsec_device_find_incarnation_fn_t find_incarnation;
 
     uint8_t                    max_exec_streams;
     uint8_t                    num_exec_streams;

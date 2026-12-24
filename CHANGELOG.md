@@ -50,6 +50,13 @@ Unreleased
 
 ### Removed
 
+ - The runtime no longer looks up a symbol for an incarnation in shared
+   libraries: the `dyld` and `dyld_fn` fields of the chores, the
+   `find_incarnation` operation of GPU devices and the `find_function` of
+   devices, `parsec_device_find_function()`, the MCA parameter
+   `device_cuda_path` and the environment variables `PARSEC_CUCORES_LIB` and
+   `PARSEC_LZCORES_LIB` are gone. A body calls the function it needs.
+
 ### Fixed
 
  - `parsec_vector_two_dim_cyclic_init` no longer loops forever for
