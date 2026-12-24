@@ -146,6 +146,16 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                                parsec_data_copy_t *handed )
 {
     parsec_dtd_task_t *current_task = (parsec_dtd_task_t *)this_task;
+    if( NULL != current_task->graph &&
+        (parsec_dtd_task_is_remote(current_task) ||
+         0 == (action_mask & (PARSEC_ACTION_COMPLETE_LOCAL_TASK | PARSEC_ACTION_RELEASE_LOCAL_DEPS |
+                              PARSEC_ACTION_SEND_REMOTE_DEPS | PARSEC_ACTION_SEND_INIT_REMOTE_DEPS |
+                              PARSEC_ACTION_RELEASE_REMOTE_DEPS))) ) {
+        /* A stand-in of a recorded task, or a caller that only asks who the successors are (a device
+         * planning what to bring back to the host): there is no chain of successors, the graph knows them. */
+        parsec_dtd_graph_iterate_stand_in(es, current_task, action_mask, ontask, ontask_arg);
+        return;
+    }
     int current_dep;
     parsec_dtd_task_t *current_desc = NULL;
     int op_type_on_current_flow, desc_op_type, desc_flow_index;
@@ -315,6 +325,24 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                 PARSEC_DATA_COPY_RETAIN(forwarded_copy);
             }
 
+#if defined(DISTRIBUTED)
+            /* A successor on another rank is not known to be one until it is reached below,
+             * and the message that sends the value to it pins the copy only once all of
+             * the successors have been walked, in parsec_remote_dep_activate(). Meanwhile a
+             * local reader reached first can be released, run, and complete on another
+             * thread, and the writer that follows it can then start: the only readers it
+             * sees are the ones that pinned the copy, and it overwrites what is yet to be
+             * sent. Be a reader of the copy until the message holds its own pin. The copies
+             * of a device are not counted this way, and are the business of their device. */
+            parsec_data_copy_t *pinned_copy = NULL;
+            if( (action_mask & PARSEC_ACTION_COMPLETE_LOCAL_TASK) && (NULL != data.data) &&
+                (es->virtual_process->parsec_context->nb_nodes > 1) &&
+                parsec_dtd_task_is_local(current_task) && (0 == data.data->device_index) &&
+                parsec_device_host_copy_take_reader(data.data) ) {
+                pinned_copy = data.data;
+            }
+#endif  /* defined(DISTRIBUTED) */
+
             do {
                 tmp_desc_flow_index = desc_flow_index;
                 current_desc = nextinline;
@@ -426,6 +454,9 @@ parsec_dtd_ordering_correctly( parsec_execution_stream_t *es,
                  * this one when the engine reads the host mirror instead. */
                 parsec_remote_dep_activate(es, (parsec_task_t *)current_task, arg->remote_deps, arg->remote_deps->outgoing_mask);
                 arg->remote_deps = NULL;
+            }
+            if( NULL != pinned_copy ) {
+                parsec_device_data_copy_unpin_reader(pinned_copy);
             }
 #endif
         }
