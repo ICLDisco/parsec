@@ -659,8 +659,16 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
              * reception, one payload of this flow may have been received packed and
              * another one with the datatype of its successor. The unfulfilled promise
              * does not track this data either, and must not be triggered from here,
-             * with no execution stream and no task to run the reshape for. */
-            if( !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
+             * with no execution stream and no task to run the reshape for.
+             * The predecessor repo may also hold a promise left by an earlier
+             * release_deps on this entry: after a reception, release_deps runs
+             * once per batch of received payloads, on the same entry. Such a
+             * promise holds no reference of its own, only one per successor, and
+             * its successors may already have released it: it must not be read.
+             * It tracks the copy of another payload anyway. A promise set up on
+             * this entry by this release_deps has raised output_usage. */
+            if( ((NULL != output_usage) && (0 == *output_usage)) ||
+                !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
                 (data->data != parsec_future_get_or_trigger(data->data_future, NULL, NULL, NULL, NULL)) ) {
                 /* This case happens when a predecessor sends multiple copies with
                  * different shapes (type_remote) on the same output flow to a set
