@@ -119,6 +119,12 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(gpu_rw_new PRIVATE "gpu_rw_new.jdf")
   target_link_libraries(gpu_rw_new PRIVATE tests_runtime_common)
 
+  # Two CPU tasks that read a NEW tile written on a GPU, and move to its host copy
+  parsec_addtest_executable(C gpu_new_cpu_readers)
+  target_include_directories(gpu_new_cpu_readers PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(gpu_new_cpu_readers PRIVATE "gpu_new_cpu_readers.jdf")
+  target_link_libraries(gpu_new_cpu_readers PRIVATE tests_runtime_common)
+
   # A GPU output written back to another tile, with a multithreaded MPI. Without
   # MPI the runtime does not write the output of a task to another tile at all
   # (see jdf_generate_code_complete_hook), so there is nothing to test.

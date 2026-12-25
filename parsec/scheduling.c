@@ -238,8 +238,15 @@ int __parsec_execute( parsec_execution_stream_t* es,
                 assert((copy->version == copy->original->device_copies[0]->version) ||
                        ((PARSEC_FLOW_CONCURRENT_WRITE & task->task_class->in[i]->flow_flags) &&
                         (copy->version < copy->original->device_copies[0]->version)));
-                task->data[i].data_in = copy->original->device_copies[0];
+                /* Move the reference of this task to the mirror under the lock of the data. Another
+                 * reader that is done may be looking for a user of the data right now, one copy at a
+                 * time: without the lock it can see the mirror before we hold it and the device copy
+                 * after we let go of it, find no user, and release the data under us. */
+                parsec_data_t *original = copy->original;
+                parsec_atomic_lock(&original->lock);
+                task->data[i].data_in = original->device_copies[0];
                 PARSEC_DATA_COPY_RETAIN(task->data[i].data_in);
+                parsec_atomic_unlock(&original->lock);
                 PARSEC_DATA_COPY_RELEASE(copy);
             }
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || \
