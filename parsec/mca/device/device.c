@@ -70,6 +70,7 @@ static int parsec_device_load_balance_allow_cpu = 0;
  * necessary (enabled by default).
  */
 int parsec_device_skip_empty_events = 1;
+int parsec_device_sort_stream_queues = 1;
 int parsec_device_default_chore_flags = PARSEC_CHORE_FLAG_NONE;
 int parsec_device_peer_mesh_incomplete = 0;
 
@@ -464,7 +465,7 @@ int parsec_mca_device_init(parsec_context_t* context)
 #if defined(PARSEC_PROF_TRACE)
     char modules_activated_str[1024] = "";
 #endif  /* defined(PARSEC_PROF_TRACE) */
-    int i, j, rc, priority, shift_completion_index = -1, shift_completion = 0;
+    int i, j, rc, priority, shift_completion_index = -1, shift_completion = 0, sort_stream_queues_index;
 
     PARSEC_OBJ_CONSTRUCT(&parsec_per_device_infos, parsec_info_t);
     PARSEC_OBJ_CONSTRUCT(&parsec_per_stream_infos, parsec_info_t);
@@ -512,6 +513,11 @@ int parsec_mca_device_init(parsec_context_t* context)
                                       "Delegate accelerator task completion, including dependency release, "
                                       "to worker threads instead of the device manager (enabled by default)",
                                       false, false, 1, NULL);
+    sort_stream_queues_index =
+        parsec_mca_param_reg_int_name("device", "sort_stream_queues",
+                                      "Sort the tasks waiting in the queues of the GPU streams by priority "
+                                      "(1, default), or keep them in the order in which they arrived (0)",
+                                      false, false, 1, NULL);
     if( 0 < (rc = parsec_mca_param_find("device", NULL, "load_balance_skew")) ) {
         parsec_mca_param_lookup_int(rc, &parsec_device_load_balance_skew);
     }
@@ -533,6 +539,7 @@ int parsec_mca_device_init(parsec_context_t* context)
     parsec_mca_overlay_destroy(&context->overlay);
     (void)parsec_mca_overlay_create(context->user_config, "the context", 0, &context->overlay);
     parsec_device_init_overlay = context->overlay;
+    (void)parsec_mca_device_lookup_int(sort_stream_queues_index, &parsec_device_sort_stream_queues);
 
     /* The flags every chore run by an accelerator has, on top of its own: the first context decides */
     if( (shift_completion_index >= 0) &&

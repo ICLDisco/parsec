@@ -16,6 +16,9 @@ Unreleased
 
  - GPU: worker threads now handle eligible accelerator task completions by
    default. Set `--mca device_shift_completion 0` to restore the previous default.
+ - GPU: the tasks waiting in the queues of a GPU stream are sorted by priority
+   again. Set `--mca device_sort_stream_queues 0` to keep them in the order in
+   which they arrived.
 
 ### Deprecated
 

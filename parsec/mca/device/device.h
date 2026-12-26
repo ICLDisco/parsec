@@ -265,6 +265,11 @@ extern int parsec_device_output;
  */
 extern int parsec_device_skip_empty_events;
 /**
+ * Whether the tasks waiting in the queues of a GPU stream are sorted by
+ * priority (default), or kept in the order in which they arrived.
+ */
+extern int parsec_device_sort_stream_queues;
+/**
  * The chore flags (PARSEC_CHORE_FLAG_*) every chore run by an accelerator has
  * on top of its own. The MCA parameter device_shift_completion sets
  * PARSEC_CHORE_FLAG_SHIFT_COMPLETION here, which makes all the tasks of all the
