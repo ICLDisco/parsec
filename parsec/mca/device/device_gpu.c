@@ -3441,10 +3441,13 @@ static inline void
 parsec_gpu_queue_chain_pending(parsec_list_t *queue,
                                parsec_list_item_t *ring)
 {
-#if PARSEC_GPU_USE_PRIORITIES
     parsec_gpu_task_t *task = (parsec_gpu_task_t *)ring;
     parsec_gpu_task_t *current = task;
 
+    if( !parsec_device_sort_stream_queues ) {
+        parsec_list_nolock_chain_back(queue, ring);
+        return;
+    }
     do {
         assert(NULL != current->ec);
         current->priority = current->ec->priority;
@@ -3453,9 +3456,6 @@ parsec_gpu_queue_chain_pending(parsec_list_t *queue,
 
     parsec_list_nolock_chain_sorted(queue, ring,
                                     offsetof(parsec_gpu_task_t, priority));
-#else
-    parsec_list_nolock_chain_back(queue, ring);
-#endif
 }
 
 static inline int
@@ -3536,8 +3536,8 @@ parsec_gpu_stream_delays_batch(parsec_gpu_exec_stream_t *stream)
 
 /* Extract the next task to submit from the pending queues of @p stream. On an
  * execution stream, the task with the highest priority (the oldest one in case
- * of a tie) of the tasks at the front of the two queues is selected. Unless
- * PARSEC_GPU_USE_PRIORITIES is set, the queues are FIFOs and their fronts are
+ * of a tie) of the tasks at the front of the two queues is selected. With
+ * device_sort_stream_queues 0, the queues are FIFOs and their fronts are
  * their oldest tasks: the priorities only arbitrate between the two queues,
  * which mostly receive tasks in the priority order the device queue hands them
  * out in. If the selected task is batchable but
