@@ -676,13 +676,12 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
 #endif  /* PARSEC_DIST_COLLECTIVES */
     (void)group_size;
 
+    /* Hold every output before the first message leaves. A message carries all the
+     * outputs its destination needs, not only the one that made us send it, and may
+     * be packed before remote_dep_dequeue_send() returns. */
     for( i = 0; propagation_mask >> i; i++ ) {
         if( !((1U << i) & propagation_mask )) continue;
         output = &remote_deps->output[i];
-        assert( 0 != output->count_bits );
-
-        my_idx = (remote_deps->root == es->virtual_process->parsec_context->my_rank) ? 0 : -1;
-        idx = 0;
         /**
          * Increase the refcount of each local output data once, to ensure the
          * data is protected during the entire execution of the communication,
@@ -731,7 +730,15 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                 }
             }
         }
+    }
 
+    for( i = 0; propagation_mask >> i; i++ ) {
+        if( !((1U << i) & propagation_mask )) continue;
+        output = &remote_deps->output[i];
+        assert( 0 != output->count_bits );
+
+        my_idx = (remote_deps->root == es->virtual_process->parsec_context->my_rank) ? 0 : -1;
+        idx = 0;
         for( array_index = count = 0; count < remote_deps->output[i].count_bits; array_index++ ) {
             current_mask = output->rank_bits[array_index];
             if( 0 == current_mask ) continue;  /* no bits here */
