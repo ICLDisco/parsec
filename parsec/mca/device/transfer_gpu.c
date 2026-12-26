@@ -534,9 +534,13 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
             if( gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED )
                 parsec_list_nolock_push_back(&gpu_device->gpu_mem_owned_lru, (parsec_list_item_t*)gpu_copy);
         } else {
-            gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-            cpu_copy->coherency_state =  PARSEC_DATA_COHERENCY_SHARED;
             cpu_copy->version = gpu_copy->version;
+            cpu_copy->coherency_state =  PARSEC_DATA_COHERENCY_SHARED;
+            /* A reader polls the state of the device copy without the lock
+             * (parsec_device_copy_needs_writeback), and takes the host copy as
+             * soon as this one is shared: say so last. */
+            parsec_atomic_wmb();
+            gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
             /* Evicted means the device gave the copy up, which is not what
              * happened to a copy somebody asked to see on the host. */
             if( 0 == (gpu_task->pushout & PARSEC_GPU_W2R_REQUESTED) ) {
