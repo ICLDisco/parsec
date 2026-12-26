@@ -1,0 +1,239 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      The University of Tennessee and The University
+ *                         of Tennessee Research Foundation.  All rights
+ *                         reserved.
+ */
+
+/**
+ * The two outputs of a GPU task are sent to one other process after the device
+ * took their memory back:
+ *
+ *   WRITE_GPU(t)  A, B <- NEW  (GPU, rank 0)  -> A, B READ_CPU(t)  (rank 1)
+ *
+ * One message carries both outputs. The value of each is still in its host copy,
+ * and the runtime has to turn to that copy for both before the message is made.
+ *
+ * The completion of a GPU task is run by a worker thread, and the device goes on
+ * meanwhile. The test wraps the completion of WRITE_GPU to hold it until the
+ * device took the memory of A and B back: GATE sees that the completion is held,
+ * and releases FILL_GPU, whose tile needs all the memory of the device.
+ *
+ * Run it with 2 processes. The result is the exit code, and without a CUDA device
+ * the test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/data_internal.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <cuda_runtime.h>
+
+#define TILE_NB    4    /* both tiles must fit in the message that activates READ_CPU */
+#define NB_ROUNDS  10
+#define NB_BLOCKS  4    /* the memory of the device */
+#define BLOCK_SIZE 4096
+#define HOLD_S     5    /* how long the completion waits for the device */
+#define STR(x)     STR_(x)
+#define STR_(x)    #x
+
+static volatile int32_t held       = 0;  /* completions of WRITE_GPU that were held */
+static volatile int32_t reclaimed  = 0;  /* ... until the memory of both outputs was gone */
+static volatile int32_t read_wrong = 0;  /* tiles that did not reach the other process */
+static parsec_hook_t *complete_write_gpu = NULL;
+
+static int hold_completion(parsec_execution_stream_t *es, parsec_task_t *task);
+static int tile_is(const void *tile, size_t bytes, int value);
+
+%}
+
+descA  [type = "parsec_matrix_block_cyclic_t*"]
+ROUNDS [type = "int"]
+
+WRITE_GPU(t)
+
+t = 0 .. ROUNDS-1
+
+: descA(0, 0)
+
+WRITE A <- NEW
+        -> A READ_CPU(t)
+WRITE B <- NEW
+        -> B READ_CPU(t)
+CTL   C <- (t > 0) ? C READ_CPU(t-1)
+
+BODY [type=CUDA]
+{
+    const size_t bytes = (size_t)descA->super.bsiz * sizeof(double);
+    if( cudaSuccess != cudaMemsetAsync(A, 2 * t + 1, bytes, parsec_body.stream) ||
+        cudaSuccess != cudaMemsetAsync(B, 2 * t + 2, bytes, parsec_body.stream) ) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+READ_CPU(t)
+
+t = 0 .. ROUNDS-1
+
+: descA(1, 0)
+
+READ A <- A WRITE_GPU(t)
+READ B <- B WRITE_GPU(t)
+CTL  C -> (t < ROUNDS-1) ? C WRITE_GPU(t+1)
+
+BODY
+{
+    const size_t bytes = (size_t)descA->super.bsiz * sizeof(double);
+    if( !tile_is(A, bytes, 2 * t + 1) ) parsec_atomic_fetch_inc_int32(&read_wrong);
+    if( !tile_is(B, bytes, 2 * t + 2) ) parsec_atomic_fetch_inc_int32(&read_wrong);
+}
+END
+
+GATE(t)
+
+t = 0 .. ROUNDS-1
+
+: descA(0, 0)
+
+CTL F -> F FILL_GPU(t)
+
+BODY
+{
+    /* Come back later, WRITE_GPU(t) is not done */
+    if( held <= t ) return PARSEC_HOOK_RETURN_AGAIN;
+}
+END
+
+FILL_GPU(t)
+
+t = 0 .. ROUNDS-1
+
+: descA(0, 0)
+
+WRITE T <- NEW   [type = WHOLE_DEVICE]
+CTL   F <- F GATE(t)
+
+BODY [type=CUDA]
+{
+    /* Only here to need the memory */
+}
+END
+
+extern "C" %{
+
+static int tile_is(const void *tile, size_t bytes, int value)
+{
+    for( size_t i = 0; i < bytes; i++ )
+        if( ((const unsigned char*)tile)[i] != (unsigned char)value ) return 0;
+    return 1;
+}
+
+/* The completion of WRITE_GPU. It holds until the device took the memory of the
+ * outputs back, unless it is run by the device itself, which would then wait for ever. */
+static int hold_completion(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    if( PARSEC_TASK_STATUS_COMPLETE == task->status ) {
+        void *volatile *a = &task->data[0].data_out->device_private;
+        void *volatile *b = &task->data[1].data_out->device_private;
+        struct timespec start, now;
+
+        parsec_atomic_fetch_inc_int32(&held);
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        do {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+        } while( ((NULL != *a) || (NULL != *b)) && (now.tv_sec - start.tv_sec < HOLD_S) );
+        if( (NULL == *a) && (NULL == *b) ) parsec_atomic_fetch_inc_int32(&reclaimed);
+    }
+    return complete_write_gpu(es, task);
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_gpu_evicted_outputs_taskpool_t *taskpool;
+    int rank = 0, world = 1, rc, errors = 0;
+
+    /* One device with little memory, an engine that sends from the host, and completions
+     * run by the workers */
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+    parsec_setenv_mca_param("device_cuda_memory_block_size", STR(BLOCK_SIZE), &environ);
+    parsec_setenv_mca_param("device_cuda_memory_number_of_blocks", STR(NB_BLOCKS), &environ);
+    parsec_setenv_mca_param("runtime_comm_use_device_types", "^gpu", &environ);
+    parsec_setenv_mca_param("device_shift_completion", "1", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_MULTIPLE,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    if( (2 != world) ||
+        (parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0) ) {
+        parsec_warning("This test requires 2 processes and at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* A tile per process. It only places the tasks: what they work on is NEW. */
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE, rank,
+                                    TILE_NB, TILE_NB, 2 * TILE_NB, TILE_NB,
+                                    0, 0, 2 * TILE_NB, TILE_NB,
+                                    2, 1, 1, 1, 0, 0);
+    parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu-evicted-outputs");
+
+    taskpool = parsec_gpu_evicted_outputs_new(&descA, NB_ROUNDS);
+    assert(NULL != taskpool);
+    parsec_matrix_adt_define_square(&taskpool->arenas_datatypes[PARSEC_gpu_evicted_outputs_DEFAULT_ADT_IDX],
+                                    parsec_datatype_double_t, TILE_NB);
+    parsec_matrix_adt_define_rect(&taskpool->arenas_datatypes[PARSEC_gpu_evicted_outputs_WHOLE_DEVICE_ADT_IDX],
+                                  parsec_datatype_int8_t, BLOCK_SIZE, NB_BLOCKS, BLOCK_SIZE);
+
+    for( uint32_t i = 0; i < taskpool->super.nb_task_classes; i++ ) {
+        parsec_task_class_t *task_class = (parsec_task_class_t*)taskpool->super.task_classes_array[i];
+        if( 0 != strcmp(task_class->name, "WRITE_GPU") ) continue;
+        complete_write_gpu = task_class->complete_execution;
+        task_class->complete_execution = hold_completion;
+    }
+    assert(NULL != complete_write_gpu);
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+
+    if( 0 != read_wrong ) {
+        fprintf(stderr, "TEST FAILED: %d of %d tiles did not reach the other process\n",
+                read_wrong, 2 * NB_ROUNDS);
+        errors++;
+    }
+    if( (0 == rank) && (NB_ROUNDS != reclaimed) ) {
+        fprintf(stderr, "TEST FAILED: the device took the memory of the outputs back in %d of %d rounds only, "
+                "what the test is about did not happen in the others\n", reclaimed, NB_ROUNDS);
+        errors++;
+    }
+
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_evicted_outputs_DEFAULT_ADT_IDX]);
+    parsec_matrix_arena_datatype_destruct_free_type(&taskpool->arenas_datatypes[PARSEC_gpu_evicted_outputs_WHOLE_DEVICE_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

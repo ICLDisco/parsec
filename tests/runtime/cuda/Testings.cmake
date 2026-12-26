@@ -209,6 +209,11 @@ if(PARSEC_HAVE_CUDA)
     parsec_addtest_cmd(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/dtd_gpu_remote_reader -- --mca device_cuda_enabled 1 --mca device_cuda_memory_use 10 --mca runtime_comm_use_device_types ^gpu)
     set_tests_properties(runtime/cuda/dtd_gpu_remote_reader:mp:gpu:hostcomm PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run)
   endif()
+  if(MPI_C_FOUND AND TARGET gpu_evicted_outputs AND NOT PARSEC_GPU_ALLOC_PER_TILE)
+    # Self-checking: the result is the exit code. The test sets the memory of the device itself.
+    parsec_addtest_cmd(runtime/cuda/gpu_evicted_outputs:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_evicted_outputs --mca runtime_num_cores 4)
+    set_tests_properties(runtime/cuda/gpu_evicted_outputs:mp:gpu PROPERTIES FIXTURES_REQUIRED parsec_cuda_kernels_run TIMEOUT 120)
+  endif()
   if(MPI_C_FOUND AND TARGET ptg_pingpong)
     # Eviction with remote dependencies: the comm thread reads copies the
     # device may be reclaiming, and a forwarded output is read by both the

@@ -113,6 +113,14 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(gpu_shift_completion PRIVATE "gpu_shift_completion.jdf")
   target_link_libraries(gpu_shift_completion PRIVATE tests_runtime_common)
 
+  # Two outputs sent to one process after the device took their memory back
+  if(PARSEC_HAVE_MPI)
+    parsec_addtest_executable(C gpu_evicted_outputs)
+    target_include_directories(gpu_evicted_outputs PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_sources(gpu_evicted_outputs PRIVATE "gpu_evicted_outputs.jdf")
+    target_link_libraries(gpu_evicted_outputs PRIVATE tests_runtime_common)
+  endif(PARSEC_HAVE_MPI)
+
   # A flow that reads and writes data the runtime creates: RW <- NEW
   parsec_addtest_executable(C gpu_rw_new)
   target_include_directories(gpu_rw_new PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
