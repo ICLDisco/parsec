@@ -191,6 +191,8 @@ struct parsec_context_s {
     int                  dtd_arena_datatypes_next_id;    /**< Next ID to use for the next Arena Datatype by DTD */
 
     parsec_context_config_t config;                      /**< settings read from the MCA parameters at creation */
+    int32_t                        auto_merge;     /**< PARSEC_AUTO_MERGE_*: order the PTG taskpools added from now on */
+    struct parsec_merge_tracker_s *merge_tracker;  /**< Per-tile order of the merged taskpools */
 
 #if defined(PARSEC_SIM)
     int largest_simulation_date;
