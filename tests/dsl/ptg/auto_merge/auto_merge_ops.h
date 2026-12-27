@@ -49,8 +49,10 @@ void am_delay(int us);
 /*
  * Body of a CPU task that applies operation op to tile (m, n): sleep for delay
  * microseconds, check that the tile went through operations 0 .. op-1, count a
- * violation in *nb_viol if it did not, then apply operation op.
+ * violation in *nb_viol if it did not, then apply operation op. am_nb_stages
+ * counts the bodies that have started.
  */
+extern int32_t am_nb_stages;
 void am_cpu_stage(int *tile, int count, int m, int n, int op, int delay, int32_t *nb_viol);
 
 /*

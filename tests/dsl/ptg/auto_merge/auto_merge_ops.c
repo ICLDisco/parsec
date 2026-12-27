@@ -24,8 +24,11 @@ void am_delay(int us)
     if( us > 0 ) usleep((useconds_t)us);
 }
 
+int32_t am_nb_stages = 0;
+
 void am_cpu_stage(int *tile, int count, int m, int n, int op, int delay, int32_t *nb_viol)
 {
+    parsec_atomic_fetch_inc_int32(&am_nb_stages);
     am_delay(delay);
     if( am_check_tile(tile, count, m, n, op) ) {
         parsec_atomic_fetch_inc_int32(nb_viol);

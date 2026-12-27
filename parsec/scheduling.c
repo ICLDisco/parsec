@@ -673,12 +673,14 @@ int __parsec_schedule_vp(parsec_execution_stream_t* submission_es,
 
 /* Move the task reserved in es->next_task back to the scheduler. The slot is
  * private to es, and __parsec_schedule_vp() keeps its task as a singleton ring
- * so it can be passed directly to __parsec_schedule().
+ * so it can be passed directly to __parsec_schedule(). A stream without a
+ * scheduler (the communication thread) never keeps a task: its slot holds no
+ * valid pointer.
  */
 int __parsec_schedule_flush_private( parsec_execution_stream_t* es )
 {
     parsec_task_t* task = es->next_task;
-    if( NULL != task ) {
+    if( (NULL != es->scheduler_object) && (NULL != task) ) {
         es->next_task = NULL;
         return __parsec_schedule(es, task, 0);
     }
@@ -1311,8 +1313,11 @@ int parsec_context_add_taskpool( parsec_context_t* context, parsec_taskpool_t* t
     /* Count what the taskpool will touch and queue it behind the taskpools
      * added before, while none of its tasks exists yet. */
     (void)parsec_merge_taskpool_register(context, tp);
+    /* Read now: once its startup tasks are scheduled, tp may end, and be freed */
+    const int merged = (NULL != tp->merge);
 
     if( NULL != tp->startup_hook ) {
+        parsec_execution_stream_t *es = parsec_my_execution_stream();
         parsec_task_t **startup_list;
         int vpid;
 
@@ -1322,8 +1327,12 @@ int parsec_context_add_taskpool( parsec_context_t* context, parsec_taskpool_t* t
 
         tp->startup_hook(context, tp, startup_list);
 
-        __parsec_schedule_vp(parsec_my_execution_stream(),
-                             startup_list, 0);
+        __parsec_schedule_vp(es, startup_list, 0);
+        /* The calling thread may keep the startup task of tp for itself, and go
+         * back to its caller for as long as the caller wants. If tp is merged,
+         * the taskpools given to the context after it wait for its tasks: let
+         * another thread start it. */
+        if( merged ) (void)__parsec_schedule_flush_private(es);
     }
 
     return PARSEC_SUCCESS;
