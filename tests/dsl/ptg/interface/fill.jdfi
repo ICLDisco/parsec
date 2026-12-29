@@ -1,0 +1,14 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Fill the tile Y with value. Without a locals list, the locals of the
+ * interface are its parameters.
+ */
+%}
+
+FILL(m)
+  int     n
+  double  value
+  int    *ncalls
+RW Y

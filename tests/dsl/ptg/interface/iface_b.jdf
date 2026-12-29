@@ -1,0 +1,50 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Other task classes that implement FILL and AXPY: Y(m) = 2, then
+ * Y(m) -= X(m) KT times. b_axpy has a local of its own after the locals of
+ * the interface, and a CTL flow declared before the flows of the interface:
+ * the kernels of main.c find everything where the interface puts it.
+ */
+#include "parsec/data_dist/matrix/matrix.h"
+%}
+
+include "axpy.jdfi"
+include "fill.jdfi"
+
+descX  [type = "parsec_tiled_matrix_t*"]
+descY  [type = "parsec_tiled_matrix_t*" aligned = descX]
+KT     [type = int]
+counts [type = "int*"]
+
+b_fill(m) [implements = FILL]
+
+m = 0 .. descY->mt-1
+
+: descY(m, 0)
+
+@ncalls = counts
+@value  = 2.0
+@n      = descY->mb * descY->nb
+
+RW Y <- descY(m, 0)
+     -> Y b_axpy(m, 0)
+
+b_axpy(m, k) [implements = AXPY]
+
+k = 0 .. KT-1
+m = 0 .. descY->mt-1
+next = k + 1
+
+: descY(m, 0)
+
+@n      = descY->mb * descY->nb
+@alpha  = -1.0
+@ncalls = counts + 1
+
+CTL  order <- (k > 0) ? order b_axpy(m, k-1)
+           -> (next < KT) ? order b_axpy(m, next)
+RW   Y <- (k == 0) ? Y b_fill(m) : Y b_axpy(m, k-1)
+       -> (next < KT) ? Y b_axpy(m, next) : descY(m, 0)
+READ X <- descX(m, 0)

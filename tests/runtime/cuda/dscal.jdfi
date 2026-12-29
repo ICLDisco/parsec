@@ -1,0 +1,12 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * A = alpha * A, on a tile of n doubles
+ */
+%}
+
+DSCAL(m, k)
+  int    n
+  double alpha
+RW A

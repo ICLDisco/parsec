@@ -24,6 +24,7 @@ int verbose_level = 0;
 static char *FUNCTION_PROPERTY_KEYWORDS[] = {
     "profile",
     "high_priority",
+    JDF_PROP_IMPLEMENTS,
     JDF_PROP_UD_MAKE_KEY_FN_NAME,
     JDF_PROP_UD_HASH_STRUCT_NAME,
     JDF_PROP_UD_NB_LOCAL_TASKS_FN_NAME,
@@ -232,6 +233,252 @@ int jdf_link_params_and_locals(jdf_function_entry_t* f)
         }
     }
     return 0;
+}
+
+jdf_interface_t *jdf_find_interface(const jdf_t *jdf, const char *name)
+{
+    jdf_interface_t *iface;
+    for( iface = jdf->interfaces; NULL != iface; iface = iface->next )
+        if( 0 == strcmp(iface->name, name) )
+            return iface;
+    return NULL;
+}
+
+static const char *jdf_flow_access_name(jdf_flow_flags_t flags)
+{
+    if( flags & JDF_FLOW_TYPE_CTL ) return "CTL";
+    if( (flags & JDF_FLOW_TYPE_READ) && (flags & JDF_FLOW_TYPE_WRITE) ) return "RW";
+    if( flags & JDF_FLOW_TYPE_WRITE ) return "WRITE";
+    return "READ";
+}
+
+#define JDF_FLOW_ACCESS_MASK (JDF_FLOW_TYPE_CTL | JDF_FLOW_TYPE_READ | JDF_FLOW_TYPE_WRITE)
+
+int jdf_interface_check(jdf_interface_t *iface)
+{
+    jdf_param_list_t *param;
+    jdf_name_list_t *local, *local2, **last;
+    jdf_interface_value_t *value, *value2;
+    jdf_dataflow_t *flow, *flow2;
+    int flow_index = 0, rc = 0;
+
+    if( NULL == iface->locals ) {
+        /* the locals are the parameters, in their order */
+        last = &iface->locals;
+        for( param = iface->parameters; NULL != param; param = param->next ) {
+            *last = (jdf_name_list_t*)calloc(1, sizeof(jdf_name_list_t));
+            (*last)->name = strdup(param->name);
+            last = &(*last)->next;
+        }
+    }
+    for( param = iface->parameters; NULL != param; param = param->next ) {
+        for( local = iface->locals; NULL != local; local = local->next )
+            if( 0 == strcmp(local->name, param->name) ) break;
+        if( NULL == local ) {
+            jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s: its locals must include its parameter %s\n",
+                      iface->name, param->name);
+            rc = -1;
+        }
+    }
+    iface->nb_locals = 0;
+    for( local = iface->locals; NULL != local; local = local->next ) {
+        iface->nb_locals++;
+        for( local2 = local->next; NULL != local2; local2 = local2->next )
+            if( 0 == strcmp(local->name, local2->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s: local %s is listed more than once\n",
+                          iface->name, local->name);
+                rc = -1;
+            }
+    }
+    for( value = iface->values; NULL != value; value = value->next ) {
+        for( value2 = value->next; NULL != value2; value2 = value2->next )
+            if( 0 == strcmp(value->name, value2->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(value2), "Interface %s: value %s is declared more than once\n",
+                          iface->name, value->name);
+                rc = -1;
+            }
+        for( local = iface->locals; NULL != local; local = local->next )
+            if( 0 == strcmp(local->name, value->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(value), "Interface %s: %s is both a local and a value\n",
+                          iface->name, value->name);
+                rc = -1;
+            }
+    }
+    if( NULL == iface->dataflow ) {
+        jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s has no flow\n", iface->name);
+        rc = -1;
+    }
+    for( flow = iface->dataflow; NULL != flow; flow = flow->next ) {
+        if( flow->flow_flags & JDF_FLOW_TYPE_CTL ) {
+            jdf_fatal(JDF_OBJECT_LINENO(flow), "Interface %s: flow %s is a CTL flow; an interface declares data flows only,"
+                      " its task classes can add CTL flows\n", iface->name, flow->varname);
+            rc = -1;
+        }
+        for( flow2 = flow->next; NULL != flow2; flow2 = flow2->next )
+            if( 0 == strcmp(flow->varname, flow2->varname) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(flow2), "Interface %s: flow %s is declared more than once\n",
+                          iface->name, flow->varname);
+                rc = -1;
+            }
+        /* PARSEC_<I>_ARGS declares the locals and the flows by their names */
+        for( local = iface->locals; NULL != local; local = local->next )
+            if( 0 == strcmp(local->name, flow->varname) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(flow), "Interface %s: %s is both a local and a flow\n",
+                          iface->name, flow->varname);
+                rc = -1;
+            }
+    }
+    /* The flows it can write, then the ones it only reads, as jdf_flatten_function
+     * orders the flows of a task class: outputs first */
+    for( flow = iface->dataflow; NULL != flow; flow = flow->next )
+        if( flow->flow_flags & JDF_FLOW_TYPE_WRITE )
+            flow->flow_index = flow_index++;
+    for( flow = iface->dataflow; NULL != flow; flow = flow->next )
+        if( !(flow->flow_flags & JDF_FLOW_TYPE_WRITE) )
+            flow->flow_index = flow_index++;
+    iface->nb_flows = flow_index;
+    if( iface->nb_locals > MAX_LOCAL_COUNT ) {
+        jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s has %d locals, more than MAX_LOCAL_COUNT (%d)\n",
+                  iface->name, iface->nb_locals, MAX_LOCAL_COUNT);
+        rc = -1;
+    }
+    return rc;
+}
+
+void jdf_append_interfaces(jdf_t *jdf, jdf_interface_t *ifaces, const char *header)
+{
+    jdf_interface_t *iface, **last = &jdf->interfaces;
+
+    while( NULL != *last ) last = &(*last)->next;
+    *last = ifaces;
+    for( iface = ifaces; NULL != iface; iface = iface->next ) {
+        jdf_interface_t *other;
+        iface->header = (NULL == header) ? NULL : strdup(header);
+        for( other = jdf->interfaces; other != iface; other = other->next )
+            if( 0 == strcmp(other->name, iface->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s is declared again (previous declaration in %s)\n",
+                          iface->name, (NULL == other->header) ? "this file" : other->header);
+                exit(1);
+            }
+    }
+}
+
+int jdf_function_bind_interface(jdf_t *jdf, jdf_function_entry_t *f)
+{
+    jdf_expr_t *implements = jdf_find_property(f->properties, JDF_PROP_IMPLEMENTS, NULL);
+    jdf_interface_t *iface;
+    jdf_param_list_t *param, *iparam;
+    jdf_variable_list_t *local;
+    jdf_name_list_t *ilocal;
+    jdf_interface_value_t *ivalue;
+    jdf_def_list_t *value, *value2;
+    jdf_dataflow_t *flow, *iflow;
+    int lineno = JDF_OBJECT_LINENO(f->parameters);
+    int rc = 0;
+
+    if( NULL == implements ) {
+        if( NULL != f->values ) {
+            jdf_fatal(JDF_OBJECT_LINENO(f->values), "%s defines the value %s but implements no interface\n",
+                      f->fname, f->values->name);
+            return -1;
+        }
+        return 0;
+    }
+    if( (JDF_VAR != implements->op) && (JDF_STRING != implements->op) ) {
+        jdf_fatal(lineno, "%s: the implements property takes the name of an interface\n", f->fname);
+        return -1;
+    }
+    if( NULL == (iface = jdf_find_interface(jdf, implements->jdf_var)) ) {
+        jdf_fatal(lineno, "%s implements %s, which is not declared (missing include?)\n",
+                  f->fname, implements->jdf_var);
+        return -1;
+    }
+    f->interface = iface;
+
+    /* The parameters: the same names, in the same order */
+    for( param = f->parameters, iparam = iface->parameters;
+         (NULL != param) && (NULL != iparam);
+         param = param->next, iparam = iparam->next )
+        if( 0 != strcmp(param->name, iparam->name) ) break;
+    if( (NULL != param) || (NULL != iparam) ) {
+        string_arena_t *sa = string_arena_new(64);
+        for( iparam = iface->parameters; NULL != iparam; iparam = iparam->next )
+            string_arena_add_string(sa, "%s%s", iparam->name, (NULL != iparam->next) ? ", " : "");
+        jdf_fatal(lineno, "%s implements %s: its parameters must be (%s), in this order\n",
+                  f->fname, iface->name, string_arena_get_string(sa));
+        string_arena_free(sa);
+        rc = -1;
+    }
+
+    /* The locals of the interface come first, in its order */
+    for( local = f->locals, ilocal = iface->locals;
+         (NULL != local) && (NULL != ilocal);
+         local = local->next, ilocal = ilocal->next )
+        if( 0 != strcmp(local->name, ilocal->name) ) break;
+    if( NULL != ilocal ) {
+        string_arena_t *sa = string_arena_new(64);
+        for( ilocal = iface->locals; NULL != ilocal; ilocal = ilocal->next )
+            string_arena_add_string(sa, "%s%s", ilocal->name, (NULL != ilocal->next) ? ", " : "");
+        jdf_fatal(lineno, "%s implements %s: it must define the locals %s first, in this order\n",
+                  f->fname, iface->name, string_arena_get_string(sa));
+        string_arena_free(sa);
+        rc = -1;
+    }
+
+    /* Each value defined once, and nothing else */
+    for( value = f->values; NULL != value; value = value->next ) {
+        for( ivalue = iface->values; NULL != ivalue; ivalue = ivalue->next )
+            if( 0 == strcmp(ivalue->name, value->name) ) break;
+        if( NULL == ivalue ) {
+            jdf_fatal(JDF_OBJECT_LINENO(value), "%s defines @%s, which is not a value of %s\n",
+                      f->fname, value->name, iface->name);
+            rc = -1;
+            continue;
+        }
+        for( value2 = value->next; NULL != value2; value2 = value2->next )
+            if( 0 == strcmp(value->name, value2->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(value2), "%s defines @%s more than once\n", f->fname, value->name);
+                rc = -1;
+            }
+        if( JDF_C_CODE == value->expr->op )
+            value->expr->jdf_c_code.value_type = ivalue->type;
+    }
+    for( ivalue = iface->values; NULL != ivalue; ivalue = ivalue->next ) {
+        for( value = f->values; NULL != value; value = value->next )
+            if( 0 == strcmp(ivalue->name, value->name) ) break;
+        if( NULL == value ) {
+            jdf_fatal(lineno, "%s implements %s but does not define its value %s (@%s = ...)\n",
+                      f->fname, iface->name, ivalue->name, ivalue->name);
+            rc = -1;
+        }
+    }
+
+    /* The flows: the same names and accesses, plus CTL flows */
+    for( iflow = iface->dataflow; NULL != iflow; iflow = iflow->next ) {
+        for( flow = f->dataflow; NULL != flow; flow = flow->next )
+            if( 0 == strcmp(iflow->varname, flow->varname) ) break;
+        if( NULL == flow ) {
+            jdf_fatal(lineno, "%s implements %s but has no flow %s\n",
+                      f->fname, iface->name, iflow->varname);
+            rc = -1;
+        } else if( (flow->flow_flags & JDF_FLOW_ACCESS_MASK) != (iflow->flow_flags & JDF_FLOW_ACCESS_MASK) ) {
+            jdf_fatal(JDF_OBJECT_LINENO(flow), "Flow %s of %s is %s, but %s in %s\n",
+                      flow->varname, f->fname, jdf_flow_access_name(flow->flow_flags),
+                      jdf_flow_access_name(iflow->flow_flags), iface->name);
+            rc = -1;
+        }
+    }
+    for( flow = f->dataflow; NULL != flow; flow = flow->next ) {
+        if( flow->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        for( iflow = iface->dataflow; NULL != iflow; iflow = iflow->next )
+            if( 0 == strcmp(iflow->varname, flow->varname) ) break;
+        if( NULL == iflow ) {
+            jdf_fatal(JDF_OBJECT_LINENO(flow), "%s implements %s, which has no flow %s: only CTL flows can be added\n",
+                      f->fname, iface->name, flow->varname);
+            rc = -1;
+        }
+    }
+    return rc;
 }
 
 static int jdf_sanity_check_parameters_are_consistent_with_definitions(void)
@@ -1724,20 +1971,50 @@ int jdf_flatten_function(jdf_function_entry_t* function)
             return -1;
         }
     }
-    /* First name all the OUTPUT flows */
-    for( flow_index = 0, flow = function->dataflow; NULL != flow; flow = flow->next )
-        if( (flow->flow_flags & JDF_FLOW_IS_OUT) && !(flow->flow_flags & JDF_FLOW_TYPE_CTL) )
-            flow->flow_index = flow_index++;
-    /* And now name all the others (pure INPUT flows) */
-    for( flow = function->dataflow; NULL != flow; flow = flow->next )
-        if( (0xFF == flow->flow_index) && !(flow->flow_flags & JDF_FLOW_TYPE_CTL) )
-            flow->flow_index = flow_index++;
-    /* And last the CONTROL flows */
-    for( flow = function->dataflow; NULL != flow; flow = flow->next )
-        if( 0xFF == flow->flow_index ) {
-            assert(flow->flow_flags & JDF_FLOW_TYPE_CTL);
-            flow->flow_index = flow_index++;
+    if( NULL != function->interface ) {
+        /* The flows of the interface sit where the interface puts them, the
+         * extra CTL flows after them. The interface also puts the flows it can
+         * write first, so the outputs still come first. */
+        int nb_iface_flows = 0;
+        jdf_dataflow_t *iflow;
+        for( iflow = function->interface->dataflow; NULL != iflow; iflow = iflow->next )
+            nb_iface_flows++;
+        flow_index = nb_iface_flows;
+        for( flow = function->dataflow; NULL != flow; flow = flow->next ) {
+            if( flow->flow_flags & JDF_FLOW_TYPE_CTL ) {
+                flow->flow_index = flow_index++;
+                continue;
+            }
+            for( iflow = function->interface->dataflow; NULL != iflow; iflow = iflow->next )
+                if( 0 == strcmp(iflow->varname, flow->varname) ) break;
+            assert(NULL != iflow);  /* checked by jdf_function_bind_interface */
+            if( !(flow->flow_flags & JDF_FLOW_IS_OUT) != !(iflow->flow_flags & JDF_FLOW_TYPE_WRITE) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(flow),
+                          "Flow %s of %s, which implements %s, %s: the flows an interface can write are"
+                          " the only flows of its task classes that have output dependencies\n",
+                          flow->varname, function->fname, function->interface->name,
+                          (flow->flow_flags & JDF_FLOW_IS_OUT) ? "has output dependencies but the interface only reads it"
+                                                               : "has no output dependency but the interface writes it");
+                return -1;
+            }
+            flow->flow_index = iflow->flow_index;
         }
+    } else {
+        /* First name all the OUTPUT flows */
+        for( flow_index = 0, flow = function->dataflow; NULL != flow; flow = flow->next )
+            if( (flow->flow_flags & JDF_FLOW_IS_OUT) && !(flow->flow_flags & JDF_FLOW_TYPE_CTL) )
+                flow->flow_index = flow_index++;
+        /* And now name all the others (pure INPUT flows) */
+        for( flow = function->dataflow; NULL != flow; flow = flow->next )
+            if( (0xFF == flow->flow_index) && !(flow->flow_flags & JDF_FLOW_TYPE_CTL) )
+                flow->flow_index = flow_index++;
+        /* And last the CONTROL flows */
+        for( flow = function->dataflow; NULL != flow; flow = flow->next )
+            if( 0xFF == flow->flow_index ) {
+                assert(flow->flow_flags & JDF_FLOW_TYPE_CTL);
+                flow->flow_index = flow_index++;
+            }
+    }
     /* Let's reorder the dataflow list based on the flow_index field */
     jdf_dataflow_t *parent, *reverse_order = NULL;
     flow_index = 0;

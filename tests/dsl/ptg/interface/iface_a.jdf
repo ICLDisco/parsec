@@ -1,0 +1,47 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Two task classes without BODY, which implement the interfaces FILL and
+ * AXPY: Y(m) = 1, then Y(m) += 0.5 * (k + 1) * X(m) for k = 0 .. KT-1. The
+ * kernels written against the interfaces are in main.c, and serve
+ * iface_b.jdf as well.
+ */
+#include "parsec/data_dist/matrix/matrix.h"
+%}
+
+include "fill.jdfi"
+include "axpy.jdfi"
+
+descX  [type = "parsec_tiled_matrix_t*"]
+descY  [type = "parsec_tiled_matrix_t*" aligned = descX]
+KT     [type = int]
+ncalls [type = "int*"]
+
+fill_a(m) [implements = FILL]
+
+m = 0 .. descY->mt-1
+
+: descY(m, 0)
+
+@n      = descY->mb * descY->nb
+@value  = 1.0
+@ncalls = ncalls   // a value with the name of a global
+
+RW Y <- descY(m, 0)
+     -> Y axpy_a(m, 0)
+
+axpy_a(m, k) [implements = AXPY]
+
+k = 0 .. KT-1
+m = 0 .. descY->mt-1
+
+: descY(m, 0)
+
+@n      = descY->mb * descY->nb
+@alpha  = inline_c %{ return 0.5 * (k + 1); %}
+@ncalls = ncalls + 1
+
+READ X <- descX(m, 0)
+RW   Y <- (k == 0) ? Y fill_a(m) : Y axpy_a(m, k-1)
+       -> (k < KT-1) ? Y axpy_a(m, k+1) : descY(m, 0)

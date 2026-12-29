@@ -1418,7 +1418,9 @@ static inline char* jdf_generate_task_typedef(void **elt, void* arg)
                             (0 == nb_flows) ? "  parsec_data_pair_t unused[1];\n" : "",
                             parsec_get_name(NULL, f, "data_t"));
     /* The same layout as parsec_task_t, with typed locals and data, followed
-     * by the storage they point to (see parsec_task_allocate) */
+     * by the storage they point to (see parsec_task_allocate). The values of
+     * the interface it implements come first, at the offset where the
+     * interface expects them. */
     string_arena_add_string(sa, "typedef struct %s {\n"
                             "    PARSEC_MINIMAL_EXECUTION_CONTEXT\n"
                             "#if defined(PARSEC_PROF_TRACE)\n"
@@ -1429,17 +1431,27 @@ static inline char* jdf_generate_task_typedef(void **elt, void* arg)
                             "    int                        sim_exec_date;\n"
                             "#endif\n"
                             "    struct __parsec_%s_%s_data_s *data;\n"
-                            "    struct {\n"
-                            "        struct __parsec_%s_%s_assignment_s locals;\n"
+                            "    struct {\n",
+                            parsec_get_name(NULL, f, "task_s"),
+                            jdf_basename, f->fname,
+                            jdf_basename, f->fname);
+    if( NULL != f->interface )
+        string_arena_add_string(sa, "        parsec_%s_values_t values;\n", f->interface->name);
+    string_arena_add_string(sa, "        struct __parsec_%s_%s_assignment_s locals;\n"
                             "        struct __parsec_%s_%s_data_s data;\n"
                             "    } storage;\n"
                             "} %s;\n\n",
-                            parsec_get_name(NULL, f, "task_s"),
-                            jdf_basename, f->fname,
-                            jdf_basename, f->fname,
                             jdf_basename, f->fname,
                             jdf_basename, f->fname,
                             parsec_get_name(NULL, f, "task_t"));
+    if( NULL != f->interface ) {
+        string_arena_add_string(sa, "#if !defined(__cplusplus)\n"
+                                "_Static_assert(offsetof(%s, storage.values) == offsetof(parsec_%s_task_t, values),\n"
+                                "               \"the values of %s are not where the interface %s expects them\");\n"
+                                "#endif  /* !defined(__cplusplus) */\n\n",
+                                parsec_get_name(NULL, f, "task_t"), f->interface->name,
+                                f->fname, f->interface->name);
+    }
     string_arena_free(sa_locals);
     string_arena_free(sa_data);
     return string_arena_get_string(sa);
@@ -1508,6 +1520,13 @@ static void jdf_generate_header_file(const jdf_t* jdf)
             "#include \"parsec/parsec_internal.h\"\n"
             "#include \"parsec/remote_dep.h\"\n\n"
             );
+    for( jdf_interface_t *iface = jdf->interfaces; NULL != iface; iface = iface->next ) {
+        jdf_interface_t *prev;
+        if( NULL == iface->header ) continue;
+        for( prev = jdf->interfaces; (prev != iface) && strcmp(prev->header, iface->header); prev = prev->next ) /* nothing */;
+        if( prev == iface )
+            houtput("#include \"%s\"\n", iface->header);
+    }
     houtput("BEGIN_C_DECLS\n\n");
 
     for( g = jdf->datatypes; NULL != g; g = g->next ) {
@@ -6561,6 +6580,60 @@ jdf_generate_code_time_estimate(const jdf_t *jdf,
     sprintf(name, "NULL");
 }
 
+/**
+ * The values of the interface a task class implements, computed from the
+ * locals and the inputs of the task (data_in) at the end of prepare_input.
+ * @name = expr sees what a BODY would: the globals, the locals and the data
+ * copies _f_X of the flows.
+ */
+static void
+jdf_generate_code_fill_values(const jdf_t *jdf,
+                              const jdf_function_entry_t *f,
+                              const char *name)
+{
+    jdf_interface_value_t *ivalue;
+    jdf_variable_list_t *vl;
+    jdf_dataflow_t *fl;
+    jdf_def_list_t *value;
+
+    coutput("static void %s_values(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *this_task)\n"
+            "{\n"
+            "  (void)__parsec_tp;\n",
+            name, jdf_basename, parsec_get_name(jdf, f, "task_t"));
+    for( vl = f->locals; NULL != vl; vl = vl->next )
+        coutput("  const int %s = this_task->locals->%s.value; (void)%s;\n", vl->name, vl->name, vl->name);
+    for( fl = f->dataflow; NULL != fl; fl = fl->next ) {
+        if( fl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        coutput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_in; (void)_f_%s;\n",
+                fl->varname, fl->varname, fl->varname);
+    }
+    for( ivalue = f->interface->values; NULL != ivalue; ivalue = ivalue->next ) {
+        for( value = f->values; strcmp(value->name, ivalue->name); value = value->next ) /* nothing */;
+        if( JDF_C_CODE == value->expr->op ) {
+            coutput("  %s "JDF2C_NAMESPACE"value_%s = %s(__parsec_tp, this_task->locals, this_task);\n",
+                    ivalue->type, ivalue->name, value->expr->jdf_c_code.fname);
+        } else {
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                coutput("#line %d \"%s\"\n", JDF_OBJECT_LINENO(value), JDF_COMPILER_GLOBAL_ARGS.input);
+            coutput("  %s "JDF2C_NAMESPACE"value_%s = (%s);\n", ivalue->type, ivalue->name, value->expr->jdf_var);
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
+        }
+    }
+    /* A value can have the name of a global, which is a macro here */
+    for( ivalue = f->interface->values; NULL != ivalue; ivalue = ivalue->next ) {
+        jdf_global_entry_t *g;
+        for( g = jdf->globals; (NULL != g) && strcmp(g->name, ivalue->name); g = g->next ) /* nothing */;
+        if( NULL != g )
+            coutput("#pragma push_macro(\"%s\")\n"
+                    "#undef %s\n", ivalue->name, ivalue->name);
+        coutput("  this_task->storage.values.%s = "JDF2C_NAMESPACE"value_%s;\n", ivalue->name, ivalue->name);
+        if( NULL != g )
+            coutput("#pragma pop_macro(\"%s\")\n", ivalue->name);
+    }
+    coutput("}\n\n");
+}
+
 static void
 jdf_generate_code_data_lookup(const jdf_t *jdf,
                               const jdf_function_entry_t *f,
@@ -6569,6 +6642,9 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
     string_arena_t *sa, *sa2;
     assignment_info_t ai;
     jdf_dataflow_t *fl;
+
+    if( NULL != f->interface )
+        jdf_generate_code_fill_values(jdf, f, name);
 
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
@@ -6666,6 +6742,11 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
         string_arena_free(sa3);
     } else {
         coutput("  /** No profiling information */\n");
+    }
+    if( NULL != f->interface ) {
+        coutput("  /* The values of the interface %s, now that the inputs are known */\n"
+                "  %s_values(__parsec_tp, this_task);\n",
+                f->interface->name, name);
     }
     coutput("  return PARSEC_HOOK_RETURN_DONE;\n"
             "}\n\n");
@@ -7989,6 +8070,16 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                     expr->jdf_c_code.fname, jdf_basename,
                     parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"),
                     jdf_basename, expr->jdf_c_code.function_context->fname, dep_ctx_param, dep_ctx_void);
+        } else if(expr->jdf_type == PARSEC_RETURN_TYPE_VALUE) {
+            /* A value of the interface the task class implements, computed once
+             * the inputs of the task are known */
+            coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task)\n"
+                    "{\n"
+                    "  (void)__parsec_tp;\n",
+                    expr->jdf_c_code.value_type,
+                    expr->jdf_c_code.fname, jdf_basename,
+                    parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"),
+                    jdf_basename, expr->jdf_c_code.function_context->fname);
         } else if(expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) {
             coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task%s)\n"
                     "{\n"
@@ -8039,10 +8130,12 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                 UTIL_DUMP_LIST_FIELD(sa2, expr->jdf_c_code.function_context->locals, next, name,
                                      dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-        if((expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) || (expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE)){
+        if((expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) || (expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE) ||
+           (expr->jdf_type == PARSEC_RETURN_TYPE_VALUE)) {
             init_from_data_info_t ai2;
             ai2.sa = sa1;
-            ai2.where = "out";
+            /* the values are computed at the end of prepare_input, from the inputs */
+            ai2.where = (expr->jdf_type == PARSEC_RETURN_TYPE_VALUE) ? "in" : "out";
             coutput("  /** Declare the data flow variables for the task */\n"
                     "%s\n",
                     UTIL_DUMP_LIST(sa2, expr->jdf_c_code.function_context->dataflow, next,
@@ -8676,6 +8769,114 @@ int jdf2c(const char *output_c, const char *output_h,
     }
 #endif
     return ret;
+}
+
+int jdf2c_interface(const char *output_h, const jdf_t *jdf)
+{
+    const jdf_external_entry_t *code;
+    const jdf_interface_t *iface;
+    const jdf_interface_value_t *value;
+    const jdf_name_list_t *local;
+    const jdf_dataflow_t *flow;
+    const char *base;
+    char *guard, *upper;
+    int index;
+
+    hfile = fopen(output_h, "w");
+    if( NULL == hfile ) {
+        fprintf(stderr, "unable to create %s: %s\n", output_h, strerror(errno));
+        return -1;
+    }
+    hfile_lineno = 1;
+
+    base = strrchr(output_h, '/');
+    guard = strdup((NULL == base) ? output_h : base + 1);
+    for( char *c = guard; '\0' != *c; c++ )
+        if( !isalnum((unsigned char)*c) ) *c = '_';
+    houtput("#ifndef _%s_\n"
+            "#define _%s_\n"
+            "/* Generated by parsec-ptgpp --interface from %s */\n"
+            "#include \"parsec.h\"\n"
+            "#include \"parsec/parsec_internal.h\"\n\n",
+            guard, guard, JDF_COMPILER_GLOBAL_ARGS.input);
+    for( code = jdf->prologue; NULL != code; code = code->next )
+        houtput("%s\n", code->external_code);
+    if( (NULL != jdf->prologue) && !JDF_COMPILER_GLOBAL_ARGS.noline )
+        houtput("#line %d \"%s\"\n", hfile_lineno+1, output_h);
+    houtput("BEGIN_C_DECLS\n\n");
+
+    for( iface = jdf->interfaces; NULL != iface; iface = iface->next ) {
+        houtput("/* Interface %s */\n"
+                "typedef struct parsec_%s_values_s {\n", iface->name, iface->name);
+        for( value = iface->values; NULL != value; value = value->next )
+            houtput("    %s %s;\n", value->type, value->name);
+        if( NULL == iface->values )
+            houtput("    char unused;\n");
+        houtput("} parsec_%s_values_t;\n\n", iface->name);
+
+        houtput("#define PARSEC_%s_NB_LOCALS %d\n", iface->name, iface->nb_locals);
+        for( index = 0, local = iface->locals; NULL != local; local = local->next, index++ ) {
+            upper = strdup_upper(local->name);
+            houtput("#define PARSEC_%s_LOCAL_%s %d\n", iface->name, upper, index);
+            free(upper);
+        }
+        houtput("#define PARSEC_%s_NB_FLOWS %d\n", iface->name, iface->nb_flows);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            upper = strdup_upper(flow->varname);
+            houtput("#define PARSEC_%s_FLOW_%s %d\n", iface->name, upper, index);
+            free(upper);
+        }
+
+        houtput("\ntypedef struct parsec_%s_assignment_s {\n", iface->name);
+        for( local = iface->locals; NULL != local; local = local->next )
+            houtput("    parsec_assignment_t %s;\n", local->name);
+        houtput("} parsec_%s_assignment_t;\n\n", iface->name);
+        houtput("typedef struct parsec_%s_data_s {\n", iface->name);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            houtput("    parsec_data_pair_t _f_%s;\n", flow->varname);
+        }
+        houtput("} parsec_%s_data_t;\n\n", iface->name);
+
+        /* What every task of an implementing class starts with: parsec_task_t,
+         * then the values at the start of its storage */
+        houtput("typedef struct parsec_%s_task_s {\n"
+                "    PARSEC_MINIMAL_EXECUTION_CONTEXT\n"
+                "#if defined(PARSEC_PROF_TRACE)\n"
+                "    parsec_task_prof_info_t prof_info;\n"
+                "#endif /* defined(PARSEC_PROF_TRACE) */\n"
+                "    parsec_%s_assignment_t *locals;\n"
+                "#if defined(PARSEC_SIM)\n"
+                "    int                        sim_exec_date;\n"
+                "#endif\n"
+                "    parsec_%s_data_t *data;\n"
+                "    parsec_%s_values_t values;\n"
+                "} parsec_%s_task_t;\n\n",
+                iface->name, iface->name, iface->name, iface->name, iface->name);
+
+        houtput("#define PARSEC_%s_ARGS(EXEC) \\\n"
+                "  parsec_%s_task_t *this_task = (parsec_%s_task_t *)(EXEC)->task; \\\n",
+                iface->name, iface->name, iface->name);
+        for( local = iface->locals; NULL != local; local = local->next )
+            houtput("  const int %s = this_task->locals->%s.value; (void)%s; \\\n",
+                    local->name, local->name, local->name);
+        houtput("  const parsec_%s_values_t *V = &this_task->values; (void)V; \\\n", iface->name);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            houtput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_out; (void)_f_%s; \\\n"
+                    "  void *%s = PARSEC_DATA_COPY_GET_PTR(_f_%s); (void)%s; \\\n",
+                    flow->varname, flow->varname, flow->varname,
+                    flow->varname, flow->varname, flow->varname);
+        }
+        houtput("  (void)this_task\n\n");
+    }
+    houtput("END_C_DECLS\n\n"
+            "#endif  /* _%s_ */\n", guard);
+    free(guard);
+    fclose(hfile);
+    hfile = NULL;
+    return 0;
 }
 
 static char* strdup_upper(const char *str) {

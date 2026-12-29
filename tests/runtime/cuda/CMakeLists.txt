@@ -66,6 +66,13 @@ if(PARSEC_HAVE_CUDA)
     target_ptg_sources(bodyless_batch PRIVATE "bodyless_batch.jdf")
     target_link_libraries(bodyless_batch PRIVATE tests_runtime_common CUDA::cublas)
 
+    # two task classes implement the interface DSCAL, with one CUDA kernel for both
+    parsec_addtest_executable(C iface_cuda)
+    target_include_directories(iface_cuda PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_interfaces(iface_cuda PRIVATE "dscal.jdfi")
+    target_ptg_sources(iface_cuda PRIVATE "iface_cuda.jdf")
+    target_link_libraries(iface_cuda PRIVATE tests_runtime_common CUDA::cublas)
+
   endif( NOT TARGET CUDA::cublas )
 
   # Testing for getting best device

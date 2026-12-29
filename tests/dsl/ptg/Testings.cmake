@@ -8,6 +8,8 @@ parsec_addtest_cmd(dsl/ptg/startup1 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=10 -
 parsec_addtest_cmd(dsl/ptg/startup2 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=10 -j=20 -k=30 -v=5)
 parsec_addtest_cmd(dsl/ptg/startup3 ${SHM_TEST_CMD_LIST} dsl/ptg/startup -i=30 -j=30 -k=30 -v=5)
 parsec_addtest_cmd(dsl/ptg/strange ${SHM_TEST_CMD_LIST} dsl/ptg/strange)
+# task classes of two JDFs implement the same interfaces, served by the same kernels
+parsec_addtest_cmd(dsl/ptg/interface ${SHM_TEST_CMD_LIST} dsl/ptg/interface/interface)
 parsec_addtest_cmd(dsl/ptg/dynamic_termdet ${SHM_TEST_CMD_LIST} dsl/ptg/dynamic_termdet)
 if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/dynamic_termdet:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/dynamic_termdet)

@@ -1,0 +1,16 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Y += alpha * X, on tiles of n elements. The locals of the interface are
+ * not in the order of its parameters.
+ */
+%}
+
+AXPY(m, k)
+  locals k, m
+  int     n
+  double  alpha
+  int    *ncalls
+READ X
+RW   Y

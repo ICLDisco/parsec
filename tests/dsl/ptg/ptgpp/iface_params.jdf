@@ -1,0 +1,13 @@
+/* The parameters are not in the order of the interface */
+include "iface_fail.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+swap(n, m) [implements = SWAP]
+n = 0 .. descA->nt-1
+m = 0 .. descA->mt-1
+: descA(m, n)
+@len = descA->mb
+READ A <- descA(m, n)
+RW   B <- descA(m, n)
+       -> descA(m, n)
