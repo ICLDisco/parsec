@@ -343,6 +343,10 @@ int parsec_version_ex( size_t len, char* version_string);
  * parsec_context_wait becomes collective across nodes spanning
  * on this communication context.
  *
+ * All the processes of the current and of the new communication context must
+ * call it. A process that is not part of the new one still has to call it, with
+ * MPI_COMM_SELF for the MPI backend, as leaving is collective over the current one.
+ *
  * @param[inout] context the PaRSEC context
  * @param[in] opaque_comm_ctx the new communicator object to use
  * @return PARSEC_SUCCESS on success
