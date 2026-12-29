@@ -125,6 +125,24 @@ static int lapack_copy_run(parsec_context_t *parsec, int rank, int M, int N, int
         }
     }
 
+    /* The host copies of the tiles on the edges cover only their rows and columns */
+    for(int n = 0; n < descA.super.lnt; n++) {
+        for(int m = 0; m < descA.super.lmt; m++) {
+            parsec_data_t *data = descA.super.super.data_of(&descA.super.super, m, n);
+            int rows = ((m + 1) * MB > M) ? M - m * MB : MB;
+            int cols = ((n + 1) * NB > N) ? N - n * NB : NB;
+            ptrdiff_t lb, extent;
+            parsec_datatype_t dtt = data->device_copies[0]->dtt;
+            if( (dtt != parsec_tiled_matrix_tile_datatype(&descA.super, m, n)) ||
+                (PARSEC_SUCCESS != parsec_type_extent(dtt, &lb, &extent)) ||
+                (extent != (ptrdiff_t)(((size_t)(cols - 1) * LD + rows) * sizeof(double))) ) {
+                fprintf(stderr, "%dx%d tiles of %dx%d: the host copy of tile (%d, %d) does not have a datatype of %dx%d\n",
+                        M, N, MB, NB, m, n, rows, cols);
+                errors++;
+            }
+        }
+    }
+
     rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
     PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
     rc = parsec_data_collection_unregister_memory(&descB.super.super, PARSEC_DEVICES_ALL);

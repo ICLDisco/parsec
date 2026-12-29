@@ -18,6 +18,7 @@
 #include "parsec/data_dist/matrix/sym_two_dim_rectangle_cyclic.h"
 #include "parsec/data_dist/matrix/sbc.h"
 #include "parsec/data_dist/matrix/two_dim_tabular.h"
+#include "parsec/data_dist/matrix/matrix_internal.h"
 
 #include "parsec/mca/device/device_gpu.h"
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
@@ -97,10 +98,52 @@ parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          parsec_data_key_t key)
 {
     assert( pos <= matrix->nb_local_tiles );
-    return parsec_data_create( matrix->data_map + pos,
-                              &(matrix->super), key, ptr,
-                              matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
-                              PARSEC_DATA_FLAG_PARSEC_MANAGED);
+    parsec_data_t *data = parsec_data_create( matrix->data_map + pos,
+                                              &(matrix->super), key, ptr,
+                                              matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
+                                              PARSEC_DATA_FLAG_PARSEC_MANAGED);
+    /* Every caller sets the same datatype, before it uses the data */
+    if( (PARSEC_MATRIX_LAPACK == matrix->storage) && (NULL != data->device_copies[0]) )
+        data->device_copies[0]->dtt = parsec_tiled_matrix_tile_datatype(matrix, key % matrix->lmt, key / matrix->lmt);
+    return data;
+}
+
+parsec_datatype_t
+parsec_tiled_matrix_tile_datatype( const parsec_tiled_matrix_t *tdesc, int m, int n )
+{
+    int last_row = (m == tdesc->lmt - 1) && (PARSEC_DATATYPE_NULL != tdesc->bottom_dtt);
+    int last_col = (n == tdesc->lnt - 1) && (PARSEC_DATATYPE_NULL != tdesc->right_dtt);
+    if( last_row && last_col ) return tdesc->corner_dtt;
+    if( last_row ) return tdesc->bottom_dtt;
+    if( last_col ) return tdesc->right_dtt;
+    return tdesc->super.default_dtt;
+}
+
+static parsec_datatype_t
+tiled_matrix_define_lapack_datatype( const parsec_tiled_matrix_t *tdesc, int rows, int cols )
+{
+    parsec_datatype_t elem_dt = PARSEC_DATATYPE_NULL, dtt = PARSEC_DATATYPE_NULL;
+    ptrdiff_t extent;
+    parsec_translate_matrix_type( tdesc->mtype, &elem_dt );
+    if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&dtt, elem_dt, PARSEC_MATRIX_FULL, 1 /*diag*/,
+                                                        rows, cols, tdesc->llm /*ld*/, -1 /*resized*/, &extent) ) {
+        parsec_fatal("Unable to create a datatype for the edge tiles of the data collection.");
+    }
+    return dtt;
+}
+
+void parsec_tiled_matrix_define_edge_datatypes( parsec_tiled_matrix_t *tdesc, int default_rows, int default_cols )
+{
+    int last_rows = tdesc->lm - (tdesc->lmt - 1) * tdesc->mb;
+    int last_cols = tdesc->ln - (tdesc->lnt - 1) * tdesc->nb;
+
+    assert( PARSEC_MATRIX_LAPACK == tdesc->storage );
+    if( last_rows != default_rows )
+        tdesc->bottom_dtt = tiled_matrix_define_lapack_datatype(tdesc, last_rows, default_cols);
+    if( last_cols != default_cols )
+        tdesc->right_dtt = tiled_matrix_define_lapack_datatype(tdesc, default_rows, last_cols);
+    if( (last_rows != default_rows) && (last_cols != default_cols) )
+        tdesc->corner_dtt = tiled_matrix_define_lapack_datatype(tdesc, last_rows, last_cols);
 }
 
 void
@@ -208,6 +251,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     }
 
     tdesc->packed_dtt = PARSEC_DATATYPE_NULL;
+    tdesc->bottom_dtt = tdesc->right_dtt = tdesc->corner_dtt = PARSEC_DATATYPE_NULL;
     if( storage == PARSEC_MATRIX_LAPACK ) {
         if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&tdesc->packed_dtt, elem_dt,
                                                   PARSEC_MATRIX_FULL, 1 /*diag*/,
@@ -227,6 +271,9 @@ parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc )
     if( PARSEC_DATATYPE_NULL != tdesc->packed_dtt ) {
         parsec_type_free(&tdesc->packed_dtt);
     }
+    if( PARSEC_DATATYPE_NULL != tdesc->bottom_dtt ) parsec_type_free(&tdesc->bottom_dtt);
+    if( PARSEC_DATATYPE_NULL != tdesc->right_dtt )  parsec_type_free(&tdesc->right_dtt);
+    if( PARSEC_DATATYPE_NULL != tdesc->corner_dtt ) parsec_type_free(&tdesc->corner_dtt);
 
     parsec_tiled_matrix_destroy_data( tdesc );
     parsec_data_collection_destroy( dc );

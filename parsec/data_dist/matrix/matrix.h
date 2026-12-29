@@ -125,11 +125,22 @@ typedef struct parsec_tiled_matrix_s {
     int sln;            /**< number of local columns of the submatrix */
     parsec_datatype_t packed_dtt; /**< with PARSEC_MATRIX_LAPACK storage, a tile stored contiguously with a
                                    *   leading dimension of mb, the layout of its device copies */
+    parsec_datatype_t bottom_dtt; /**< with PARSEC_MATRIX_LAPACK storage, the host layout of the tiles of the  */
+    parsec_datatype_t right_dtt;  /**< last tile row, of the last tile column and of the last tile, when they */
+    parsec_datatype_t corner_dtt; /**< have fewer rows or columns than default_dtt. NULL otherwise.           */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,
                              int matrix_distribution_type, int nodes, int myrank,
                              int mb, int nb, int lm, int ln, int i,  int j, int m,  int n);
+
+/**
+ * The datatype of the host copy of the tile (m, n), in tile coordinates of
+ * the entire matrix: default_dtt, or with PARSEC_MATRIX_LAPACK storage a
+ * datatype covering only the rows and columns of a tile on the last tile row
+ * or column.
+ */
+parsec_datatype_t parsec_tiled_matrix_tile_datatype( const parsec_tiled_matrix_t *tdesc, int m, int n );
 
 void parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc );
 

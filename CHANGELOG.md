@@ -24,6 +24,10 @@ Unreleased
    with LAPACK storage use it to move only the rows and columns of a tile
    (`cudaMemcpy2DAsync` on CUDA devices) into contiguous device copies
    (`parsec_tiled_matrix_t::packed_dtt`).
+ - Tiled matrices with LAPACK storage give the host copies of the tiles on
+   their last tile row and column a datatype covering only the rows and
+   columns of the tile, returned by `parsec_tiled_matrix_tile_datatype()`,
+   instead of `default_dtt`.
 
 ### Changed
 

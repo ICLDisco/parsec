@@ -22,6 +22,12 @@ size_t parsec_matrix_sym_block_cyclic_coord2pos(
     int m,
     int n);
 
+/* Define the datatypes of the tiles on the last tile row and column of a
+ * matrix with PARSEC_MATRIX_LAPACK storage, once its default_dtt of
+ * default_rows x default_cols and its llm are final. */
+void parsec_tiled_matrix_define_edge_datatypes(parsec_tiled_matrix_t *tdesc,
+                                               int default_rows, int default_cols);
+
 
 END_C_DECLS
 
