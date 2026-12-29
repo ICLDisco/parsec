@@ -1,0 +1,174 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * GPU tasks on matrices with LAPACK storage, through the default stage in and
+ * stage out of the device.
+ *
+ * The host copy of a tile of such a matrix is not contiguous: its columns are
+ * llm elements apart, and the tiles on the last row and column of the matrix
+ * are smaller than mb-by-nb. The matrix gives its collection the functions
+ * that move a tile between the host and a device, and the datatype of its
+ * device copies, which are contiguous mb-by-nb blocks.
+ *
+ * COPY copies each tile of A into the tile of B on the device. Both matrices
+ * have a leading dimension larger than their number of rows, and the padding
+ * rows of B hold a value no tile has: anything written past the edge of a tile
+ * lands there, or in the next column of the matrix. The result is the exit
+ * code, and without a CUDA device the test reports a skip.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device.h"
+#include "parsec/utils/mca_param.h"
+#include "parsec/utils/parsec_environ.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <cuda_runtime.h>
+
+#define PADDING_ROWS 5
+#define SENTINEL     (-1.0)
+
+/* Device copies that did not have the datatype the matrix gives them */
+static volatile int wrong_datatype = 0;
+
+%}
+
+descA [type = "parsec_tiled_matrix_t*"]
+descB [type = "parsec_tiled_matrix_t*"]
+
+COPY(m, n)
+
+m = 0 .. descA->mt-1
+n = 0 .. descA->nt-1
+
+: descB(m, n)
+
+READ A <- descA(m, n)
+RW   B <- descB(m, n)
+       -> descB(m, n)
+
+BODY [type=CUDA]
+{
+    cudaError_t status;
+
+    if( (_f_A->dtt != descA->packed_dtt) || (_f_B->dtt != descB->packed_dtt) ) {
+        __atomic_fetch_add(&wrong_datatype, 1, __ATOMIC_RELAXED);
+    }
+    status = cudaMemcpyAsync(B, A, descA->bsiz * sizeof(double),
+                             cudaMemcpyDeviceToDevice, parsec_body.stream);
+    if( cudaSuccess != status ) {
+        return PARSEC_HOOK_RETURN_ERROR;
+    }
+}
+END
+
+extern "C" %{
+
+static int lapack_copy_run(parsec_context_t *parsec, int rank, int M, int N, int MB, int NB)
+{
+    parsec_matrix_block_cyclic_t descA, descB;
+    parsec_lapack_copy_taskpool_t *taskpool;
+    const int LD = M + PADDING_ROWS;
+    const size_t mat_bytes = (size_t)LD * N * sizeof(double);
+    double *A, *B;
+    int rc, errors = 0;
+
+    parsec_matrix_block_cyclic_lapack_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK, rank,
+                                           MB, NB, M, N, 0, 0, M, N, 1, 1, 1, 1, 0, 0, LD, N);
+    parsec_matrix_block_cyclic_lapack_init(&descB, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK, rank,
+                                           MB, NB, M, N, 0, 0, M, N, 1, 1, 1, 1, 0, 0, LD, N);
+    descA.mat = A = parsec_data_allocate(mat_bytes);
+    descB.mat = B = parsec_data_allocate(mat_bytes);
+    assert((NULL != A) && (NULL != B));
+    for(int j = 0; j < N; j++) {
+        for(int i = 0; i < LD; i++) {
+            A[(size_t)j * LD + i] = (i < M) ? (double)(i + 1000 * j) : SENTINEL;
+            B[(size_t)j * LD + i] = SENTINEL;
+        }
+    }
+    parsec_data_collection_set_key(&descA.super.super, "A");
+    parsec_data_collection_set_key(&descB.super.super, "B");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+    rc = parsec_data_collection_register_memory(&descB.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+
+    taskpool = parsec_lapack_copy_new(&descA.super, &descB.super);
+    assert(NULL != taskpool);
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)taskpool);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free((parsec_taskpool_t*)taskpool);
+
+    for(int j = 0; j < N; j++) {
+        for(int i = 0; i < LD; i++) {
+            double expected = (i < M) ? (double)(i + 1000 * j) : SENTINEL;
+            if( B[(size_t)j * LD + i] != expected ) {
+                if( errors < 10 ) {
+                    fprintf(stderr, "%dx%d tiles of %dx%d: B(%d, %d) is %g instead of %g\n",
+                            M, N, MB, NB, i, j, B[(size_t)j * LD + i], expected);
+                }
+                errors++;
+            }
+        }
+    }
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    rc = parsec_data_collection_unregister_memory(&descB.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    parsec_tiled_matrix_destroy(&descA.super);
+    parsec_tiled_matrix_destroy(&descB.super);
+    parsec_data_free(A);
+    parsec_data_free(B);
+    return errors;
+}
+
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec;
+    int rank = 0, world = 1, rc, errors = 0;
+
+    parsec_setenv_mca_param("device_cuda_enabled", "1", &environ);
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    assert(1 == world);
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        /* A skip, not a pass (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* Tiles on the edges of the matrix, then tiles that cover it exactly */
+    errors += lapack_copy_run(parsec, rank, 70, 50, 16, 16);
+    errors += lapack_copy_run(parsec, rank, 64, 48, 16, 16);
+
+    if( 0 != wrong_datatype ) {
+        fprintf(stderr, "%d device copies did not have the datatype of the matrix\n", wrong_datatype);
+        errors++;
+    }
+    printf("TEST %s\n", (0 == errors) ? "PASSED" : "FAILED");
+
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+%}

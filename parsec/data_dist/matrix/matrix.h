@@ -123,6 +123,8 @@ typedef struct parsec_tiled_matrix_s {
     int nb_local_tiles; /**< number of tile handled locally */
     int slm;            /**< number of local rows of the submatrix */
     int sln;            /**< number of local columns of the submatrix */
+    parsec_datatype_t packed_dtt; /**< with PARSEC_MATRIX_LAPACK storage, a tile stored contiguously with a
+                                   *   leading dimension of mb, the layout of its device copies */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,

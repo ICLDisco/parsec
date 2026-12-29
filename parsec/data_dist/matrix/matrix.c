@@ -19,12 +19,74 @@
 #include "parsec/data_dist/matrix/sbc.h"
 #include "parsec/data_dist/matrix/two_dim_tabular.h"
 
+#include "parsec/mca/device/device_gpu.h"
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include "parsec/mca/device/cuda/device_cuda.h"
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+
 #if defined(PARSEC_HAVE_MPI)
 #include <mpi.h>
 #endif
 #include <string.h>
 
 static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *desc, ...);
+
+/* With PARSEC_MATRIX_LAPACK storage the host copy of a tile is a column-major
+ * block with a leading dimension of llm, inside the matrix, while its device
+ * copies are contiguous with a leading dimension of mb. Move only the rows and
+ * columns of the tile: past the edge of the matrix there may be no memory, or
+ * the memory of other tiles. */
+static int
+tiled_matrix_lapack_transfer(parsec_device_gpu_module_t        *gpu_device,
+                             parsec_gpu_exec_stream_t          *gpu_stream,
+                             parsec_data_copy_t                *dst,
+                             parsec_data_copy_t                *src,
+                             parsec_device_transfer_direction_t direction)
+{
+    const parsec_data_t *data = (parsec_device_gpu_transfer_direction_h2d == direction) ? src->original : dst->original;
+    const parsec_tiled_matrix_t *tdesc = (const parsec_tiled_matrix_t*)data->dc;
+    int m = data->key % tdesc->lmt;
+    int n = data->key / tdesc->lmt;
+    size_t elem_size = parsec_datadist_getsizeoftype(tdesc->mtype);
+    size_t width  = (size_t)((tdesc->lm - m * tdesc->mb) < tdesc->mb ? (tdesc->lm - m * tdesc->mb) : tdesc->mb) * elem_size;
+    size_t height = (size_t)((tdesc->ln - n * tdesc->nb) < tdesc->nb ? (tdesc->ln - n * tdesc->nb) : tdesc->nb);
+    size_t host_pitch   = (size_t)tdesc->llm * elem_size;
+    size_t device_pitch = (size_t)tdesc->mb * elem_size;
+    size_t dst_pitch = (parsec_device_gpu_transfer_direction_h2d == direction) ? device_pitch : host_pitch;
+    size_t src_pitch = (parsec_device_gpu_transfer_direction_h2d == direction) ? host_pitch : device_pitch;
+    int rc;
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    if( PARSEC_DEV_CUDA & gpu_device->super.type ) {
+        cudaError_t err = cudaMemcpy2DAsync(dst->device_private, dst_pitch,
+                                            src->device_private, src_pitch, width, height,
+                                            (parsec_device_gpu_transfer_direction_h2d == direction) ? cudaMemcpyHostToDevice
+                                                                                                    : cudaMemcpyDeviceToHost,
+                                            ((parsec_cuda_exec_stream_t*)gpu_stream)->cuda_stream);
+        PARSEC_CUDA_CHECK_ERROR("cudaMemcpy2DAsync", err, { return PARSEC_ERROR; });
+        return PARSEC_SUCCESS;
+    }
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+    for( size_t col = 0; col < height; col++ ) {
+        rc = gpu_device->memcpy_async(gpu_device, gpu_stream,
+                                      (char*)dst->device_private + col * dst_pitch,
+                                      (char*)src->device_private + col * src_pitch,
+                                      width, direction);
+        if( PARSEC_SUCCESS != rc ) return rc;
+    }
+    return PARSEC_SUCCESS;
+}
+
+static parsec_datatype_t
+tiled_matrix_lapack_device_datatype(const parsec_data_t *data)
+{
+    return ((const parsec_tiled_matrix_t*)data->dc)->packed_dtt;
+}
+
+static const parsec_data_copy_ops_t tiled_matrix_lapack_copy_ops = {
+    .transfer        = tiled_matrix_lapack_transfer,
+    .device_datatype = tiled_matrix_lapack_device_datatype,
+};
 
 static int      tiled_matrix_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
@@ -144,6 +206,17 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
                                               -1/*resized*/, &extent)){
         parsec_fatal("Unable to create a datatype for the data collection.");
     }
+
+    tdesc->packed_dtt = PARSEC_DATATYPE_NULL;
+    if( storage == PARSEC_MATRIX_LAPACK ) {
+        if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&tdesc->packed_dtt, elem_dt,
+                                                  PARSEC_MATRIX_FULL, 1 /*diag*/,
+                                                  tdesc->mb, tdesc->nb, tdesc->mb /*ld*/,
+                                                  -1/*resized*/, &extent)){
+            parsec_fatal("Unable to create a datatype for the device copies of the data collection.");
+        }
+        o->copy_ops = &tiled_matrix_lapack_copy_ops;
+    }
 }
 
 void
@@ -151,6 +224,9 @@ parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc )
 {
     parsec_data_collection_t *dc = (parsec_data_collection_t*)tdesc;
     parsec_type_free(&dc->default_dtt);
+    if( PARSEC_DATATYPE_NULL != tdesc->packed_dtt ) {
+        parsec_type_free(&tdesc->packed_dtt);
+    }
 
     parsec_tiled_matrix_destroy_data( tdesc );
     parsec_data_collection_destroy( dc );

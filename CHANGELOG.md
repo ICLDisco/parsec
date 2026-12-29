@@ -17,6 +17,13 @@ Unreleased
    `PROF_TRACE`). `find_package(PaRSEC REQUIRED COMPONENTS CUDA)` fails if
    PaRSEC was built without CUDA; with `OPTIONAL_COMPONENTS`, test
    `PaRSEC_<component>_FOUND`.
+ - GPU: a data collection can provide `parsec_data_copy_ops_t` through
+   `parsec_data_collection_t::copy_ops`, a function the default stage in and
+   stage out call to move its data between the host and a device, and the
+   datatype of the device copies the runtime allocates. The tiled matrices
+   with LAPACK storage use it to move only the rows and columns of a tile
+   (`cudaMemcpy2DAsync` on CUDA devices) into contiguous device copies
+   (`parsec_tiled_matrix_t::packed_dtt`).
 
 ### Changed
 
@@ -37,6 +44,9 @@ Unreleased
    than 1x1 had processes writing past their storage.
  - The debug checks of the vector collections' `data_of` and `vpid_of` no
    longer fail for a vector that starts past its first segment.
+ - GPU tasks on a matrix with LAPACK storage no longer copy the tiles to and
+   from the devices as `mb*nb` contiguous elements, which read and wrote the
+   memory of other tiles, or past the end of the matrix.
 
 
 v5.0.2612 - 2026-12-23

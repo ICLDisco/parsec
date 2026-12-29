@@ -279,6 +279,47 @@ typedef enum parsec_device_transfer_direction_e {
 } parsec_device_transfer_direction_t;
 
 /**
+ * @brief Schedules the copy of a data between its host copy and a copy on
+ *    @p gpu_device, on @p gpu_stream, in place of the default copy of span
+ *    contiguous bytes.
+ *
+ * @details Provided by whoever knows the layout of the host copies of the data,
+ *    for instance a data collection whose tiles are not contiguous in memory.
+ *    The runtime calls it from the default stage in and stage out of the
+ *    device, for the transfers in @p direction parsec_device_gpu_transfer_direction_h2d
+ *    (@p src is the host copy) and parsec_device_gpu_transfer_direction_d2h
+ *    (@p dst is the host copy). The device copy holds span bytes. The function
+ *    must only enqueue work on @p gpu_stream, on the device current for the
+ *    calling thread: the runtime considers the copy complete once the work
+ *    queued on the stream after it is.
+ *
+ * @return PARSEC_SUCCESS once the copy is enqueued, PARSEC_ERR_NOT_IMPLEMENTED
+ *    to let the runtime use its default copy, or another PARSEC error.
+ */
+typedef int (parsec_data_copy_transfer_function_t)(parsec_device_gpu_module_t        *gpu_device,
+                                                   parsec_gpu_exec_stream_t          *gpu_stream,
+                                                   parsec_data_copy_t                *dst,
+                                                   parsec_data_copy_t                *src,
+                                                   parsec_device_transfer_direction_t direction);
+
+/**
+ * @brief Returns the datatype of the copies of @p data allocated by the runtime
+ *    on the devices, when it differs from the datatype of its host copy.
+ */
+typedef parsec_datatype_t (parsec_data_copy_device_datatype_function_t)(const parsec_data_t *data);
+
+/**
+ * @brief How the devices move the data of a collection, see
+ *    parsec_data_collection_t::copy_ops. A NULL function selects the default
+ *    behavior of the runtime.
+ */
+struct parsec_data_copy_ops_s {
+    parsec_data_copy_transfer_function_t        *transfer;
+    parsec_data_copy_device_datatype_function_t *device_datatype;
+};
+typedef struct parsec_data_copy_ops_s parsec_data_copy_ops_t;
+
+/**
  * @brief Set the device for the calling thread.
  *
  * @details typically maps to cudaSetDevice or equivalent
