@@ -211,7 +211,8 @@ sched_lhq_select(parsec_execution_stream_t *es,
         *distance = 0;
         return task;
     }
-    for(i = 0; i <  PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->nb_hierarch_queues; i++ ) {
+    /* hierarch_queues[0] is the task_queue we just tried */
+    for(i = 1; i <  PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->nb_hierarch_queues; i++ ) {
         task = (parsec_task_t*)parsec_hbbuffer_pop_best(PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->hierarch_queues[i],
                                                         parsec_execution_context_priority_comparator);
         if( NULL != task ) {

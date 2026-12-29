@@ -2,6 +2,7 @@
  * Copyright (c) 2017-2022 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  * $COPYRIGHT$
  * 
  * Additional copyrights may follow
@@ -79,6 +80,6 @@ static int sched_ll_component_register(void)
     PARSEC_PAPI_SDE_DESCRIBE_COUNTER("SCHEDULER::PENDING_TASKS::SCHED=LL",
                               "the number of pending tasks for the LL scheduler");
     PARSEC_PAPI_SDE_DESCRIBE_COUNTER("SCHEDULER::PENDING_TASKS::QUEUE=<VPID>::SCHED=LL",
-                              "the number of pending tasks that end up in the virtual process <VPID> for the LFQ scheduler");
+                              "the number of pending tasks that end up in the virtual process <VPID> for the LL scheduler");
     return MCA_SUCCESS;
 }
