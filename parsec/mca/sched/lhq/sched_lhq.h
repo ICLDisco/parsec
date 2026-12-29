@@ -2,6 +2,7 @@
  * Copyright (c) 2013-2017 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  * $COPYRIGHT$
  * 
  * Additional copyrights may follow
@@ -12,7 +13,7 @@
 /**
  * @file
  *
- * Local Flat Queue Scheduler
+ * Local Hierarchical Queues Scheduler
  *
  */
 

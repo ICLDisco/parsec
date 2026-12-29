@@ -37,6 +37,9 @@ Unreleased
    than 1x1 had processes writing past their storage.
  - The debug checks of the vector collections' `data_of` and `vpid_of` no
    longer fail for a vector that starts past its first segment.
+ - Scheduling: with `--mca mca_sched lhq`, idle workers now take ready tasks
+   from the queues of other workers, nearest first. They used to stay idle
+   until a queue overflowed, so tasks released by one worker all ran on it.
 
 
 v5.0.2612 - 2026-12-23

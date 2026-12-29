@@ -66,8 +66,54 @@ static int lhq_core_group(int level, const parsec_execution_stream_t *es)
 
 typedef struct {
     parsec_mca_sched_local_queues_scheduler_object_t queues;
+    /* The task queues of the other workers of the VP, closest in the hierarchy
+     * first: the shared levels only get a task when a task queue overflows, so
+     * without them an idle worker would never see the tasks of its siblings. */
+    int nb_victims;
+    parsec_hbbuffer_t **victims;
     int owner[];  /* VP worker owning each hierarchical queue. */
 } lhq_scheduler_object_t;
+
+/* Deepest level of the hierarchy at which workers a and b share a group, -1 if none */
+static int lhq_shared_level(int levels, int nb_cores, const int *level_groups, int a, int b)
+{
+    for(int level = levels - 1; level >= 0; level--) {
+        if( level_groups[level * nb_cores + a] == level_groups[level * nb_cores + b] )
+            return level;
+    }
+    return -1;
+}
+
+static void lhq_build_victims(parsec_vp_t *vp, int levels, const int *level_groups)
+{
+    int nb_cores = vp->nb_cores;
+    int *order = malloc(nb_cores * sizeof(*order));
+    int *shared = malloc(nb_cores * sizeof(*shared));
+
+    for(int t = 0; t < nb_cores; t++) {
+        lhq_scheduler_object_t *lhq = vp->execution_streams[t]->scheduler_object;
+        int n = 0;
+        /* One entry per task queue: workers that share a task queue share its owner. */
+        for(int k = 1; k < nb_cores; k++) {
+            int v = (t + k) % nb_cores;
+            lhq_scheduler_object_t *victim = vp->execution_streams[v]->scheduler_object;
+            if( (victim->owner[0] != v) || (victim->queues.task_queue == lhq->queues.task_queue) )
+                continue;
+            shared[v] = lhq_shared_level(levels, nb_cores, level_groups, t, v);
+            /* Insertion sort, closest first; ties keep the round robin order from t */
+            int i = n++;
+            for(; (i > 0) && (shared[order[i - 1]] < shared[v]); i--)
+                order[i] = order[i - 1];
+            order[i] = v;
+        }
+        lhq->nb_victims = n;
+        lhq->victims = (0 == n) ? NULL : malloc(n * sizeof(*lhq->victims));
+        for(int i = 0; i < n; i++)
+            lhq->victims[i] = PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(vp->execution_streams[order[i]])->task_queue;
+    }
+    free(shared);
+    free(order);
+}
 
 static int flow_lhq_init(parsec_execution_stream_t* ces, struct parsec_barrier_t* barrier)
 {
@@ -83,6 +129,7 @@ static int flow_lhq_init(parsec_execution_stream_t* ces, struct parsec_barrier_t
 
         int levels = parsec_hwloc_nb_levels();
         int *group = malloc(vp->nb_cores * sizeof(*group));
+        int *level_groups = malloc((size_t)levels * vp->nb_cores * sizeof(*level_groups));
 
         for(t = 0; t < vp->nb_cores; t++) {
             /* First of all, we allocate the scheduling object memory for all threads */
@@ -110,6 +157,7 @@ static int flow_lhq_init(parsec_execution_stream_t* ces, struct parsec_barrier_t
             int max_group = 0;
             for(t = 0; t < vp->nb_cores; t++) {
                 group[t] = lhq_core_group(level, vp->execution_streams[t]);
+                level_groups[level * vp->nb_cores + t] = group[t];
                 if( group[t] > max_group ) max_group = group[t];
             }
             /* Group IDs are OS processor IDs and can exceed the VP worker count. */
@@ -154,6 +202,8 @@ static int flow_lhq_init(parsec_execution_stream_t* ces, struct parsec_barrier_t
             sched_obj = (parsec_mca_sched_local_queues_scheduler_object_t*)es->scheduler_object;
             sched_obj->task_queue = sched_obj->hierarch_queues[0];
         }
+        lhq_build_victims(vp, levels, level_groups);
+        free(level_groups);
 
 #if defined(PARSEC_PAPI_SDE)
         {
@@ -228,8 +278,21 @@ sched_lhq_select(parsec_execution_stream_t *es,
         PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "LQ\t: %d:%d found task %p in its system queue %p",
                              es->virtual_process->vp_id, es->th_id, task, PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->system_queue);
         *distance = 1 + PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->nb_hierarch_queues;
+        return task;
     }
-    return task;
+
+    lhq_scheduler_object_t *lhq = (lhq_scheduler_object_t*)es->scheduler_object;
+    for(i = 0; i < lhq->nb_victims; i++) {
+        task = (parsec_task_t*)parsec_hbbuffer_pop_best(lhq->victims[i],
+                                                        parsec_execution_context_priority_comparator);
+        if( NULL != task ) {
+            PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "LQ\t: %d:%d stole task %p from the task queue %p",
+                                 es->virtual_process->vp_id, es->th_id, task, lhq->victims[i]);
+            *distance = 1 + PARSEC_MCA_SCHED_LOCAL_QUEUES_OBJECT(es)->nb_hierarch_queues;
+            return task;
+        }
+    }
+    return NULL;
 }
 
 static int sched_lhq_schedule(parsec_execution_stream_t* es,
@@ -275,6 +338,7 @@ static void sched_lhq_remove( parsec_context_t *master )
             sched_obj->system_queue = NULL;
             free(sched_obj->hierarch_queues);
             sched_obj->hierarch_queues = NULL;
+            free(((lhq_scheduler_object_t *)es->scheduler_object)->victims);
 
             free(es->scheduler_object);
             es->scheduler_object = NULL;
