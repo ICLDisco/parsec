@@ -1272,17 +1272,12 @@ int parsec_context_add_taskpool( parsec_context_t* context, parsec_taskpool_t* t
         tp->on_enqueue(tp, tp->on_enqueue_data);
     }
 
-    /* Save the taskpool in the context's list, and if necessary trigger the on enter callback */
+    /* Save the taskpool in the context's list. A taskpool added while the context
+     * waits does not enter that wait: a DTD taskpool would be declared complete
+     * before its tasks are inserted. Its user ends it with parsec_taskpool_wait(),
+     * parsec_dtd_dequeue_taskpool(), or by freeing it. */
     parsec_list_lock(context->taskpool_list);
     parsec_list_nolock_push_back(context->taskpool_list, &tp->super);
-    if( context->flags & PARSEC_CONTEXT_FLAG_WAITING ) {
-        /* TODO: Why is this called here ? According to the callback name
-         * it should be called upon entry in the taskpool_wait, which is
-         * which is clearly not what is happening here.
-         */
-        if(NULL != tp->on_enter_wait)
-            tp->on_enter_wait(tp, tp->on_enter_wait_data);
-    }
     parsec_list_unlock(context->taskpool_list);
 
 #if defined(PARSEC_PROF_TRACE)

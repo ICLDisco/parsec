@@ -57,8 +57,10 @@ parsec_addtest_cmd(dsl/dtd/task_class_release ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_t
 parsec_addtest_cmd(dsl/dtd/template_counter ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_template_counter)
 parsec_addtest_cmd(dsl/dtd/untie ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_untie)
 parsec_addtest_cmd(dsl/dtd/tp_enqueue_dequeue ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_tp_enqueue_dequeue)
+# With a single thread, the tasks adding taskpools always run inside parsec_context_wait()
+parsec_addtest_cmd(dsl/dtd/tp_enqueue_dequeue:1 ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_tp_enqueue_dequeue 1)
 # A regression leaves parsec_context_wait() spinning forever: fail rather than hang
-set_tests_properties(dsl/dtd/tp_enqueue_dequeue PROPERTIES TIMEOUT 120)
+set_tests_properties(dsl/dtd/tp_enqueue_dequeue dsl/dtd/tp_enqueue_dequeue:1 PROPERTIES TIMEOUT 120)
 parsec_addtest_cmd(dsl/dtd/new_tile:cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_new_tile --mca device_cuda_enabled 0)
 parsec_addtest_cmd(dsl/dtd/new_copy:cpu ${SHM_TEST_CMD_LIST} dsl/dtd/dtd_test_new_copy --mca device_cuda_enabled 0)
 if(PARSEC_HAVE_CUDA AND CMAKE_CUDA_COMPILER)

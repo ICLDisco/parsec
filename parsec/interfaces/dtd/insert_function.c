@@ -880,9 +880,8 @@ parsec_dtd_taskpool_destructor(parsec_dtd_taskpool_t *tp)
         /* The taskpool is just out of a wait and is ready to receive new tasks at this time, so it has a termination detector */
         assert(NULL != tp->super.tdm.module);
         /* The taskpool is NOT READY, because every time we leave wait(), we reinitialize the termination detector.
-         * The exception is a taskpool added to a context that was already waiting, and freed before that wait
-         * ended: on_enter_wait() made it ready, it terminated at once (it had nothing to do), and nobody
-         * re-armed its termination detector yet. The termination callback already accounted for it. */
+         * The exception is a taskpool that parsec_dtd_dequeue_taskpool() made ready: nothing re-arms its
+         * termination detector, and the termination callback already accounted for it. */
         parsec_termdet_taskpool_state_t state = tp->super.tdm.module->taskpool_state(&tp->super);
         assert( PARSEC_TERM_TP_NOT_READY == state || PARSEC_TERM_TP_TERMINATED == state );
         /* But there should be 0 event on this taskpool at this time */

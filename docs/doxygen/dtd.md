@@ -482,6 +482,15 @@ logically complete, return `PARSEC_HOOK_RETURN_AGAIN` to let PaRSEC reschedule
 it later. See `dtd_test_task_insertion`, `dtd_test_task_inserting_task`, and
 `dtd_test_hierarchy`.
 
+Nested taskpools: a task may add a new DTD taskpool to the context and insert
+tasks into it. `parsec_context_wait()` only ends the taskpools that were in the
+context when it started, since it cannot know when the task is done inserting.
+End a taskpool added during the wait yourself: wait for it with
+`parsec_taskpool_wait()` (see `dtd_test_hierarchy`), or call
+`parsec_dtd_dequeue_taskpool()` and let its completion callback report the end
+(see `dtd_test_tp_enqueue_dequeue`). Until then, `parsec_context_wait()` does
+not return.
+
 Asynchronous mode: advanced GPU or external-runtime tasks may return
 `PARSEC_HOOK_RETURN_ASYNC` and later re-enable completion through the runtime
 callback path. This is specialized and should be copied from a working test,

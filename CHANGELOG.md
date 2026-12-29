@@ -37,6 +37,14 @@ Unreleased
    than 1x1 had processes writing past their storage.
  - The debug checks of the vector collections' `data_of` and `vpid_of` no
    longer fail for a vector that starts past its first segment.
+ - Scheduling: with `--mca mca_sched lhq`, idle workers now take ready tasks
+   from the queues of other workers, nearest first. They used to stay idle
+   until a queue overflowed, so tasks released by one worker all ran on it.
+ - DTD: a taskpool added to a context while `parsec_context_wait()` runs on it,
+   from a task for instance, is no longer declared complete before its tasks
+   are inserted. `parsec_context_wait()` does not end such a taskpool: end it
+   with `parsec_taskpool_wait()`, `parsec_dtd_dequeue_taskpool()`, or by
+   freeing it once it has no tasks left.
 
 
 v5.0.2612 - 2026-12-23

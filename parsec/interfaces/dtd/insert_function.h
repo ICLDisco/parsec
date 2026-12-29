@@ -498,8 +498,10 @@ parsec_taskpool_t *
 parsec_dtd_get_taskpool(parsec_task_t *this_task);
 
 /**
- * This function allows explicit dequeue of a taskpool.
- * Taskpools are automatically dequeued in parsec_context_wait()
+ * This function allows explicit dequeue of a taskpool: no task will be
+ * inserted in it anymore, and its completion callback runs when its tasks
+ * are done. Taskpools are automatically dequeued in parsec_context_wait(),
+ * except the ones added to the context while it was already waiting.
  */
 int
 parsec_dtd_dequeue_taskpool(parsec_taskpool_t *tp);
