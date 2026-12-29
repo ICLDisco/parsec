@@ -186,6 +186,7 @@ static int parsec_ce_am_design_version = 0;
 static int parsec_ce_am_build_version = 0;
 static parsec_atomic_lock_t parsec_ce_am_build_lock = PARSEC_ATOMIC_UNLOCKED;
 static int mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag);
+static void mpi_funnelled_tag_release_requests(parsec_ce_tag_t tag);
 
 /* Range of index allowed for each type of request.
  * For registered tags, each gets a tested window in array_of_requests,
@@ -604,12 +605,64 @@ int parsec_mpi_sendrecv(parsec_comm_engine_t *ce,
 }
 
 /**
+ * Release everything the engine built on the context communicator, so that the
+ * next enable() builds it again on the new one. The registered tags are kept:
+ * their persistent receives are retired here, and posted again on the new
+ * communicators by the next rebuild of the AM requests.
+ *
+ * All communications must be complete.
+ */
+static void mpi_funnelled_release_engine_comms(parsec_context_t *context)
+{
+    assert(MPI_COMM_NULL != parsec_ce_mpi_comm);
+    assert(mpi_funnelled_last_active_req == mpi_funnelled_static_req_idx);
+    assert(parsec_list_nolock_is_empty(&mpi_funnelled_dynamic_sendreq_fifo));
+    assert(parsec_list_nolock_is_empty(&mpi_funnelled_dynamic_recvreq_fifo));
+
+    parsec_atomic_lock(&parsec_ce_am_build_lock);
+    for( int tag = 0; tag < PARSEC_MAX_REGISTERED_TAGS; tag++ ) {
+        mpi_funnelled_tag_t *tag_struct = &parsec_mpi_funnelled_array_of_registered_tags[tag];
+
+        if( PARSEC_CE_TAG_STATUS_DISABLE == tag_struct->status ) {
+            mpi_funnelled_tag_unregister_unsafe_internal(tag);
+            continue;
+        }
+        if( PARSEC_CE_TAG_STATUS_ACTIVE != tag_struct->status )
+            continue;
+
+        mpi_funnelled_tag_release_requests(tag);
+        tag_struct->start_idx = -1;
+        tag_struct->req_idx = 0;
+        tag_struct->status = PARSEC_CE_TAG_STATUS_ENABLE;
+    }
+    for( int i = 0; i < mpi_funnelled_static_req_idx; i++ ) {
+        array_of_requests[i] = MPI_REQUEST_NULL;
+    }
+    mpi_funnelled_static_req_idx = 0;
+    mpi_funnelled_last_active_req = 0;
+    parsec_ce_am_design_version++;
+    parsec_atomic_unlock(&parsec_ce_am_build_lock);
+
+    for( int i = 0; i < PARSEC_MAX_REGISTERED_TAGS; i++ ) {
+        MPI_Comm_free(&parsec_ce_mpi_am_comm[i]);
+    }
+    if( MPI_COMM_NULL != parsec_ce_mpi_node_comm ) {
+        MPI_Comm_free(&parsec_ce_mpi_node_comm);
+    }
+    if( (MPI_Comm)context->comm_ctx == parsec_ce_mpi_comm ) {
+        context->comm_ctx = -1;
+    }
+    MPI_Comm_free(&parsec_ce_mpi_comm);
+}
+
+/**
  * Store the user provided communicator in the PaRSEC context. We need to make a
  * copy to make sure the communicator does not disappear before the communication
  * engine starts up.
  * 
  * This function is collective, all processes in the current and the new communicator
- * should call it in same time.
+ * should call it in same time. A process that is not part of the new communicator
+ * still has to call it, for example with MPI_COMM_SELF.
  */
 static int parsec_mpi_set_ctx(parsec_comm_engine_t* ce, intptr_t opaque_comm_ctx )
 {
@@ -623,12 +676,11 @@ static int parsec_mpi_set_ctx(parsec_comm_engine_t* ce, intptr_t opaque_comm_ctx
         return PARSEC_ERROR;
     }
 
-    /* The engine was never yet started, so there is nothing to clean */
-    if( NULL != ce->sync ) {
+    /* Nothing was built on the current communicator if the engine never started */
+    if( MPI_COMM_NULL != parsec_ce_mpi_comm ) {
         ce->disable(ce);
         ce->sync(ce);
-        assert( -1 != context->comm_ctx );
-        MPI_Comm_free((MPI_Comm*)&context->comm_ctx);
+        mpi_funnelled_release_engine_comms(context);
     }
     mpi_funnelled_release_context_comm(context);
 
@@ -1249,6 +1301,45 @@ static int parsec_ce_rebuild_am_requests(void)
     return PARSEC_SUCCESS;
 }
 
+/**
+ * Retire the posted persistent receives of a tag and release their buffers.
+ * The registration of the tag (callback, number of requests) is left untouched.
+ */
+static void
+mpi_funnelled_tag_release_requests(parsec_ce_tag_t tag)
+{
+    mpi_funnelled_tag_t *tag_struct = &parsec_mpi_funnelled_array_of_registered_tags[tag];
+
+#if defined(CRAY_MPICH_VERSION)
+    /* MPI_Cancel is broken on Cray: complete the receives by sending to ourselves */
+    MPI_Request *self_sends = (MPI_Request*)malloc(tag_struct->req_count * sizeof(MPI_Request));
+    int my_rank;
+
+    MPI_Comm_rank(parsec_ce_mpi_am_comm[tag], &my_rank);
+    for( int i = 0; i < tag_struct->req_count; i++ ) {
+        MPI_Isend(NULL, 0, MPI_BYTE, my_rank, (int)tag, parsec_ce_mpi_am_comm[tag], &self_sends[i]);
+    }
+    MPI_Waitall(tag_struct->req_count, tag_struct->reqs, MPI_STATUSES_IGNORE);
+    MPI_Waitall(tag_struct->req_count, self_sends, MPI_STATUSES_IGNORE);
+    free(self_sends);
+#else
+    for(int flag, i = 0; i < tag_struct->req_count; i++) {
+        MPI_Cancel(&tag_struct->reqs[i]);
+        MPI_Test(&tag_struct->reqs[i], &flag, MPI_STATUS_IGNORE);
+    }
+#endif  /* defined(CRAY_MPICH_VERSION) */
+    for( int i = 0; i < tag_struct->req_count; i++ ) {
+        MPI_Request_free(&tag_struct->reqs[i]);
+        assert( MPI_REQUEST_NULL == tag_struct->reqs[i] );
+    }
+    free(tag_struct->reqs);
+    tag_struct->reqs = NULL;
+    free(tag_struct->reqs_in_testsome);
+    tag_struct->reqs_in_testsome = NULL;
+    free(tag_struct->am_backend_memory);
+    tag_struct->am_backend_memory = NULL;
+}
+
 static int
 mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag)
 {
@@ -1257,23 +1348,7 @@ mpi_funnelled_tag_unregister_unsafe_internal(parsec_ce_tag_t tag)
 
     if( (PARSEC_CE_TAG_STATUS_ACTIVE == tag_struct->status) ||
         (PARSEC_CE_TAG_STATUS_DISABLE == tag_struct->status) ) {
-        MPI_Status status;
-
-        for(int flag, i = 0; i < tag_struct->req_count; i++) {
-#if !defined(CRAY_MPICH_VERSION)
-            // MPI Cancel broken on Cray
-            MPI_Cancel(&tag_struct->reqs[i]);
-            MPI_Test(&tag_struct->reqs[i], &flag, &status);
-#endif
-            MPI_Request_free(&tag_struct->reqs[i]);
-            assert( MPI_REQUEST_NULL == tag_struct->reqs[i] );
-        }
-        free(tag_struct->reqs);
-        tag_struct->reqs = NULL;
-        free(tag_struct->reqs_in_testsome);
-        tag_struct->reqs_in_testsome = NULL;
-        free(tag_struct->am_backend_memory);
-        tag_struct->am_backend_memory = NULL;
+        mpi_funnelled_tag_release_requests(tag);
     }
     tag_struct->callback = NULL;
     tag_struct->cb_data = NULL;
@@ -1778,31 +1853,11 @@ mpi_no_thread_progress(parsec_comm_engine_t *ce)
     } while(1);
 }
 
-int
-mpi_no_thread_enable(parsec_comm_engine_t *ce)
+/* The part of enable() that does not depend on the context communicator */
+static void
+mpi_no_thread_enable_once(void)
 {
-    parsec_context_t *context = ce->parsec_context;
-    int i, rc;
-
-    /* Did anything changed that would require a reconstruction of the management structures? */
-    assert(-1 != context->comm_ctx);
-    if(parsec_ce_mpi_comm == (MPI_Comm)context->comm_ctx) {
-        return PARSEC_SUCCESS;
-    }
-#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-    /* The communication thread need to have a CUDA context in order to be able to use
-     * CUDA managed memory. It should be enough to just create a context onto the first
-     * active device.
-     */
-    for (int dev = 0; dev < (int)parsec_nb_devices; dev++) {
-        parsec_device_module_t *device = parsec_mca_device_get(dev);
-        if (PARSEC_DEV_CUDA & device->type) {
-            parsec_device_gpu_module_t *gpu_dev = (parsec_device_gpu_module_t*)device;
-            gpu_dev->set_device(gpu_dev);
-        }
-    }
-#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
-
+    int i;
 
     /* Finish the initialization of the communication engine */
     parsec_ce.mem_register        = mpi_no_thread_mem_register;
@@ -1848,6 +1903,37 @@ mpi_no_thread_enable(parsec_comm_engine_t *ce)
                              PARSEC_OBJ_CLASS(mpi_funnelled_dynamic_req_t), sizeof(mpi_funnelled_dynamic_req_t),
                              offsetof(mpi_funnelled_dynamic_req_t, mempool_owner),
                              1);
+}
+
+int
+mpi_no_thread_enable(parsec_comm_engine_t *ce)
+{
+    parsec_context_t *context = ce->parsec_context;
+    int i, rc;
+
+    /* Did anything changed that would require a reconstruction of the management structures? */
+    assert(-1 != context->comm_ctx);
+    if(parsec_ce_mpi_comm == (MPI_Comm)context->comm_ctx) {
+        return PARSEC_SUCCESS;
+    }
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    /* The communication thread need to have a CUDA context in order to be able to use
+     * CUDA managed memory. It should be enough to just create a context onto the first
+     * active device.
+     */
+    for (int dev = 0; dev < (int)parsec_nb_devices; dev++) {
+        parsec_device_module_t *device = parsec_mca_device_get(dev);
+        if (PARSEC_DEV_CUDA & device->type) {
+            parsec_device_gpu_module_t *gpu_dev = (parsec_device_gpu_module_t*)device;
+            gpu_dev->set_device(gpu_dev);
+        }
+    }
+#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
+
+    /* After set_ctx() only the communicators have to be built again */
+    if( NULL == mpi_funnelled_mem_reg_handle_mempool ) {
+        mpi_no_thread_enable_once();
+    }
 
     MPI_Info info = MPI_INFO_NULL;
     MPI_Info_create(&info);

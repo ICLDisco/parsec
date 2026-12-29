@@ -818,13 +818,15 @@ int parsec_remote_dep_inited = 0;
  * remote_dep_ce_reconfigure(), each time the engine is turned on, possibly
  * with commands already queued. That is safe because every call asks for the
  * same sizes (nb_nodes and MAX_PARAM_COUNT): only the first one allocates, and
- * the later ones change nothing. */
+ * the later ones change nothing. The number of nodes only grows through
+ * parsec_remote_dep_set_ctx(), once all communications are complete. */
 void remote_deps_allocation_init(int np, int max_output_deps)
 {
     /* First, if we have already allocated the list but it is now too tight,
      * lets redo it at the right size */
     if( parsec_remote_dep_inited &&
-        (max_output_deps > (int)parsec_remote_dep_context.max_dep_count) ) {
+        ((max_output_deps > (int)parsec_remote_dep_context.max_dep_count) ||
+         (np > (int)parsec_remote_dep_context.max_nodes_number)) ) {
         remote_deps_allocation_fini();
     }
 
