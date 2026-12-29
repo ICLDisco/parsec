@@ -91,7 +91,23 @@ PARSEC_DECLSPEC int parsec_type_extent(parsec_datatype_t type, ptrdiff_t *lb, pt
  */
 int parsec_type_true_extent(parsec_datatype_t type, ptrdiff_t *true_lb, ptrdiff_t *true_extent);
 
+/**
+ * A datatype can have several owners, each holding a reference:
+ * parsec_type_retain() adds one, and parsec_type_free() drops one and frees
+ * the datatype with the last. A datatype nobody retained has a single owner,
+ * and parsec_type_free() frees it right away.
+ *
+ * parsec_type_get_shared() returns, with one more reference, the datatype
+ * registered under key, or builds it with create and registers it. The keys
+ * are compared byte by byte. Two threads can build the datatype of a new key
+ * at the same time: one datatype is kept, and the other freed. Sharing
+ * one datatype between the users of equal layouts matters: PaRSEC decides
+ * whether to reshape a data by comparing datatypes.
+ */
 int parsec_type_free(parsec_datatype_t* type);
+int parsec_type_retain(parsec_datatype_t type);
+int parsec_type_get_shared(parsec_datatype_t *type, const void *key, size_t key_size,
+                           int (*create)(parsec_datatype_t *type, const void *key));
 int parsec_type_create_contiguous(int count,
                                   parsec_datatype_t oldtype,
                                   parsec_datatype_t* newtype );

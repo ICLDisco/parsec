@@ -125,7 +125,7 @@ tiled_matrix_define_lapack_datatype( const parsec_tiled_matrix_t *tdesc, int row
     parsec_datatype_t elem_dt = PARSEC_DATATYPE_NULL, dtt = PARSEC_DATATYPE_NULL;
     ptrdiff_t extent;
     parsec_translate_matrix_type( tdesc->mtype, &elem_dt );
-    if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&dtt, elem_dt, PARSEC_MATRIX_FULL, 1 /*diag*/,
+    if( PARSEC_SUCCESS != parsec_matrix_shared_datatype(&dtt, elem_dt, PARSEC_MATRIX_FULL, 1 /*diag*/,
                                                         rows, cols, tdesc->llm /*ld*/, -1 /*resized*/, &extent) ) {
         parsec_fatal("Unable to create a datatype for the edge tiles of the data collection.");
     }
@@ -243,7 +243,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     parsec_datatype_t elem_dt = PARSEC_DATATYPE_NULL;
     ptrdiff_t extent;
     parsec_translate_matrix_type( tdesc->mtype, &elem_dt );
-    if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&o->default_dtt, elem_dt,
+    if( PARSEC_SUCCESS != parsec_matrix_shared_datatype(&o->default_dtt, elem_dt,
                                               PARSEC_MATRIX_FULL, 1 /*diag*/,
                                               tdesc->mb, tdesc->nb, tdesc->mb /*ld*/,
                                               -1/*resized*/, &extent)){
@@ -253,7 +253,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
     tdesc->packed_dtt = PARSEC_DATATYPE_NULL;
     tdesc->bottom_dtt = tdesc->right_dtt = tdesc->corner_dtt = PARSEC_DATATYPE_NULL;
     if( storage == PARSEC_MATRIX_LAPACK ) {
-        if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&tdesc->packed_dtt, elem_dt,
+        if( PARSEC_SUCCESS != parsec_matrix_shared_datatype(&tdesc->packed_dtt, elem_dt,
                                                   PARSEC_MATRIX_FULL, 1 /*diag*/,
                                                   tdesc->mb, tdesc->nb, tdesc->mb /*ld*/,
                                                   -1/*resized*/, &extent)){

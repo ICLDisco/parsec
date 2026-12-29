@@ -335,6 +335,19 @@ int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t 
                                   ptrdiff_t * extent);
 
 /**
+ * The same as parsec_matrix_define_datatype(), but the same arguments return
+ * the same datatype, with one more reference (parsec_type_get_shared()):
+ * release it with parsec_type_free(). The tiled matrices take their datatypes
+ * from here, so an application asking for the layout of their tiles gets the
+ * datatype of the tiles.
+ */
+int parsec_matrix_shared_datatype(parsec_datatype_t *newtype, parsec_datatype_t oldtype,
+                                  parsec_matrix_uplo_t uplo, int diag,
+                                  unsigned int m, unsigned int n, unsigned int ld,
+                                  int resized,
+                                  ptrdiff_t * extent);
+
+/**
  * Helper functions to create both the datatype and the arena of matrices with different
  * shapes. Datatypes are created as defined by parsec_matrix_define_datatype and the arena
  * is created using the datatype extent. The alignment indicates the restrictions related

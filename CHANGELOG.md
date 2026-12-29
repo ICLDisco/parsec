@@ -28,6 +28,12 @@ Unreleased
    their last tile row and column a datatype covering only the rows and
    columns of the tile, returned by `parsec_tiled_matrix_tile_datatype()`,
    instead of `default_dtt`.
+ - Datatypes can have several owners: `parsec_type_retain()` adds one, and
+   `parsec_type_free()` frees the datatype only when its last owner frees it.
+   `parsec_type_get_shared()` returns the datatype registered under a key,
+   building it on first use. `parsec_matrix_shared_datatype()` uses it, so
+   that the matrix datatypes of the same layout are one datatype; the tiled
+   matrices take their datatypes from it.
 
 ### Changed
 

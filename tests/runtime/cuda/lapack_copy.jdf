@@ -86,6 +86,15 @@ static int lapack_copy_run(parsec_context_t *parsec, int rank, int M, int N, int
                                            MB, NB, M, N, 0, 0, M, N, 1, 1, 1, 1, 0, 0, LD, N);
     parsec_matrix_block_cyclic_lapack_init(&descB, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK, rank,
                                            MB, NB, M, N, 0, 0, M, N, 1, 1, 1, 1, 0, 0, LD, N);
+    if( (descA.super.super.default_dtt != descB.super.super.default_dtt) ||
+        (descA.super.packed_dtt != descB.super.packed_dtt) ||
+        (descA.super.bottom_dtt != descB.super.bottom_dtt) ||
+        (descA.super.right_dtt  != descB.super.right_dtt) ||
+        (descA.super.corner_dtt != descB.super.corner_dtt) ) {
+        fprintf(stderr, "%dx%d tiles of %dx%d: two matrices of the same layout do not share their datatypes\n",
+                M, N, MB, NB);
+        errors++;
+    }
     descA.mat = A = parsec_data_allocate(mat_bytes);
     descB.mat = B = parsec_data_allocate(mat_bytes);
     assert((NULL != A) && (NULL != B));

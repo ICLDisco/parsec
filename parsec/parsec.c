@@ -36,6 +36,7 @@
 #include "parsec/scheduling.h"
 #include "parsec/class/barrier.h"
 #include "parsec/remote_dep.h"
+#include "parsec/datatype_module.h"
 #include "parsec/datarepo.h"
 #include "parsec/bindthread.h"
 #include "parsec/parsec_prof_grapher.h"
@@ -1448,6 +1449,7 @@ int parsec_fini( parsec_context_t** pcontext )
 
     (void) parsec_termdet_fini();
 
+    parsec_datatype_shared_fini();
     (void)parsec_comm_engine_fini(&parsec_ce);
 
     parsec_remove_scheduler(context);
