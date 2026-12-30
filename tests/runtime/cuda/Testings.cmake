@@ -157,6 +157,11 @@ if(PARSEC_HAVE_CUDA)
                          TIMEOUT 60
                          PASS_REGULAR_EXPRESSION "TEST PASSED: 64 of 64 CUDA bodies ran")
   endif()
+  if(TARGET lapack_copy)
+    parsec_addtest_cmd(runtime/cuda/lapack_copy:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/lapack_copy --mca device_cuda_enabled 1)
+    # Room for the tiles of a few tasks only, so the device evicts and reuses copies
+    parsec_addtest_cmd(runtime/cuda/lapack_copy:gpu:capped ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/lapack_copy --mca device_cuda_enabled 1 --mca device_cuda_memory_number_of_blocks 8)
+  endif()
   if(TARGET gpu_reshape)
     # Reshaping a value that only a device holds needs the communication engine
     # to take device memory, which a process without MPI never does and an MPI

@@ -123,11 +123,24 @@ typedef struct parsec_tiled_matrix_s {
     int nb_local_tiles; /**< number of tile handled locally */
     int slm;            /**< number of local rows of the submatrix */
     int sln;            /**< number of local columns of the submatrix */
+    parsec_datatype_t packed_dtt; /**< with PARSEC_MATRIX_LAPACK storage, a tile stored contiguously with a
+                                   *   leading dimension of mb, the layout of its device copies */
+    parsec_datatype_t bottom_dtt; /**< with PARSEC_MATRIX_LAPACK storage, the host layout of the tiles of the  */
+    parsec_datatype_t right_dtt;  /**< last tile row, of the last tile column and of the last tile, when they */
+    parsec_datatype_t corner_dtt; /**< have fewer rows or columns than default_dtt. NULL otherwise.           */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,
                              int matrix_distribution_type, int nodes, int myrank,
                              int mb, int nb, int lm, int ln, int i,  int j, int m,  int n);
+
+/**
+ * The datatype of the host copy of the tile (m, n), in tile coordinates of
+ * the entire matrix: default_dtt, or with PARSEC_MATRIX_LAPACK storage a
+ * datatype covering only the rows and columns of a tile on the last tile row
+ * or column.
+ */
+parsec_datatype_t parsec_tiled_matrix_tile_datatype( const parsec_tiled_matrix_t *tdesc, int m, int n );
 
 void parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc );
 
@@ -316,6 +329,19 @@ parsec_tiled_matrix_destroy_data( parsec_tiled_matrix_t* matrix );
  * The extent of the output datatype is set on the extent argument.
  */
 int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t oldtype,
+                                  parsec_matrix_uplo_t uplo, int diag,
+                                  unsigned int m, unsigned int n, unsigned int ld,
+                                  int resized,
+                                  ptrdiff_t * extent);
+
+/**
+ * The same as parsec_matrix_define_datatype(), but the same arguments return
+ * the same datatype, with one more reference (parsec_type_get_shared()):
+ * release it with parsec_type_free(). The tiled matrices take their datatypes
+ * from here, so an application asking for the layout of their tiles gets the
+ * datatype of the tiles.
+ */
+int parsec_matrix_shared_datatype(parsec_datatype_t *newtype, parsec_datatype_t oldtype,
                                   parsec_matrix_uplo_t uplo, int diag,
                                   unsigned int m, unsigned int n, unsigned int ld,
                                   int resized,

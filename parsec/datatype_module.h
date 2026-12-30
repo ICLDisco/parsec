@@ -104,6 +104,13 @@ typedef struct parsec_datatype_module_s {
 int parsec_datatype_module_install(const parsec_datatype_module_t *module);
 
 /**
+ * Release the tables of the shared datatypes (parsec_type_get_shared(),
+ * parsec_type_retain()), before the datatype backend is removed. The
+ * datatypes still owned are left to their owners.
+ */
+void parsec_datatype_shared_fini(void);
+
+/**
  * Remove the datatype backend installed by the selected communication
  * component, so that no parsec_type_* call can reach the transport once it is
  * finalized. They then fail with PARSEC_ERR_NOT_FOUND, unless the build has a

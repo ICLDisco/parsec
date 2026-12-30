@@ -90,7 +90,7 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
     parsec_translate_matrix_type( tdesc->mtype, &elem_dt );
     parsec_type_free(&o->default_dtt);
     /* Default type is MBxNB if we have enough rows&cols */
-    if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&o->default_dtt, elem_dt,
+    if( PARSEC_SUCCESS != parsec_matrix_shared_datatype(&o->default_dtt, elem_dt,
                                               PARSEC_MATRIX_FULL, 1 /*diag*/,
                                               (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb),
                                               (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb),
@@ -98,6 +98,9 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
                                               -1/*resized*/, &extent)){
         parsec_fatal("Unable to create a datatype for the data collection.");
     }
+    parsec_tiled_matrix_define_edge_datatypes(tdesc,
+                                              (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb),
+                                              (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb));
 }
 
 void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,

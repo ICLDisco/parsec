@@ -9,9 +9,9 @@
 #include "parsec/arena.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/utils/debug.h"
-
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Name a datatype after the one it derives from and its shape, for the
  * debugging traces. Nothing depends on it, so a backend that has no use for
@@ -185,6 +185,48 @@ int parsec_matrix_define_datatype(parsec_datatype_t *newtype, parsec_datatype_t 
         return rc;
     }
     return PARSEC_SUCCESS;
+}
+
+/* The arguments of parsec_matrix_define_datatype(), memset before they are
+ * set: the key is compared byte by byte, padding included. */
+typedef struct matrix_datatype_key_s {
+    parsec_datatype_t oldtype;
+    parsec_matrix_uplo_t uplo;
+    int diag, resized;
+    unsigned int m, n, ld;
+} matrix_datatype_key_t;
+
+static int create_matrix_datatype(parsec_datatype_t *newtype, const void *key)
+{
+    const matrix_datatype_key_t *args = key;
+    ptrdiff_t extent;
+    return parsec_matrix_define_datatype(newtype, args->oldtype, args->uplo, args->diag,
+                                         args->m, args->n, args->ld, args->resized, &extent);
+}
+
+int parsec_matrix_shared_datatype(parsec_datatype_t *newtype, parsec_datatype_t oldtype,
+                                  parsec_matrix_uplo_t uplo, int diag,
+                                  unsigned int m, unsigned int n, unsigned int ld,
+                                  int resized,
+                                  ptrdiff_t * extent)
+{
+    matrix_datatype_key_t key;
+    ptrdiff_t lb;
+    int rc;
+
+    memset(&key, 0, sizeof(key));
+    key.oldtype = oldtype;
+    key.m = m; key.n = n; key.ld = ld;
+    /* The arguments that do not change the datatype must not tell them apart */
+    if( (PARSEC_MATRIX_LOWER == uplo) || (PARSEC_MATRIX_UPPER == uplo) ) {
+        key.uplo = uplo; key.diag = diag; key.resized = -1;
+    } else {
+        key.uplo = PARSEC_MATRIX_FULL; key.diag = 0; key.resized = resized;
+    }
+    *extent = 0;
+    rc = parsec_type_get_shared(newtype, &key, sizeof(key), create_matrix_datatype);
+    if( PARSEC_SUCCESS != rc ) return rc;
+    return parsec_type_extent(*newtype, &lb, extent);
 }
 
 /**
