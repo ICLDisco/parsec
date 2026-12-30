@@ -1,7 +1,7 @@
 # PaRSEC data model: datums, versions, replicas, layouts
 
 Status: agreed design, being implemented in the stages of section 10.
-Stages 0 and 1 are in [#980].
+Stages 0 and 1 are in [#980]; this tree also has stage 2.
 What this document calls "today" is `master` at `ae1ef34a4`.
 
 ## 1. Goals and constraints
@@ -34,6 +34,9 @@ Baseline per task, in libparsec and the generated code (`ae1ef34a4`, Release):
 | PTG 4 readers then a writer | 5443 | 645 | 65.4 |
 | DTD read-write chain | 3232 | 504 | 36.0 |
 | DTD 4 readers then a writer | 3118 | 481 | 33.4 |
+
+After stage 2, PTG tasks run 3 to 8 fewer instructions and 2 to 4 fewer branches, DTD is
+unchanged, and the locked instructions are those of the baseline.
 
 In the PTG chain, 24 of the 60 locked instructions are hash-table bucket locks and unlocks,
 taken for dependency tracking and data repositories. Most of the reduction therefore has to

@@ -116,7 +116,8 @@ parsec_device_gpu_retrieve_host_mirror_datatype(parsec_execution_stream_t *es,
 parsec_data_copy_t *
 parsec_device_gpu_create_host_mirror(parsec_data_t *original,
                                      size_t span,
-                                     const parsec_dep_data_description_t *layout)
+                                     const parsec_dep_data_description_t *layout,
+                                     const parsec_data_copy_t *device_copy)
 {
     parsec_data_copy_t *cpu_copy;
     int rc;
@@ -134,6 +135,20 @@ parsec_device_gpu_create_host_mirror(parsec_data_t *original,
     if( PARSEC_SUCCESS != rc ) {
         PARSEC_DATA_COPY_RELEASE(cpu_copy);
         return NULL;
+    }
+    /* The mirror keeps the datatype of the successor it is rebuilt for, or that
+     * successor would reshape what was just copied for it. The stage out is a
+     * byte copy: nothing converts from the datatype of the device copy. What
+     * arrived as AUTO remains what arrived, where it arrived, counted in the
+     * datatype of the mirror. */
+    if( (device_copy->layout.count > 1) || (0 != device_copy->layout.displ) ) {
+        const size_t displ = (size_t)device_copy->layout.displ;
+        ptrdiff_t lb = 0, extent = 0;
+        cpu_copy->layout.displ = device_copy->layout.displ;
+        if( (PARSEC_SUCCESS == parsec_type_extent(cpu_copy->layout.datatype, &lb, &extent)) &&
+            (extent > 0) && (span > displ + (size_t)extent) ) {
+            cpu_copy->layout.count = (span - displ) / (size_t)extent;
+        }
     }
     /* The allocation has just set the span of the data, which sizes the stage
      * out, to what the mirror holds. The GPU copy may hold less: the transfer
@@ -199,7 +214,7 @@ parsec_device_gpu_ensure_host_mirror(parsec_execution_stream_t *es,
         return NULL;
     }
 
-    return parsec_device_gpu_create_host_mirror(original, lookup.span, &lookup.datatype);
+    return parsec_device_gpu_create_host_mirror(original, lookup.span, &lookup.datatype, gpu_copy);
 }
 
 /* The return value of these functions is either a parsec_hook_return_t for <= 0 values,
@@ -926,7 +941,7 @@ parsec_device_data_advise(parsec_device_module_t *dev, parsec_data_t *data, int 
         break;
     case PARSEC_DEV_DATA_ADVICE_PREFETCH:
         {
-            if( parsec_type_contiguous(data->device_copies[ data->owner_device ]->dtt) != PARSEC_SUCCESS){
+            if( parsec_type_contiguous(data->device_copies[ data->owner_device ]->layout.datatype) != PARSEC_SUCCESS){
                 parsec_warning( "GPU[%d:%s]: PARSEC_DEV_DATA_ADVICE_PREFETCH cannot be applied to non contiguous types @%s:%d",
                                 gpu_device->super.device_index, gpu_device->super.name, __func__, __LINE__);
                 return PARSEC_ERROR;
@@ -2112,8 +2127,8 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
         }
         this_task->data[i].data_out = gpu_elem;
         parsec_device_flow_acquire_data_out(gpu_task, i);
-        /* set the new datacopy type to the correct one */
-        this_task->data[i].data_out->dtt = this_task->data[i].data_in->dtt;
+        /* the new copy holds what the input one does */
+        this_task->data[i].data_out->layout = this_task->data[i].data_in->layout;
         temp_loc[i] = gpu_elem;
         PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                              "GPU[%d:%s]:%s: Retain and insert GPU copy %p [ref_count %d] in LRU",

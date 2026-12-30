@@ -123,7 +123,7 @@ static int check_copy(const char *task, const char *name, int k, const parsec_da
                 task, k, name, copy->original->span, bytes);
         err++;
     }
-    if( (PARSEC_DATATYPE_NULL != dtt) && (copy->dtt != dtt) ) {
+    if( (PARSEC_DATATYPE_NULL != dtt) && (copy->layout.datatype != dtt) ) {
         fprintf(stderr, "receive_auto: %s(%d) %s does not carry the expected datatype\n",
                 task, k, name);
         err++;
@@ -277,7 +277,7 @@ BODY
         }
     }
     /* (without MPI there are no derived datatypes to tell the copies apart) */
-    if( (PARSEC_DATATYPE_NULL != DSTRIDED) && (DSTRIDED == _f_D->dtt) ) {
+    if( (PARSEC_DATATYPE_NULL != DSTRIDED) && (DSTRIDED == _f_D->layout.datatype) ) {
         (void)parsec_atomic_fetch_inc_int32(&g_mirror);
         err += check_copy("CHECK", "D", k, _f_D, (size_t)MAX_BYTES, DSTRIDED);
     }

@@ -30,7 +30,9 @@ static void parsec_data_copy_construct(parsec_data_copy_t* obj)
     obj->device_private       = NULL;
     obj->arena_chunk          = NULL;
     obj->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
-    obj->dtt                  = PARSEC_DATATYPE_NULL;
+    obj->layout.datatype      = PARSEC_DATATYPE_NULL;
+    obj->layout.count         = 1;
+    obj->layout.displ         = 0;
     obj->alloc_cb             = NULL;
     obj->release_cb           = NULL;
     obj->writers              = 0;
@@ -67,9 +69,7 @@ static void parsec_data_construct(parsec_data_t* obj )
 {
     obj->owner_device     = -1;
     obj->preferred_device = -1;
-    obj->auto_sized       = 0;
     obj->has_user_device_copy = 0;
-    obj->auto_displ       = 0;
     obj->key              = 0;
     obj->span             = 0;
     obj->nb_copies        = 0;
@@ -232,8 +232,8 @@ parsec_data_copy_attach(parsec_data_t* data,
         /* The runtime gives a layout only to the device copies it allocates. A
          * transfer described against this copy and read from the host one keeps
          * its layout only if the two copies have the same datatype. */
-        if( (PARSEC_DATATYPE_NULL == copy->dtt) && (NULL != data->device_copies[0]) ) {
-            copy->dtt = data->device_copies[0]->dtt;
+        if( (PARSEC_DATATYPE_NULL == copy->layout.datatype) && (NULL != data->device_copies[0]) ) {
+            copy->layout = data->device_copies[0]->layout;
         }
     }
     parsec_atomic_fetch_add_int32(&data->nb_copies, 1);
@@ -282,7 +282,7 @@ parsec_data_copy_t* parsec_data_copy_new(parsec_data_t* data, uint8_t device,
         return NULL;
     }
     copy->flags = flags;
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     if( PARSEC_SUCCESS != parsec_data_copy_attach(data, copy, device) ) {
         PARSEC_DATA_COPY_RELEASE(copy);
         return NULL;
@@ -648,7 +648,7 @@ parsec_data_create( parsec_data_t **holder,
 
         data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
         data_copy->device_private = ptr;
-        data_copy->dtt = desc->default_dtt;
+        data_copy->layout.datatype = desc->default_dtt;
         data_copy->flags = flags;
 
         data->owner_device = 0;
@@ -689,7 +689,7 @@ parsec_data_create_with_type( parsec_data_collection_t *desc,
 
     data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
     data_copy->device_private = ptr;
-    data_copy->dtt = dtt;
+    data_copy->layout.datatype = dtt;
 
     clone->owner_device = 0;
     clone->key = key;

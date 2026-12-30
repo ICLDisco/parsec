@@ -35,8 +35,8 @@ void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
      * different shapes. What to send was described against the copy we asked
      * for, so it only carries over to the one we got while the two agree on a
      * layout; otherwise the substitute has to be described by its own. */
-    if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    layout->datatype = to->dtt;
+    if( PARSEC_SUCCESS == parsec_type_match(from->layout.datatype, to->layout.datatype) ) return;
+    layout->datatype = to->layout.datatype;
     layout->count    = 1;
     layout->displ    = 0;
 }
@@ -490,10 +490,10 @@ parsec_new_reshape_promise(parsec_dep_data_description_t* data,
         match_data[0]                       = data->local.from.datatype;
         match_data[1]                       = data->local.to.datatype;
     } else {
-        match_data[0] = match_data[1]       = future_in_data->data->dtt;
+        match_data[0] = match_data[1]       = future_in_data->data->layout.datatype;
         /* JDF generated code set up src & dst to PARSEC_DATATYPE_NULL
          * to indicate no type on dependency. Correct for possible nested reshapes. */
-        future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->dtt;
+        future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->layout.datatype;
     }
 
 #ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
@@ -563,7 +563,7 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
         parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "RESHAPE_PROMISE CREATE %s %s [%p:..:%p -> ..:%p] fut %p dtt %s -> %s",
-                         type_string, orig_string, data_src, data_src->dtt,
+                         type_string, orig_string, data_src, data_src->layout.datatype,
                          data->local.to.datatype,
                          *future, type_name_src, type_name_dst);
 #endif  /* defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID) */
@@ -806,9 +806,9 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     /* Check we have a correct type on the data. Otherwise no reshaping is requested.
      * (Don't force user to defined a datatype if no distributed run.
      *  e.g. tests/interfaces/ptg/compiler_checks/write_check ) */
-    assert( (data->data->dtt != PARSEC_DATATYPE_NULL)
-            || ((data->local.to.datatype == data->data->dtt)
-               && (data->local.from.datatype == data->data->dtt)));
+    assert( (data->data->layout.datatype != PARSEC_DATATYPE_NULL)
+            || ((data->local.to.datatype == data->data->layout.datatype)
+               && (data->local.from.datatype == data->data->layout.datatype)));
 
 #ifndef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
     if (dst_rank != es->virtual_process->parsec_context->my_rank){
@@ -824,10 +824,10 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             return PARSEC_ITERATE_CONTINUE;
         }
         src_rank = es->virtual_process->parsec_context->my_rank;
-        if( parsec_type_match(data->data->dtt, PARSEC_DATATYPE_PACKED) != PARSEC_SUCCESS){
+        if( parsec_type_match(data->data->layout.datatype, PARSEC_DATATYPE_PACKED) != PARSEC_SUCCESS){
             /* Data has been received with the expected remote type of the
-             * successor contained on data->data->dtt. */
-            data->local.to.datatype = data->local.from.datatype = data->data->dtt;
+             * successor contained on data->data->layout.datatype. */
+            data->local.to.datatype = data->local.from.datatype = data->data->layout.datatype;
         } else {
             /* Packed data because multiple unpacking alternatives at reception. */
             const parsec_task_class_t* fct = newcontext->task_class;
@@ -884,7 +884,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
 
 
     if(    ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
-        || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
+        || ( parsec_type_match(data->local.to.datatype, data->data->layout.datatype) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
     {
         promise_type = PARSEC_FULFILLED_RESHAPE_PROMISE;
     }else{
@@ -932,11 +932,11 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     char type_name_data[MAX_TASK_STRLEN] = "NULL";
     if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.from.datatype, type_name_src, MAX_TASK_STRLEN);
     if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
-    if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+    if(data->data->layout.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->layout.datatype, type_name_data, MAX_TASK_STRLEN);
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE CREATE %s %s %s [%p:%s:%p -> %s:%p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
-                         es->th_id, type_string, side_string, orig_string, data->data, tmpo, data->data->dtt,
+                         es->th_id, type_string, side_string, orig_string, data->data, tmpo, data->data->layout.datatype,
                          tmpt, data->local.to.datatype,
                          dep->belongs_to->flow_index,
                          data->data_future,
@@ -1012,11 +1012,11 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
         char type_name_data[MAX_TASK_STRLEN] = "NULL";
         if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.from.datatype, type_name_src, MAX_TASK_STRLEN);
         if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
-        if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+        if(data->data->layout.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->layout.datatype, type_name_data, MAX_TASK_STRLEN);
 
         PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                              "th%d RESHAPE_PROMISE CREATE %s %s [%s:%p:%p -> %p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
-                             es->th_id, "UNFULFILLED", "LOCAL INLINE", task_name, data->data, data->data->dtt,
+                             es->th_id, "UNFULFILLED", "LOCAL INLINE", task_name, data->data, data->data->layout.datatype,
                              data->local.to.datatype,
                              dep_flow_index,
                              data->data_future,
@@ -1033,7 +1033,7 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE OBTAINED [%p:%p] fut %p",
-                         es->th_id, *reshape, (*reshape)->dtt, data->data_future);
+                         es->th_id, *reshape, (*reshape)->layout.datatype, data->data_future);
 
     /* reshape completed */
     PARSEC_DATA_COPY_RETAIN(*reshape);
@@ -1092,7 +1092,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
     }
 
     int needs_reshape = NULL != data->local.arena &&
-                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->dtt);
+                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->layout.datatype);
     /* A direct collection input starts at the host, but an application may
      * have published a newer value in its permanent accelerator buffer. The
      * scheduler can consume that copy directly or request a write-back. A
@@ -1119,7 +1119,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         }
     }
     if( !needs_reshape ) return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
-    assert(data->data->dtt != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
+    assert(data->data->layout.datatype != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
 
     ret = parsec_get_copy_reshape_inline(es, tp, task,
                                              dep_flow_index,
@@ -1197,7 +1197,7 @@ parsec_get_copy_reshape_from_dep(parsec_execution_stream_t *es,
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE OBTAINED [%p:%p] for %s fut %p",
-                         es->th_id, *reshape, (*reshape)->dtt, task_string, data->data_future);
+                         es->th_id, *reshape, (*reshape)->layout.datatype, task_string, data->data_future);
 
     PARSEC_DATA_COPY_RETAIN(*reshape);
     PARSEC_OBJ_RELEASE(data->data_future);

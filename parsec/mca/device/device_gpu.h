@@ -530,11 +530,13 @@ parsec_gpu_task_t* parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_
 /**
  * Make the host copy a device copy is written back into when its data has none,
  * from the layout the DSL gives to a flow that receives the value. @p span is
- * the number of bytes the device copy holds. The caller holds the lock of
- * @p original. Returns NULL when the copy could not be made.
+ * the number of bytes the device copy holds, and the mirror takes the layout of
+ * @p device_copy. The caller holds the lock of @p original. Returns NULL when
+ * the copy could not be made.
  */
 parsec_data_copy_t* parsec_device_gpu_create_host_mirror(parsec_data_t *original, size_t span,
-                                                         const parsec_dep_data_description_t *layout);
+                                                         const parsec_dep_data_description_t *layout,
+                                                         const parsec_data_copy_t *device_copy);
 /* Returns the number of copies that were written back, and are therefore no
  * longer dirty and can now be evicted by a reservation. */
 int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *w2r_task, parsec_execution_stream_t *es);

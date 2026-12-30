@@ -113,16 +113,6 @@ typedef struct remote_dep_wire_get_s {
 } remote_dep_wire_get_t;
 
 /**
- * A memory layout: count elements of datatype, starting displ bytes after the
- * pointer of the data copy.
- */
-typedef struct parsec_dep_layout_s {
-    parsec_datatype_t          datatype;
-    uint64_t                   count;
-    int64_t                    displ;
-} parsec_dep_layout_t;
-
-/**
  * The reshape of a data copy for a successor: the copy is read with from and
  * the reshaped one, allocated from arena, is written with to.
  */
@@ -419,44 +409,31 @@ static inline void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, 
                                             parsec_datatype_t *datatype, uint64_t *count, int64_t *displ)
 {
     int datatype_from_copy = 0;
-    int64_t received_displ = 0;
+    int64_t copy_displ = 0;
 
     if( spec->set & PARSEC_DEP_TYPE_DATATYPE ) {
         *datatype = spec->datatype;
     } else if( PARSEC_DEP_DEFAULT_NONE == policy ) {
         *datatype = PARSEC_DATATYPE_NULL;
     } else {
-        *datatype = (NULL != copy) ? copy->dtt : PARSEC_DATATYPE_NULL;
+        *datatype = (NULL != copy) ? copy->layout.datatype : PARSEC_DATATYPE_NULL;
         datatype_from_copy = 1;
     }
 
     if( spec->set & PARSEC_DEP_TYPE_COUNT ) {
         *count = spec->count;
+    } else if( datatype_from_copy && (PARSEC_DEP_DEFAULT_COPY_ALL == policy) && (NULL != copy) ) {
+        /* What the copy holds, sent from where it holds it unless the dependency
+         * sets a displacement. This is not extended to a dependency that sets a
+         * count: that one has described its layout, and a displacement it does
+         * not set is 0. */
+        *count = copy->layout.count;
+        copy_displ = copy->layout.displ;
     } else {
         *count = 1;
-        if( datatype_from_copy && (PARSEC_DEP_DEFAULT_COPY_ALL == policy) &&
-            (NULL != copy) && (NULL != copy->original) && copy->original->auto_sized ) {
-            /* Not from the arena chunk of a copy: a GPU copy keeps its zone allocator
-             * there, and the host copy that came from the AUTO arena may be gone, or
-             * rebuilt from another arena, by the time a GPU task forwards the data. */
-            ptrdiff_t lb = 0, extent = 0;
-            /* span covers the displacement the data was received at, followed by the data:
-             * what arrived is the rest. */
-            const size_t arrived = (copy->original->span > copy->original->auto_displ) ?
-                                   (copy->original->span - copy->original->auto_displ) : 0;
-            if( (PARSEC_SUCCESS == parsec_type_extent(copy->dtt, &lb, &extent)) && (extent > 0) &&
-                (arrived > (size_t)extent) ) {
-                *count = arrived / (size_t)extent;
-            }
-            /* ...and, the count being derived from what arrived, it is sent from where it
-             * arrived, unless the dependency sets a displacement. This is not extended to
-             * a dependency that sets a count: that one has described its layout, and a
-             * displacement it does not set is 0. */
-            received_displ = (int64_t)copy->original->auto_displ;
-        }
     }
 
-    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : received_displ;
+    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : copy_displ;
 }
 
 /**

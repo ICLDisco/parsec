@@ -752,10 +752,21 @@ remote_dep_copy_allocate(struct parsec_arena_s *arena, const parsec_dep_layout_t
         ptrdiff_t lb = 0, extent = 0;
         if( (PARSEC_SUCCESS == parsec_type_extent(layout->datatype, &lb, &extent)) && (extent > 0) ) {
             const size_t displ = (layout->displ > 0) ? (size_t)layout->displ : 0;
+            const size_t arrived = layout->count * (size_t)extent;
+            ptrdiff_t copy_extent = extent;
             assert(layout->displ >= 0);
-            dc->original->span = displ + layout->count * (size_t)extent;
-            dc->original->auto_displ = displ;  /* where it lands, and where a forward of it starts */
-            dc->original->auto_sized = 1;  /* sizes a forward of it: parsec_dep_type_complete */
+            dc->original->span = displ + arrived;
+            /* What a forward of the copy sends: the elements that arrived, counted
+             * in the datatype of the copy, which is not the declared one when the
+             * payload came short (received), from where they landed. */
+            if( (dtt != layout->datatype) &&
+                (PARSEC_SUCCESS != parsec_type_extent(dtt, &lb, &copy_extent)) ) {
+                copy_extent = 0;
+            }
+            if( (copy_extent > 0) && (arrived > (size_t)copy_extent) ) {
+                dc->layout.count = arrived / (size_t)copy_extent;
+            }
+            dc->layout.displ = (int64_t)displ;
         }
     }
     /* The network writes straight into this buffer, so it is being read from
@@ -2132,7 +2143,7 @@ static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
 #endif
     PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
                          "th%d RESHAPE_PROMISE COMPLETED COMM-THREAD to [%p:%p -> %p:%p] for %s fut %p",
-                         es->th_id, item->cmd.memcpy_reshape.dt->data, item->cmd.memcpy_reshape.dt->data->dtt,
+                         es->th_id, item->cmd.memcpy_reshape.dt->data, item->cmd.memcpy_reshape.dt->data->layout.datatype,
                          cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->local->to.datatype, task_string, item->cmd.memcpy_reshape.future);
 
     /* Source datacopy needs to be retained again, it will only be release
@@ -2349,7 +2360,7 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
 
             PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
                                  "th%d RESHAPE_PROMISE OBTAINED DEPS-REMOTE [%p:%p] for %s fut %p",
-                                 es->th_id, deps->output[k].data.data, (deps->output[k].data.data)->dtt, "INLINE REMOTE", deps->output[k].data.data_future);
+                                 es->th_id, deps->output[k].data.data, (deps->output[k].data.data)->layout.datatype, "INLINE REMOTE", deps->output[k].data.data_future);
 
             deps->output[k].data.data = reshape_data;
 

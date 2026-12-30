@@ -2308,9 +2308,9 @@ parsec_dtd_recv_inplace_target(parsec_dtd_taskpool_t *dtd_tp, uint64_t key, int 
     if( version <= host->version ) return NULL;
 
     /* The layout of the copy: same datatype, or a plain run of the same size */
-    if( type->layout.datatype != host->dtt ) {
+    if( type->layout.datatype != host->layout.datatype ) {
         if( !parsec_dtd_dtt_contiguous_size(type->layout.datatype, &recv_size) ||
-            !parsec_dtd_dtt_contiguous_size(host->dtt, &host_size) ||
+            !parsec_dtd_dtt_contiguous_size(host->layout.datatype, &host_size) ||
             (recv_size != host_size) ) return NULL;
     }
 

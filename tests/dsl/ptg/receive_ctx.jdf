@@ -119,7 +119,7 @@ BODY
                     k, _f_B->original->span, (size_t)n * sizeof(double));
             err++;
         }
-        if( _f_B->dtt != parsec_datatype_double_t ) {
+        if( _f_B->layout.datatype != parsec_datatype_double_t ) {
             fprintf(stderr, "receive_ctx: RECV(%d) is not described as doubles\n", k);
             err++;
         }

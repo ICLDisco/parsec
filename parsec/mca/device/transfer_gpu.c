@@ -456,7 +456,7 @@ parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_t *gpu_device,
          * value is written back into a copy made for it, as it would be for a
          * flow that receives it from another process. */
         if( (NULL == host_layout) ||
-            (NULL == parsec_device_gpu_create_host_mirror(original, original->span, host_layout)) ) {
+            (NULL == parsec_device_gpu_create_host_mirror(original, original->span, host_layout, gpu_copy)) ) {
             parsec_fatal("GPU[%d:%s]: cannot make a host copy for data %p [key %llx] to write copy %p back into; "
                          "its value exists nowhere else.",
                          gpu_device->super.device_index, gpu_device->super.name,

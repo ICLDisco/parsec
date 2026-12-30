@@ -51,15 +51,15 @@ BODY
 {
     memset( A, 0, sizeof(int)*descA->mb*descA->nb);
 
-//    printf("%d TASK_A(%d, %d, %d) A %p %s (source=%d, me=%d)\n", es->th_id, m, k, t, A, _f_A->dtt->arena->name, rank_of_descA(k, m), rank_of_descA(m, k) );
+//    printf("%d TASK_A(%d, %d, %d) A %p %s (source=%d, me=%d)\n", es->th_id, m, k, t, A, _f_A->layout.datatype->arena->name, rank_of_descA(k, m), rank_of_descA(m, k) );
     if(rank_of_descA(m, k)!=rank_of_descA(k, m)){
         //unpack as DEFAULT & no re-reshaping during the remote release_local_deps
         assert(__parsec_tp->super.arenas_datatypes[PARSEC_remote_no_re_reshape_DEFAULT_ADT_IDX].opaque_dtt
-                == _f_A->dtt);
+                == _f_A->layout.datatype);
     }else{
         //reshaped to lower on output
         assert(__parsec_tp->super.arenas_datatypes[PARSEC_remote_no_re_reshape_LOWER_TILE_ADT_IDX].opaque_dtt
-                == _f_A->dtt);
+                == _f_A->layout.datatype);
     }
 }
 END

@@ -404,7 +404,7 @@ int  parsec_arena_allocate_device_private(parsec_data_copy_t *copy,
     copy->flags = PARSEC_DATA_FLAG_ARENA |
                   PARSEC_DATA_FLAG_PARSEC_OWNED |
                   PARSEC_DATA_FLAG_PARSEC_MANAGED;
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     copy->device_private = chunk->data;
     copy->arena_chunk = chunk;
 
@@ -504,7 +504,7 @@ parsec_arena_internal_copy_new(parsec_arena_t *arena,
 #endif
         goto free_and_return;
     }
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     copy->device_private = device_private;
 #if defined(PARSEC_GPU_ALLOC_PER_TILE)
     copy->arena_chunk = NULL;

@@ -24,6 +24,16 @@
 #include <limits.h>
 
 /**
+ * A memory layout: count elements of datatype, starting displ bytes after the
+ * pointer of the data copy.
+ */
+typedef struct parsec_dep_layout_s {
+    parsec_datatype_t          datatype;
+    uint64_t                   count;
+    int64_t                    displ;
+} parsec_dep_layout_t;
+
+/**
  * This structure is the keeper of all the information regarding
  * each unique data that can be handled by the system. It contains
  * pointers to the versions managed by each supported devices.
@@ -37,14 +47,8 @@ struct parsec_data_s {
     int8_t                     preferred_device; /* Hint set from the MEMADVICE device API to define on
                                                   * which device this data should be modified RW when there
                                                   * are multiple choices. -1 means no preference. */
-    uint8_t                    auto_sized;       /* Received as AUTO (PARSEC_ARENA_AUTO): span is what arrived, and each
-                                                  * copy holds span / extent elements of its datatype. On the
-                                                  * data, as its copies come and go (GPU copies, a rebuilt host
-                                                  * copy). */
     uint8_t                    has_user_device_copy; /* Sticky hint: an application device buffer was attached.
                                                       * Check the current slots before using it. */
-    size_t                     auto_displ;       /* With auto_sized: the data starts auto_displ bytes into the
-                                                  * copies, and span covers it (span = auto_displ + the data). */
     int32_t                    nb_copies;        /* How many valid copies are attached to this data */
     parsec_data_key_t          key;
     struct parsec_data_collection_s*     dc;
@@ -88,7 +92,12 @@ struct parsec_data_copy_s {
                                                       *   so for many reasons, not necessarily because a transfer is ongoing.
                                                       *   We use this transfer_status to guard scheduling multiple transfers
                                                       *   on the same data. */
-    parsec_datatype_t            dtt;                /**< the appropriate type for the network engine to send an element */
+    parsec_dep_layout_t          layout;             /**< What this copy holds, and what a dependency that does not say
+                                                      *   otherwise sends of it: its datatype, one element at
+                                                      *   displacement 0. A copy received as AUTO
+                                                      *   (PARSEC_ARENA_AUTO) instead holds the elements that
+                                                      *   arrived, where they arrived. Every copy of a data takes
+                                                      *   the layout of the one it is made from. */
     parsec_data_copy_alloc_cb   *alloc_cb;           /**< callback to allocate data copy memory */
     parsec_data_copy_release_cb *release_cb;         /**< callback to release data copy memory */
     int32_t                      writers;            /**< Tasks writing this device copy together, unordered by the runtime

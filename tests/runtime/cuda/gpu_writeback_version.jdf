@@ -236,7 +236,7 @@ static void check_stale_destination(parsec_context_t *parsec, parsec_matrix_bloc
             cudaSuccess != cudaMalloc(&buffer, TILE_BYTES) ||
             cudaSuccess != cudaMemset(buffer, 0x55, TILE_BYTES) ||
             cudaSuccess != cudaDeviceSynchronize() ) parsec_fatal("Cannot initialize GPU tile");
-        parsec_data_copy_t *gpu = parsec_data_copy_new(tile, index, host->dtt, 0);
+        parsec_data_copy_t *gpu = parsec_data_copy_new(tile, index, host->layout.datatype, 0);
         if( NULL == gpu ) parsec_fatal("Cannot attach GPU tile");
         gpu->device_private = buffer;
         int rc = parsec_data_mark_modified(tile, index);

@@ -89,9 +89,9 @@ static int check(const char *name, const char *flow, int k, const parsec_data_co
                     name, k, flow, copy->original->span, (size_t)off + (size_t)count * (size_t)elem, off, count, elem);
             err++;
         }
-        if( copy->original->auto_displ != (size_t)off ) {
-            fprintf(stderr, "receive_auto_displ: %s(%d) flow %s: received at %zu bytes, expected %d\n",
-                    name, k, flow, copy->original->auto_displ, off);
+        if( copy->layout.displ != (int64_t)off ) {
+            fprintf(stderr, "receive_auto_displ: %s(%d) flow %s: received at %" PRId64 " bytes, expected %d\n",
+                    name, k, flow, copy->layout.displ, off);
             err++;
         }
         (void)parsec_atomic_fetch_inc_int32(&g_remote);
