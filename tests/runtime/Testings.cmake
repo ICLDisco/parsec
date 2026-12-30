@@ -2,6 +2,7 @@
 # Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
 #
 
+include(runtime/data_overhead/Testings.cmake)
 include(runtime/scheduling/Testings.cmake)
 include(runtime/cuda/Testings.cmake)
 include(runtime/nb_tasks/Testings.cmake)
