@@ -1,5 +1,5 @@
 /* A flow of the interface has another access */
-include "iface_fail.jdfi"
+#include "iface_fail.jdfi"
 
 descA [type = "parsec_tiled_matrix_t*"]
 

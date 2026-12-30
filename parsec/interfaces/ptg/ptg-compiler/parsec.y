@@ -362,7 +362,7 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 %token DATA_NEW DATA_NULL
 %token EQUAL NOTEQUAL LESS LEQ MORE MEQ AND OR XOR NOT JDF_INT
 %token PLUS MINUS TIMES DIV MODULO SHL SHR RANGE OPTION
-%token INTERFACE_FILE INCLUDE_START INCLUDE_END VALUE_NAME VALUE_EXPR
+%token INTERFACE INTERFACE_FILE INCLUDE_START INCLUDE_END VALUE_NAME VALUE_EXPR
 
 /* C99 operator precedence: http://en.cppreference.com/w/c/language/operator_precedence */
 %nonassoc RANGE
@@ -552,6 +552,21 @@ property:     VAR ASSIGNMENT expr_simple
                   assign->expr              = $4;
                   assign->expr->jdf_type    = key_from_type($1);
                   JDF_OBJECT_LINENO(assign) = JDF_OBJECT_LINENO($4);
+                  $$ = assign;
+              }
+       |      VAR ASSIGNMENT VAR OPEN_PAR expr_list CLOSE_PAR
+              {
+                  /* implements = ZGEMM(m, n, k) */
+                  jdf_def_list_t* assign = new(jdf_def_list_t);
+                  jdf_expr_t *e = new(jdf_expr_t);
+                  e->op = JDF_VAR;
+                  e->jdf_var = strdup($3);
+                  JDF_OBJECT_LINENO(e) = current_lineno;
+                  assign->next              = NULL;
+                  assign->name              = strdup($1);
+                  assign->expr              = e;
+                  assign->args              = $5;
+                  JDF_OBJECT_LINENO(assign) = current_lineno;
                   $$ = assign;
               }
        ;
@@ -802,7 +817,7 @@ interface_list: interface_list interface
                 }
          ;
 
-interface:      VAR OPEN_PAR param_list CLOSE_PAR
+interface:      INTERFACE VAR OPEN_PAR param_list CLOSE_PAR
                 {
                     /* the interface file, still read: the rule is only reduced
                      * once the token after its last flow is known */
@@ -811,30 +826,15 @@ interface:      VAR OPEN_PAR param_list CLOSE_PAR
                 interface_decls interface_flows
                 {
                     jdf_interface_t *iface = new(jdf_interface_t);
-                    jdf_interface_value_t *decl, *next, **last_value = &iface->values;
                     char *filename = yyfilename;
                     int rc;
 
-                    iface->name       = $1;
-                    iface->parameters = $3;
-                    iface->dataflow   = $7;
-                    JDF_OBJECT_LINENO(iface)   = JDF_OBJECT_LINENO($3);
-                    JDF_OBJECT_FILENAME(iface) = $<string>5;
-                    /* A declaration of type "locals" is the list of the locals */
-                    for( decl = $6; NULL != decl; decl = next ) {
-                        next = decl->next;
-                        decl->next = NULL;
-                        if( 0 == strcmp(decl->type, "locals") ) {
-                            jdf_name_list_t *nl = new(jdf_name_list_t), **last_local = &iface->locals;
-                            nl->name = decl->name;
-                            while( NULL != *last_local ) last_local = &(*last_local)->next;
-                            *last_local = nl;
-                            free(decl);
-                        } else {
-                            *last_value = decl;
-                            last_value = &decl->next;
-                        }
-                    }
+                    iface->name       = $2;
+                    iface->parameters = $4;
+                    iface->dataflow   = $8;
+                    JDF_OBJECT_LINENO(iface)   = JDF_OBJECT_LINENO($4);
+                    JDF_OBJECT_FILENAME(iface) = $<string>6;
+                    iface->values     = $7;
                     yyfilename = JDF_OBJECT_FILENAME(iface);
                     rc = jdf_interface_check(iface);
                     yyfilename = filename;
@@ -871,7 +871,7 @@ interface_decl: VAR interface_pointers interface_names
                     for( int i = 0; i < $2; i++ ) strcat(type, "*");
                     for( nl = $3; NULL != nl; nl = nl->next ) {
                         jdf_interface_value_t *v = new(jdf_interface_value_t);
-                        v->type = (0 == $2) && (0 == strcmp($1, "locals")) ? strdup("locals") : strdup(type);
+                        v->type = strdup(type);
                         v->name = nl->name;
                         JDF_OBJECT_LINENO(v) = current_lineno;
                         *last = v;

@@ -1,5 +1,5 @@
 /* A value of the interface is not defined */
-include "iface_fail.jdfi"
+#include "iface_fail.jdfi"
 
 descA [type = "parsec_tiled_matrix_t*"]
 

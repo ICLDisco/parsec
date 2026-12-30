@@ -1,5 +1,0 @@
-/* Its locals miss its parameter n */
-BAD(m, n)
-  locals m
-  int len
-RW A

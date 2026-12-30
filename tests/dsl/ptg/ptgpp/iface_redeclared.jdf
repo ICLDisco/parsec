@@ -1,5 +1,6 @@
-/* The locals of the interface are not defined first, in its order */
-include "iface_fail.jdfi"
+/* Two different declarations of an interface */
+#include "iface_fail.jdfi"
+#include "iface_redeclared.jdfi"
 
 descA [type = "parsec_tiled_matrix_t*"]
 

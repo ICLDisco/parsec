@@ -170,6 +170,17 @@ static int jdf_def_list_unparse( const jdf_def_list_t *defs, FILE *out, const ch
         err = jdf_expr_complete_unparse(dl->expr, out);
         if( err < 0 )
             return err;
+        if( NULL != dl->args ) {
+            const jdf_expr_t *arg;
+            fprintf(out, "(");
+            for( arg = dl->args; NULL != arg; arg = arg->next ) {
+                err = jdf_expr_complete_unparse(arg, out);
+                if( err < 0 )
+                    return err;
+                fprintf(out, "%s", (NULL != arg->next) ? ", " : "");
+            }
+            fprintf(out, ")");
+        }
         if( dl->next != NULL )
             fprintf(out, "%s", sep);
     }

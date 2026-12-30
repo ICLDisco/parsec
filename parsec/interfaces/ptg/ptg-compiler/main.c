@@ -117,7 +117,7 @@ static void usage(void)
             "  --ignore-property  List (comma separated) of properties to ignore in the JDF\n"
             "                     (default none)\n"
             "\n"
-            "  --include-dir DIR  Look for the files of the include directives in DIR, after the\n"
+            "  --include-dir DIR  Look for the files of the #include directives in DIR, after the\n"
             "                     directory of the including file (can be repeated)\n"
             "  --interface        The input is an interface file (.jdfi): only generate its header\n"
             "                     (--output-h), for the task classes and the code that use it\n"

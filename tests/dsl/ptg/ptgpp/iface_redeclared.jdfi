@@ -1,0 +1,5 @@
+/* SWAP again, with another value than in iface_fail.jdfi */
+INTERFACE SWAP(m, n)
+  int len, stride
+READ A
+RW   B

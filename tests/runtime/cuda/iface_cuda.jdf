@@ -20,7 +20,7 @@ extern "C" %{
 #include <stdlib.h>
 %}
 
-include "dscal.jdfi"
+#include "dscal.jdfi"
 
 descA [type = "parsec_tiled_matrix_t*"]
 

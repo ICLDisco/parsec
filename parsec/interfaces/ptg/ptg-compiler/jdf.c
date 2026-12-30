@@ -256,54 +256,39 @@ static const char *jdf_flow_access_name(jdf_flow_flags_t flags)
 
 int jdf_interface_check(jdf_interface_t *iface)
 {
-    jdf_param_list_t *param;
-    jdf_name_list_t *local, *local2, **last;
-    jdf_interface_value_t *value, *value2;
+    jdf_param_list_t *param, *param2;
+    jdf_interface_value_t *value, *value2, *params = NULL, **last = &params;
     jdf_dataflow_t *flow, *flow2;
     int flow_index = 0, rc = 0;
 
-    if( NULL == iface->locals ) {
-        /* the locals are the parameters, in their order */
-        last = &iface->locals;
-        for( param = iface->parameters; NULL != param; param = param->next ) {
-            *last = (jdf_name_list_t*)calloc(1, sizeof(jdf_name_list_t));
-            (*last)->name = strdup(param->name);
-            last = &(*last)->next;
-        }
-    }
     for( param = iface->parameters; NULL != param; param = param->next ) {
-        for( local = iface->locals; NULL != local; local = local->next )
-            if( 0 == strcmp(local->name, param->name) ) break;
-        if( NULL == local ) {
-            jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s: its locals must include its parameter %s\n",
-                      iface->name, param->name);
-            rc = -1;
-        }
-    }
-    iface->nb_locals = 0;
-    for( local = iface->locals; NULL != local; local = local->next ) {
-        iface->nb_locals++;
-        for( local2 = local->next; NULL != local2; local2 = local2->next )
-            if( 0 == strcmp(local->name, local2->name) ) {
-                jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s: local %s is listed more than once\n",
-                          iface->name, local->name);
+        for( param2 = param->next; NULL != param2; param2 = param2->next )
+            if( 0 == strcmp(param->name, param2->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s: parameter %s is listed more than once\n",
+                          iface->name, param->name);
+                rc = -1;
+            }
+        for( value = iface->values; NULL != value; value = value->next )
+            if( 0 == strcmp(param->name, value->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(value), "Interface %s: %s is both a parameter and a value\n",
+                          iface->name, value->name);
+                rc = -1;
+            }
+        /* PARSEC_<I>_ARGS declares the parameters and the flows by their names */
+        for( flow = iface->dataflow; NULL != flow; flow = flow->next )
+            if( 0 == strcmp(param->name, flow->varname) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(flow), "Interface %s: %s is both a parameter and a flow\n",
+                          iface->name, flow->varname);
                 rc = -1;
             }
     }
-    for( value = iface->values; NULL != value; value = value->next ) {
+    for( value = iface->values; NULL != value; value = value->next )
         for( value2 = value->next; NULL != value2; value2 = value2->next )
             if( 0 == strcmp(value->name, value2->name) ) {
                 jdf_fatal(JDF_OBJECT_LINENO(value2), "Interface %s: value %s is declared more than once\n",
                           iface->name, value->name);
                 rc = -1;
             }
-        for( local = iface->locals; NULL != local; local = local->next )
-            if( 0 == strcmp(local->name, value->name) ) {
-                jdf_fatal(JDF_OBJECT_LINENO(value), "Interface %s: %s is both a local and a value\n",
-                          iface->name, value->name);
-                rc = -1;
-            }
-    }
     if( NULL == iface->dataflow ) {
         jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s has no flow\n", iface->name);
         rc = -1;
@@ -320,14 +305,18 @@ int jdf_interface_check(jdf_interface_t *iface)
                           iface->name, flow->varname);
                 rc = -1;
             }
-        /* PARSEC_<I>_ARGS declares the locals and the flows by their names */
-        for( local = iface->locals; NULL != local; local = local->next )
-            if( 0 == strcmp(local->name, flow->varname) ) {
-                jdf_fatal(JDF_OBJECT_LINENO(flow), "Interface %s: %s is both a local and a flow\n",
-                          iface->name, flow->varname);
-                rc = -1;
-            }
     }
+    /* The parameters lead the values, as int */
+    for( param = iface->parameters; NULL != param; param = param->next ) {
+        value = (jdf_interface_value_t*)calloc(1, sizeof(jdf_interface_value_t));
+        JDF_OBJECT_LINENO(value) = JDF_OBJECT_LINENO(iface);
+        value->type = strdup("int");
+        value->name = strdup(param->name);
+        *last = value;
+        last = &value->next;
+    }
+    *last = iface->values;
+    iface->values = params;
     /* The flows it can write, then the ones it only reads, as jdf_flatten_function
      * orders the flows of a task class: outputs first */
     for( flow = iface->dataflow; NULL != flow; flow = flow->next )
@@ -337,44 +326,67 @@ int jdf_interface_check(jdf_interface_t *iface)
         if( !(flow->flow_flags & JDF_FLOW_TYPE_WRITE) )
             flow->flow_index = flow_index++;
     iface->nb_flows = flow_index;
-    if( iface->nb_locals > MAX_LOCAL_COUNT ) {
-        jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s has %d locals, more than MAX_LOCAL_COUNT (%d)\n",
-                  iface->name, iface->nb_locals, MAX_LOCAL_COUNT);
-        rc = -1;
-    }
     return rc;
+}
+
+/* The same parameters, values and flows, in the same order */
+static int jdf_interface_same(const jdf_interface_t *a, const jdf_interface_t *b)
+{
+    const jdf_param_list_t *pa, *pb;
+    const jdf_interface_value_t *va, *vb;
+    const jdf_dataflow_t *fa, *fb;
+
+    for( pa = a->parameters, pb = b->parameters; NULL != pa && NULL != pb; pa = pa->next, pb = pb->next )
+        if( 0 != strcmp(pa->name, pb->name) ) return 0;
+    if( pa != pb ) return 0;
+    for( va = a->values, vb = b->values; NULL != va && NULL != vb; va = va->next, vb = vb->next )
+        if( 0 != strcmp(va->name, vb->name) || 0 != strcmp(va->type, vb->type) ) return 0;
+    if( va != vb ) return 0;
+    for( fa = a->dataflow, fb = b->dataflow; NULL != fa && NULL != fb; fa = fa->next, fb = fb->next )
+        if( 0 != strcmp(fa->varname, fb->varname) || fa->flow_flags != fb->flow_flags ) return 0;
+    return fa == fb;
 }
 
 void jdf_append_interfaces(jdf_t *jdf, jdf_interface_t *ifaces, const char *header)
 {
-    jdf_interface_t *iface, **last = &jdf->interfaces;
+    jdf_interface_t *iface, *next, **last = &jdf->interfaces;
 
     while( NULL != *last ) last = &(*last)->next;
-    *last = ifaces;
-    for( iface = ifaces; NULL != iface; iface = iface->next ) {
+    for( iface = ifaces; NULL != iface; iface = next ) {
         jdf_interface_t *other;
+        next = iface->next;
+        iface->next = NULL;
         iface->header = (NULL == header) ? NULL : strdup(header);
-        for( other = jdf->interfaces; other != iface; other = other->next )
-            if( 0 == strcmp(other->name, iface->name) ) {
-                jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s is declared again (previous declaration in %s)\n",
-                          iface->name, (NULL == other->header) ? "this file" : other->header);
-                exit(1);
-            }
+        for( other = jdf->interfaces; NULL != other; other = other->next )
+            if( 0 == strcmp(other->name, iface->name) ) break;
+        if( NULL == other ) {
+            *last = iface;
+            last = &iface->next;
+            continue;
+        }
+        /* Two interfaces can become the same in a precision, as ZHERK and
+         * ZSYRK both become DSYRK: keep the first of identical declarations */
+        if( !jdf_interface_same(other, iface) ) {
+            jdf_fatal(JDF_OBJECT_LINENO(iface), "Interface %s is declared again, differently (previous declaration in %s)\n",
+                      iface->name, (NULL == other->header) ? "this file" : other->header);
+            exit(1);
+        }
     }
 }
 
 int jdf_function_bind_interface(jdf_t *jdf, jdf_function_entry_t *f)
 {
-    jdf_expr_t *implements = jdf_find_property(f->properties, JDF_PROP_IMPLEMENTS, NULL);
+    jdf_def_list_t *implements_def = NULL;
+    jdf_expr_t *implements = jdf_find_property(f->properties, JDF_PROP_IMPLEMENTS, &implements_def);
     jdf_interface_t *iface;
-    jdf_param_list_t *param, *iparam;
+    jdf_param_list_t *iparam;
     jdf_variable_list_t *local;
-    jdf_name_list_t *ilocal;
     jdf_interface_value_t *ivalue;
-    jdf_def_list_t *value, *value2;
+    jdf_def_list_t *value, *value2, *bound = NULL, **last_bound = &bound;
     jdf_dataflow_t *flow, *iflow;
+    jdf_expr_t *arg;
     int lineno = JDF_OBJECT_LINENO(f->parameters);
-    int rc = 0;
+    int nb_args = 0, nb_params = 0, rc = 0;
 
     if( NULL == implements ) {
         if( NULL != f->values ) {
@@ -395,35 +407,63 @@ int jdf_function_bind_interface(jdf_t *jdf, jdf_function_entry_t *f)
     }
     f->interface = iface;
 
-    /* The parameters: the same names, in the same order */
-    for( param = f->parameters, iparam = iface->parameters;
-         (NULL != param) && (NULL != iparam);
-         param = param->next, iparam = iparam->next )
-        if( 0 != strcmp(param->name, iparam->name) ) break;
-    if( (NULL != param) || (NULL != iparam) ) {
+    /* The parameters: bound to the locals listed in implements = I(...), in
+     * the order of the interface, or to the locals of the same names */
+    for( iparam = iface->parameters; NULL != iparam; iparam = iparam->next ) nb_params++;
+    for( arg = implements_def->args; NULL != arg; arg = arg->next ) nb_args++;
+    if( (NULL != implements_def->args) && (nb_args != nb_params) ) {
         string_arena_t *sa = string_arena_new(64);
         for( iparam = iface->parameters; NULL != iparam; iparam = iparam->next )
             string_arena_add_string(sa, "%s%s", iparam->name, (NULL != iparam->next) ? ", " : "");
-        jdf_fatal(lineno, "%s implements %s: its parameters must be (%s), in this order\n",
-                  f->fname, iface->name, string_arena_get_string(sa));
+        jdf_fatal(lineno, "%s implements %s(%s) with %d locals instead of %d\n",
+                  f->fname, iface->name, string_arena_get_string(sa), nb_args, nb_params);
         string_arena_free(sa);
-        rc = -1;
+        return -1;
     }
-
-    /* The locals of the interface come first, in its order */
-    for( local = f->locals, ilocal = iface->locals;
-         (NULL != local) && (NULL != ilocal);
-         local = local->next, ilocal = ilocal->next )
-        if( 0 != strcmp(local->name, ilocal->name) ) break;
-    if( NULL != ilocal ) {
-        string_arena_t *sa = string_arena_new(64);
-        for( ilocal = iface->locals; NULL != ilocal; ilocal = ilocal->next )
-            string_arena_add_string(sa, "%s%s", ilocal->name, (NULL != ilocal->next) ? ", " : "");
-        jdf_fatal(lineno, "%s implements %s: it must define the locals %s first, in this order\n",
-                  f->fname, iface->name, string_arena_get_string(sa));
-        string_arena_free(sa);
-        rc = -1;
+    for( iparam = iface->parameters, arg = implements_def->args; NULL != iparam;
+         iparam = iparam->next, arg = (NULL == arg) ? NULL : arg->next ) {
+        const char *name = iparam->name;
+        if( NULL != arg ) {
+            if( JDF_VAR != arg->op ) {
+                jdf_fatal(lineno, "%s implements %s: parameter %s is bound to an expression;"
+                          " bind it to a local of %s\n", f->fname, iface->name, iparam->name, f->fname);
+                rc = -1;
+                continue;
+            }
+            name = arg->jdf_var;
+        }
+        for( local = f->locals; (NULL != local) && strcmp(local->name, name); local = local->next ) /* nothing */;
+        if( NULL == local ) {
+            if( NULL != arg )
+                jdf_fatal(lineno, "%s implements %s: it has no local %s to bind to parameter %s\n",
+                          f->fname, iface->name, name, iparam->name);
+            else
+                jdf_fatal(lineno, "%s implements %s but has no local %s: bind the parameters of %s"
+                          " to its locals with implements = %s(...)\n",
+                          f->fname, iface->name, name, iface->name, iface->name);
+            rc = -1;
+            continue;
+        }
+        for( value = f->values; NULL != value; value = value->next )
+            if( 0 == strcmp(value->name, iparam->name) ) {
+                jdf_fatal(JDF_OBJECT_LINENO(value), "%s defines @%s, a parameter of %s: bind it in implements\n",
+                          f->fname, value->name, iface->name);
+                rc = -1;
+            }
+        value = (jdf_def_list_t*)calloc(1, sizeof(jdf_def_list_t));
+        JDF_OBJECT_LINENO(value) = lineno;
+        value->name = strdup(iparam->name);
+        value->expr = (jdf_expr_t*)calloc(1, sizeof(jdf_expr_t));
+        JDF_OBJECT_LINENO(value->expr) = lineno;
+        value->expr->op = JDF_STRING;
+        value->expr->jdf_var = strdup(name);
+        *last_bound = value;
+        last_bound = &value->next;
     }
+    if( rc < 0 )
+        return rc;
+    *last_bound = f->values;
+    f->values = bound;
 
     /* Each value defined once, and nothing else */
     for( value = f->values; NULL != value; value = value->next ) {

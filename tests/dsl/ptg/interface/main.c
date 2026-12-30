@@ -23,7 +23,8 @@ static parsec_hook_return_t fill_cpu(parsec_execution_stream_t *es, parsec_task_
     double *y = (double *)Y;
 
     (void)es;
-    if( this_task->locals->m.value != exec->task->locals[PARSEC_FILL_LOCAL_M].value ||
+    /* m is the row of the tile of the task, whatever its name in the class */
+    if( m != (int)_f_Y->original->key ||
         _f_Y != exec->task->data[PARSEC_FILL_FLOW_Y].data_out ) {
         return PARSEC_HOOK_RETURN_ERROR;
     }
@@ -40,9 +41,9 @@ static parsec_hook_return_t axpy_cpu(parsec_execution_stream_t *es, parsec_task_
     double *y = (double *)Y;
 
     (void)es;
-    /* the locals k then m, the flows Y then X, whatever the order in the class */
-    if( k != exec->task->locals[PARSEC_AXPY_LOCAL_K].value ||
-        m != exec->task->locals[PARSEC_AXPY_LOCAL_M].value ||
+    /* m the row of the tiles and k the step, the flows Y then X, whatever
+     * the names and the order in the class */
+    if( m != (int)_f_X->original->key || k < 0 || k >= V->nb_steps ||
         _f_Y != exec->task->data[PARSEC_AXPY_FLOW_Y].data_out ||
         _f_X != exec->task->data[PARSEC_AXPY_FLOW_X].data_out ) {
         return PARSEC_HOOK_RETURN_ERROR;

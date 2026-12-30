@@ -178,17 +178,17 @@ WHITE         [\f\t\v ]
                           interface_file_announced = 1;
                           return INTERFACE_FILE;
                       }
-<INITIAL>^{WHITE}*include{WHITE}+\"[^\"\n\r]+\" {
+<INITIAL>^{WHITE}*"#"{WHITE}*include{WHITE}+\"[^\"\n\r]+\" {
                           char *name = strchr(yytext, '"') + 1, *path = NULL;
                           FILE *file;
 
                           name[strlen(name)-1] = '\0';
                           if( MAX_INCLUDE_DEPTH == include_depth ) {
-                              jdf_fatal(current_lineno, "include \"%s\": too many nested include directives\n", name);
+                              jdf_fatal(current_lineno, "#include \"%s\": too many nested include directives\n", name);
                               exit(1);
                           }
                           if( NULL == (file = open_included_file(name, &path)) ) {
-                              jdf_fatal(current_lineno, "include \"%s\": file not found next to %s or in the --include-dir directories\n",
+                              jdf_fatal(current_lineno, "#include \"%s\": file not found next to %s or in the --include-dir directories\n",
                                         name, yyfilename);
                               exit(1);
                           }
@@ -275,6 +275,14 @@ extern{WHITE}+\"[^\"]+\"{WHITE}+\%\{{WHITE}*[\r\n]+([^\%]|(\%[^\}]))*\%\}       
                           ECHO; return EXTERN_DECL;
                       }
 SIMCOST               { ECHO; return SIMCOST; }
+<INITIAL>INTERFACE    {
+                          /* a keyword in an interface file only */
+                          if( (0 < include_depth) || JDF_COMPILER_GLOBAL_ARGS.interface ) {
+                              ECHO; return INTERFACE;
+                          }
+                          YYLVAL(string) = strdup(yytext);
+                          ECHO; return VAR;
+                      }
 <*>"/*"               { YY_PUSH_STATE(comment);                            }
 <comment>[^*\n\r]*    {  /* Eat up non '*'s */                             }
 <comment>"*"+[^*/\n\r]* {  /* Eat '*'s not followed by a '/' */            }

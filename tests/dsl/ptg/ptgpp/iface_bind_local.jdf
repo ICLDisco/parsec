@@ -1,0 +1,13 @@
+/* implements binds a parameter to a name that is not a local */
+#include "iface_fail.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+swap(i, j) [implements = SWAP(i, x)]
+i = 0 .. descA->mt-1
+j = 0 .. descA->nt-1
+: descA(i, j)
+@len = descA->mb
+READ A <- descA(i, j)
+RW   B <- descA(i, j)
+       -> descA(i, j)

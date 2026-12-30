@@ -1,6 +1,5 @@
 /* The interface the iface_*.jdf must-fail tests implement wrongly */
-SWAP(m, n)
-  locals n, m
+INTERFACE SWAP(m, n)
   int len
 READ A
 RW   B

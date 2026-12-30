@@ -10,8 +10,10 @@ extern "C" %{
 #include "parsec/data_dist/matrix/matrix.h"
 %}
 
-include "fill.jdfi"
-include "axpy.jdfi"
+#include "fill.jdfi"
+#include "axpy.jdfi"
+/* identical declarations of an interface are kept once */
+#include "fill.jdfi"
 
 descX  [type = "parsec_tiled_matrix_t*"]
 descY  [type = "parsec_tiled_matrix_t*" aligned = descX]
@@ -39,6 +41,7 @@ m = 0 .. descY->mt-1
 : descY(m, 0)
 
 @n      = descY->mb * descY->nb
+@nb_steps = KT
 @alpha  = inline_c %{ return 0.5 * (k + 1); %}
 @ncalls = ncalls + 1
 

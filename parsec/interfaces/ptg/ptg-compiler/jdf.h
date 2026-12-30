@@ -118,7 +118,7 @@ typedef struct jdf_compiler_global_args {
     struct jdf_name_list *ignore_properties; /**< Properties to ignore */
     int   termdet; /**< What termination detection to use (one of TERMDET_*) */
     int   interface;  /**< The input is an interface file: only generate its header */
-    struct jdf_name_list *include_dirs; /**< Where to look for the files of the include directives */
+    struct jdf_name_list *include_dirs; /**< Where to look for the files of the #include directives */
 } jdf_compiler_global_args_t;
 extern jdf_compiler_global_args_t JDF_COMPILER_GLOBAL_ARGS;
 
@@ -267,13 +267,12 @@ typedef struct jdf_interface_value {
 
 /**
  * A task interface, declared in an interface file:
- *   NAME(param, ...)
- *     locals name, ...      (optional: the parameters in order by default)
+ *   INTERFACE NAME(param, ...)
  *     type value, ...
  *   READ|RW|WRITE flow
- * The task classes that implement it have the same parameters, define its
- * locals first and in its order, define all its values, and have its flows,
- * with the same names and accesses.
+ * The task classes that implement it bind its parameters to their locals,
+ * define all its values, and have its flows, with the same names and
+ * accesses. The parameters lead its values, as int.
  */
 typedef struct jdf_interface {
     struct jdf_object_t         super;
@@ -281,36 +280,37 @@ typedef struct jdf_interface {
     char                       *name;
     char                       *header;      /**< The header generated from the interface file */
     struct jdf_param_list      *parameters;
-    struct jdf_name_list       *locals;
-    struct jdf_interface_value *values;
+    struct jdf_interface_value *values;      /**< The parameters, then the declared values */
     struct jdf_dataflow        *dataflow;    /**< Names and accesses only; flow_index is the index of
                                               *   the flow in the tasks of the implementing classes */
-    int                         nb_locals;
     int                         nb_flows;
 } jdf_interface_t;
 
 jdf_interface_t *jdf_find_interface(const jdf_t *jdf, const char *name);
 
 /**
- * Check an interface as it is declared: its locals (the parameters by
- * default) include every parameter once, its names are unique, it has data
- * flows only. Index its flows: the ones it can write first, then the ones it
- * only reads, each in their order of declaration.
+ * Check an interface as it is declared: its names are unique and it has data
+ * flows only. Put its parameters first in its values, as int. Index its
+ * flows: the ones it can write first, then the ones it only reads, each in
+ * their order of declaration.
  */
 int jdf_interface_check(jdf_interface_t *iface);
 
 /**
  * Add interfaces to the JDF, with the header generated from their file
- * (NULL when the input is the interface file itself).
+ * (NULL when the input is the interface file itself). An interface declared
+ * again identically is dropped, one declared again differently is an error.
  */
 void jdf_append_interfaces(jdf_t *jdf, jdf_interface_t *ifaces, const char *header);
 
 /**
- * Find the interface a task class implements ([implements = NAME]) and check
- * the class against it: same parameters, its locals defined first and in its
- * order, each of its values defined once, its flows with the same names and
- * accesses (extra flows are CTL only). Called before jdf_flatten_function,
- * which then puts the flows where the interface puts them.
+ * Find the interface a task class implements ([implements = NAME(local, ...)])
+ * and check the class against it: the locals bound to the parameters of the
+ * interface (the locals of the same names without a list), each of its values
+ * defined once, its flows with the same names and accesses (extra flows are
+ * CTL only). The bound locals become the values of the parameters. Called
+ * before jdf_flatten_function, which then puts the flows where the interface
+ * puts them.
  */
 int jdf_function_bind_interface(jdf_t *jdf, jdf_function_entry_t *f);
 
@@ -354,6 +354,7 @@ typedef struct jdf_def_list {
     char                *name;
     struct jdf_expr     *expr;
     struct jdf_def_list *properties;
+    struct jdf_expr     *args;        /**< name = expr(args): the arguments, as in implements = ZGEMM(m, n, k) */
 } jdf_def_list_t;
 
 typedef struct jdf_dataflow jdf_dataflow_t;

@@ -1,5 +1,5 @@
 /* A flow of the interface is missing, and a data flow is added */
-include "iface_fail.jdfi"
+#include "iface_fail.jdfi"
 
 descA [type = "parsec_tiled_matrix_t*"]
 

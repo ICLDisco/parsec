@@ -8776,7 +8776,7 @@ int jdf2c_interface(const char *output_h, const jdf_t *jdf)
     const jdf_external_entry_t *code;
     const jdf_interface_t *iface;
     const jdf_interface_value_t *value;
-    const jdf_name_list_t *local;
+    const jdf_param_list_t *param;
     const jdf_dataflow_t *flow;
     const char *base;
     char *guard, *upper;
@@ -8814,12 +8814,6 @@ int jdf2c_interface(const char *output_h, const jdf_t *jdf)
             houtput("    char unused;\n");
         houtput("} parsec_%s_values_t;\n\n", iface->name);
 
-        houtput("#define PARSEC_%s_NB_LOCALS %d\n", iface->name, iface->nb_locals);
-        for( index = 0, local = iface->locals; NULL != local; local = local->next, index++ ) {
-            upper = strdup_upper(local->name);
-            houtput("#define PARSEC_%s_LOCAL_%s %d\n", iface->name, upper, index);
-            free(upper);
-        }
         houtput("#define PARSEC_%s_NB_FLOWS %d\n", iface->name, iface->nb_flows);
         for( index = 0; index < iface->nb_flows; index++ ) {
             for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
@@ -8828,11 +8822,7 @@ int jdf2c_interface(const char *output_h, const jdf_t *jdf)
             free(upper);
         }
 
-        houtput("\ntypedef struct parsec_%s_assignment_s {\n", iface->name);
-        for( local = iface->locals; NULL != local; local = local->next )
-            houtput("    parsec_assignment_t %s;\n", local->name);
-        houtput("} parsec_%s_assignment_t;\n\n", iface->name);
-        houtput("typedef struct parsec_%s_data_s {\n", iface->name);
+        houtput("\ntypedef struct parsec_%s_data_s {\n", iface->name);
         for( index = 0; index < iface->nb_flows; index++ ) {
             for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
             houtput("    parsec_data_pair_t _f_%s;\n", flow->varname);
@@ -8846,22 +8836,21 @@ int jdf2c_interface(const char *output_h, const jdf_t *jdf)
                 "#if defined(PARSEC_PROF_TRACE)\n"
                 "    parsec_task_prof_info_t prof_info;\n"
                 "#endif /* defined(PARSEC_PROF_TRACE) */\n"
-                "    parsec_%s_assignment_t *locals;\n"
+                "    parsec_assignment_t *locals;\n"
                 "#if defined(PARSEC_SIM)\n"
                 "    int                        sim_exec_date;\n"
                 "#endif\n"
                 "    parsec_%s_data_t *data;\n"
                 "    parsec_%s_values_t values;\n"
                 "} parsec_%s_task_t;\n\n",
-                iface->name, iface->name, iface->name, iface->name, iface->name);
+                iface->name, iface->name, iface->name, iface->name);
 
         houtput("#define PARSEC_%s_ARGS(EXEC) \\\n"
                 "  parsec_%s_task_t *this_task = (parsec_%s_task_t *)(EXEC)->task; \\\n",
                 iface->name, iface->name, iface->name);
-        for( local = iface->locals; NULL != local; local = local->next )
-            houtput("  const int %s = this_task->locals->%s.value; (void)%s; \\\n",
-                    local->name, local->name, local->name);
         houtput("  const parsec_%s_values_t *V = &this_task->values; (void)V; \\\n", iface->name);
+        for( param = iface->parameters; NULL != param; param = param->next )
+            houtput("  const int %s = V->%s; (void)%s; \\\n", param->name, param->name, param->name);
         for( index = 0; index < iface->nb_flows; index++ ) {
             for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
             houtput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_out; (void)_f_%s; \\\n"

@@ -6,7 +6,7 @@ extern "C" %{
  */
 %}
 
-DSCAL(m, k)
+INTERFACE DSCAL(m, k)
   int    n
   double alpha
 RW A

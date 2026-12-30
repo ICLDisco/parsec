@@ -151,9 +151,11 @@ foreach(_iface_test
     "iface_missing_value|does not define its value len"
     "iface_flow_access|Flow A of swap is RW, but READ in SWAP"
     "iface_flow_name|has no flow A"
-    "iface_params|its parameters must be .m, n., in this order"
-    "iface_locals_order|it must define the locals n, m first, in this order"
-    "iface_locals_param|Interface BAD: its locals must include its parameter n")
+    "iface_bind_count|swap implements SWAP.m, n. with 1 locals instead of 2"
+    "iface_bind_local|swap implements SWAP: it has no local x to bind to parameter n"
+    "iface_bind_names|swap implements SWAP but has no local m: bind the parameters of SWAP"
+    "iface_value_param|swap defines @m, a parameter of SWAP: bind it in implements"
+    "iface_redeclared|Interface SWAP is declared again, differently")
   string(REPLACE "|" ";" _iface_test "${_iface_test}")
   list(GET _iface_test 0 _name)
   list(GET _iface_test 1 _message)
