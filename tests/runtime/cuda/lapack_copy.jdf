@@ -11,7 +11,9 @@ extern "C" %{
  * llm elements apart, and the tiles on the last row and column of the matrix
  * are smaller than mb-by-nb. The matrix gives its collection the functions
  * that move a tile between the host and a device, and the datatype of its
- * device copies, which are contiguous mb-by-nb blocks.
+ * device copies: the rows and columns of the tile, contiguous with a leading
+ * dimension of mb, so that a device copy holds as many elements as the host
+ * copy of its tile.
  *
  * COPY copies each tile of A into the tile of B on the device. Both matrices
  * have a leading dimension larger than their number of rows, and the padding
@@ -60,7 +62,8 @@ BODY [type=CUDA]
 {
     cudaError_t status;
 
-    if( (_f_A->dtt != descA->packed_dtt) || (_f_B->dtt != descB->packed_dtt) ) {
+    if( (_f_A->dtt != parsec_tiled_matrix_device_datatype(descA, m, n)) ||
+        (_f_B->dtt != parsec_tiled_matrix_device_datatype(descB, m, n)) ) {
         __atomic_fetch_add(&wrong_datatype, 1, __ATOMIC_RELAXED);
     }
     status = cudaMemcpyAsync(B, A, descA->bsiz * sizeof(double),
@@ -132,11 +135,23 @@ static int lapack_copy_run(parsec_context_t *parsec, int rank, int M, int N, int
             int rows = ((m + 1) * MB > M) ? M - m * MB : MB;
             int cols = ((n + 1) * NB > N) ? N - n * NB : NB;
             ptrdiff_t lb, extent;
+            int host_size = 0, device_size = 0;
             parsec_datatype_t dtt = data->device_copies[0]->dtt;
+            parsec_datatype_t device_dtt = parsec_tiled_matrix_device_datatype(&descA.super, m, n);
             if( (dtt != parsec_tiled_matrix_tile_datatype(&descA.super, m, n)) ||
                 (PARSEC_SUCCESS != parsec_type_extent(dtt, &lb, &extent)) ||
                 (extent != (ptrdiff_t)(((size_t)(cols - 1) * LD + rows) * sizeof(double))) ) {
                 fprintf(stderr, "%dx%d tiles of %dx%d: the host copy of tile (%d, %d) does not have a datatype of %dx%d\n",
+                        M, N, MB, NB, m, n, rows, cols);
+                errors++;
+            }
+            /* A device copy sent to another process must carry what its host copy holds */
+            if( (PARSEC_SUCCESS != parsec_type_size(dtt, &host_size)) ||
+                (PARSEC_SUCCESS != parsec_type_size(device_dtt, &device_size)) ||
+                (PARSEC_SUCCESS != parsec_type_extent(device_dtt, &lb, &extent)) ||
+                (host_size != device_size) ||
+                (extent != (ptrdiff_t)(((size_t)(cols - 1) * MB + rows) * sizeof(double))) ) {
+                fprintf(stderr, "%dx%d tiles of %dx%d: the device copies of tile (%d, %d) do not have a packed datatype of %dx%d\n",
                         M, N, MB, NB, m, n, rows, cols);
                 errors++;
             }
@@ -177,6 +192,7 @@ int main(int argc, char **argv)
     /* Tiles on the edges of the matrix, then tiles that cover it exactly */
     errors += lapack_copy_run(parsec, rank, 70, 50, 16, 16);
     errors += lapack_copy_run(parsec, rank, 64, 48, 16, 16);
+    errors += lapack_copy_run(parsec, rank, 10, 7, 16, 16);
 
     if( 0 != wrong_datatype ) {
         fprintf(stderr, "%d device copies did not have the datatype of the matrix\n", wrong_datatype);

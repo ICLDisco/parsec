@@ -28,6 +28,11 @@ Unreleased
    their last tile row and column a datatype covering only the rows and
    columns of the tile, returned by `parsec_tiled_matrix_tile_datatype()`,
    instead of `default_dtt`.
+ - Their device copies get the same rows and columns, contiguous with a
+   leading dimension of mb, returned by `parsec_tiled_matrix_device_datatype()`
+   (`packed_dtt`, `packed_bottom_dtt`, `packed_right_dtt`, `packed_corner_dtt`),
+   instead of a full mb-by-nb `packed_dtt`. A device copy sent to another
+   process now carries as many elements as its host copy.
 
 ### Changed
 
