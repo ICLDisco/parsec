@@ -158,8 +158,8 @@ comm_local_reshape(parsec_comm_engine_t *ce, parsec_execution_stream_t *es,
     int rc;
 
     (void)ce; (void)es;
-    if( (PARSEC_SUCCESS != comm_local_datatype_layout(layout_src, &view_src)) ||
-        (PARSEC_SUCCESS != comm_local_datatype_layout(layout_dst, &view_dst)) ) {
+    if( (PARSEC_SUCCESS != comm_local_datatype_layout(parsec_datatype_backend(layout_src), &view_src)) ||
+        (PARSEC_SUCCESS != comm_local_datatype_layout(parsec_datatype_backend(layout_dst), &view_dst)) ) {
         parsec_debug_verbose(1, parsec_debug_output,
                              "LOCAL COMM: cannot reshape between datatypes 0x%" PRIxPTR " and 0x%" PRIxPTR
                              ", at least one is not a datatype of this engine",
@@ -177,7 +177,7 @@ comm_local_pack_size(parsec_comm_engine_t *ce, int incount, parsec_datatype_t ty
     parsec_comm_local_layout_t layout;
 
     (void)ce;
-    if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ) {
+    if( PARSEC_SUCCESS != comm_local_datatype_layout(parsec_datatype_backend(type), &layout) ) {
         return PARSEC_ERR_BAD_PARAM;
     }
     *size = incount * layout.size;
@@ -192,14 +192,14 @@ comm_local_pack(parsec_comm_engine_t *ce, void *inbuf, int incount, parsec_datat
     int rc;
 
     (void)ce;
-    if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ) {
+    if( PARSEC_SUCCESS != comm_local_datatype_layout(parsec_datatype_backend(type), &layout) ) {
         return PARSEC_ERR_BAD_PARAM;
     }
     if( (int64_t)*position + (int64_t)incount * layout.size > outsize ) {
         return comm_local_truncated("pack", (uint64_t)((int64_t)*position + (int64_t)incount * layout.size),
                                     (uint64_t)outsize);
     }
-    comm_local_datatype_layout(PARSEC_DATATYPE_PACKED, &dense);
+    comm_local_datatype_layout(PARSEC_DATATYPE_BACKEND_PACKED, &dense);
     rc = comm_local_copy((char *)outbuf + *position, &dense, (uint64_t)incount * layout.size,
                          inbuf, &layout, (uint64_t)incount);
     if( PARSEC_SUCCESS == rc ) {
@@ -216,14 +216,14 @@ comm_local_unpack(parsec_comm_engine_t *ce, void *inbuf, int insize, int *positi
     int rc;
 
     (void)ce;
-    if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ) {
+    if( PARSEC_SUCCESS != comm_local_datatype_layout(parsec_datatype_backend(type), &layout) ) {
         return PARSEC_ERR_BAD_PARAM;
     }
     if( (int64_t)*position + (int64_t)outcount * layout.size > insize ) {
         return comm_local_truncated("unpack", (uint64_t)((int64_t)*position + (int64_t)outcount * layout.size),
                                     (uint64_t)insize);
     }
-    comm_local_datatype_layout(PARSEC_DATATYPE_PACKED, &dense);
+    comm_local_datatype_layout(PARSEC_DATATYPE_BACKEND_PACKED, &dense);
     rc = comm_local_copy(outbuf, &layout, (uint64_t)outcount,
                          (char *)inbuf + *position, &dense, (uint64_t)outcount * layout.size);
     if( PARSEC_SUCCESS == rc ) {

@@ -19,10 +19,10 @@
  * all a copy between two layouts needs: walk the segments of the source and of
  * the destination in step, and move the bytes both agree on.
  *
- * Handles: the predefined types are the small integers of datatype.h, and
- * PARSEC_DATATYPE_PACKED is one more of them, one byte long. A derived type is
- * the address of a parsec_comm_local_type_t, far from any predefined value.
- * PARSEC_DATATYPE_NULL is zero.
+ * Handles: the predefined types are the small integers of datatype_module.h,
+ * and PARSEC_DATATYPE_BACKEND_PACKED is one more of them, one byte long. A
+ * derived type is the address of a parsec_comm_local_type_t, far from any
+ * predefined value. PARSEC_DATATYPE_BACKEND_NULL is zero.
  *
  * Extents follow MPI. The extent of a type is the distance from its lower to
  * its upper bound, and unless the bounds were set by hand (a resized type, or
@@ -48,23 +48,23 @@ typedef struct parsec_comm_local_type_s {
 } parsec_comm_local_type_t;
 
 static int
-comm_local_predefined_size(parsec_datatype_t type)
+comm_local_predefined_size(parsec_datatype_backend_t type)
 {
     switch( type ) {
-    case parsec_datatype_int_t:            return (int)sizeof(int);
-    case parsec_datatype_int8_t:           return (int)sizeof(int8_t);
-    case parsec_datatype_int16_t:          return (int)sizeof(int16_t);
-    case parsec_datatype_int32_t:          return (int)sizeof(int32_t);
-    case parsec_datatype_int64_t:          return (int)sizeof(int64_t);
-    case parsec_datatype_uint8_t:          return (int)sizeof(uint8_t);
-    case parsec_datatype_uint16_t:         return (int)sizeof(uint16_t);
-    case parsec_datatype_uint32_t:         return (int)sizeof(uint32_t);
-    case parsec_datatype_uint64_t:         return (int)sizeof(uint64_t);
-    case parsec_datatype_float_t:          return (int)sizeof(float);
-    case parsec_datatype_double_t:         return (int)sizeof(double);
-    case parsec_datatype_long_double_t:    return (int)sizeof(long double);
-    case parsec_datatype_complex_t:        return (int)(2 * sizeof(float));
-    case parsec_datatype_double_complex_t: return (int)(2 * sizeof(double));
+    case PARSEC_DATATYPE_BACKEND_INT:            return (int)sizeof(int);
+    case PARSEC_DATATYPE_BACKEND_INT8:           return (int)sizeof(int8_t);
+    case PARSEC_DATATYPE_BACKEND_INT16:          return (int)sizeof(int16_t);
+    case PARSEC_DATATYPE_BACKEND_INT32:          return (int)sizeof(int32_t);
+    case PARSEC_DATATYPE_BACKEND_INT64:          return (int)sizeof(int64_t);
+    case PARSEC_DATATYPE_BACKEND_UINT8:          return (int)sizeof(uint8_t);
+    case PARSEC_DATATYPE_BACKEND_UINT16:         return (int)sizeof(uint16_t);
+    case PARSEC_DATATYPE_BACKEND_UINT32:         return (int)sizeof(uint32_t);
+    case PARSEC_DATATYPE_BACKEND_UINT64:         return (int)sizeof(uint64_t);
+    case PARSEC_DATATYPE_BACKEND_FLOAT:          return (int)sizeof(float);
+    case PARSEC_DATATYPE_BACKEND_DOUBLE:         return (int)sizeof(double);
+    case PARSEC_DATATYPE_BACKEND_LONG_DOUBLE:    return (int)sizeof(long double);
+    case PARSEC_DATATYPE_BACKEND_COMPLEX:        return (int)(2 * sizeof(float));
+    case PARSEC_DATATYPE_BACKEND_DOUBLE_COMPLEX: return (int)(2 * sizeof(double));
     default:                               return 0;
     }
 }
@@ -74,32 +74,32 @@ comm_local_predefined_size(parsec_datatype_t type)
     ((int)offsetof(struct { char padding; ctype member; }, member))
 
 static int
-comm_local_predefined_alignment(parsec_datatype_t type)
+comm_local_predefined_alignment(parsec_datatype_backend_t type)
 {
     switch( type ) {
-    case parsec_datatype_int_t:            return COMM_LOCAL_ALIGNMENT_OF(int);
-    case parsec_datatype_int8_t:           return COMM_LOCAL_ALIGNMENT_OF(int8_t);
-    case parsec_datatype_int16_t:          return COMM_LOCAL_ALIGNMENT_OF(int16_t);
-    case parsec_datatype_int32_t:          return COMM_LOCAL_ALIGNMENT_OF(int32_t);
-    case parsec_datatype_int64_t:          return COMM_LOCAL_ALIGNMENT_OF(int64_t);
-    case parsec_datatype_uint8_t:          return COMM_LOCAL_ALIGNMENT_OF(uint8_t);
-    case parsec_datatype_uint16_t:         return COMM_LOCAL_ALIGNMENT_OF(uint16_t);
-    case parsec_datatype_uint32_t:         return COMM_LOCAL_ALIGNMENT_OF(uint32_t);
-    case parsec_datatype_uint64_t:         return COMM_LOCAL_ALIGNMENT_OF(uint64_t);
-    case parsec_datatype_float_t:          return COMM_LOCAL_ALIGNMENT_OF(float);
-    case parsec_datatype_double_t:         return COMM_LOCAL_ALIGNMENT_OF(double);
-    case parsec_datatype_long_double_t:    return COMM_LOCAL_ALIGNMENT_OF(long double);
-    case parsec_datatype_complex_t:        return COMM_LOCAL_ALIGNMENT_OF(float);
-    case parsec_datatype_double_complex_t: return COMM_LOCAL_ALIGNMENT_OF(double);
+    case PARSEC_DATATYPE_BACKEND_INT:            return COMM_LOCAL_ALIGNMENT_OF(int);
+    case PARSEC_DATATYPE_BACKEND_INT8:           return COMM_LOCAL_ALIGNMENT_OF(int8_t);
+    case PARSEC_DATATYPE_BACKEND_INT16:          return COMM_LOCAL_ALIGNMENT_OF(int16_t);
+    case PARSEC_DATATYPE_BACKEND_INT32:          return COMM_LOCAL_ALIGNMENT_OF(int32_t);
+    case PARSEC_DATATYPE_BACKEND_INT64:          return COMM_LOCAL_ALIGNMENT_OF(int64_t);
+    case PARSEC_DATATYPE_BACKEND_UINT8:          return COMM_LOCAL_ALIGNMENT_OF(uint8_t);
+    case PARSEC_DATATYPE_BACKEND_UINT16:         return COMM_LOCAL_ALIGNMENT_OF(uint16_t);
+    case PARSEC_DATATYPE_BACKEND_UINT32:         return COMM_LOCAL_ALIGNMENT_OF(uint32_t);
+    case PARSEC_DATATYPE_BACKEND_UINT64:         return COMM_LOCAL_ALIGNMENT_OF(uint64_t);
+    case PARSEC_DATATYPE_BACKEND_FLOAT:          return COMM_LOCAL_ALIGNMENT_OF(float);
+    case PARSEC_DATATYPE_BACKEND_DOUBLE:         return COMM_LOCAL_ALIGNMENT_OF(double);
+    case PARSEC_DATATYPE_BACKEND_LONG_DOUBLE:    return COMM_LOCAL_ALIGNMENT_OF(long double);
+    case PARSEC_DATATYPE_BACKEND_COMPLEX:        return COMM_LOCAL_ALIGNMENT_OF(float);
+    case PARSEC_DATATYPE_BACKEND_DOUBLE_COMPLEX: return COMM_LOCAL_ALIGNMENT_OF(double);
     default:                               return 1;  /* PACKED, bytes */
     }
 }
 
 int
-comm_local_datatype_layout(parsec_datatype_t type, parsec_comm_local_layout_t *layout)
+comm_local_datatype_layout(parsec_datatype_backend_t type, parsec_comm_local_layout_t *layout)
 {
     if( (type > 0) && (type <= PARSEC_COMM_LOCAL_LAST_PREDEFINED) ) {
-        int size = (PARSEC_DATATYPE_PACKED == type) ? 1 : comm_local_predefined_size(type);
+        int size = (PARSEC_DATATYPE_BACKEND_PACKED == type) ? 1 : comm_local_predefined_size(type);
         if( 0 == size ) {
             return PARSEC_ERR_BAD_PARAM;
         }
@@ -237,7 +237,7 @@ comm_local_builder_add_elements(comm_local_builder_t *builder,
 }
 
 static int
-comm_local_builder_finish(comm_local_builder_t *builder, parsec_datatype_t *newtype)
+comm_local_builder_finish(comm_local_builder_t *builder, parsec_datatype_backend_t *newtype)
 {
     parsec_comm_local_type_t *derived;
     size_t size = 0;
@@ -275,7 +275,7 @@ comm_local_builder_finish(comm_local_builder_t *builder, parsec_datatype_t *newt
         derived->extent      = 0;
     }
     free(builder->segments);
-    *newtype = (parsec_datatype_t)derived;
+    *newtype = (parsec_datatype_backend_t)derived;
     return PARSEC_SUCCESS;
 }
 
@@ -286,7 +286,7 @@ comm_local_builder_discard(comm_local_builder_t *builder)
 }
 
 static int
-comm_local_datatype_size(parsec_datatype_t type, int *size)
+comm_local_datatype_size(parsec_datatype_backend_t type, int *size)
 {
     parsec_comm_local_layout_t layout;
     int rc = comm_local_datatype_layout(type, &layout);
@@ -295,7 +295,7 @@ comm_local_datatype_size(parsec_datatype_t type, int *size)
 }
 
 static int
-comm_local_datatype_extent(parsec_datatype_t type, ptrdiff_t *lower_bound, ptrdiff_t *extent)
+comm_local_datatype_extent(parsec_datatype_backend_t type, ptrdiff_t *lower_bound, ptrdiff_t *extent)
 {
     parsec_comm_local_layout_t layout;
     int rc = comm_local_datatype_layout(type, &layout);
@@ -315,7 +315,7 @@ comm_local_datatype_extent(parsec_datatype_t type, ptrdiff_t *lower_bound, ptrdi
  * in address order, so look at all of them.
  */
 static int
-comm_local_datatype_true_extent(parsec_datatype_t type, ptrdiff_t *true_lower_bound,
+comm_local_datatype_true_extent(parsec_datatype_backend_t type, ptrdiff_t *true_lower_bound,
                                 ptrdiff_t *true_extent)
 {
     parsec_comm_local_layout_t layout;
@@ -338,7 +338,7 @@ comm_local_datatype_true_extent(parsec_datatype_t type, ptrdiff_t *true_lower_bo
 }
 
 static int
-comm_local_datatype_free(parsec_datatype_t *type)
+comm_local_datatype_free(parsec_datatype_backend_t *type)
 {
     if( *type > PARSEC_COMM_LOCAL_LAST_PREDEFINED ) {
         parsec_comm_local_type_t *derived = (parsec_comm_local_type_t *)*type;
@@ -347,13 +347,13 @@ comm_local_datatype_free(parsec_datatype_t *type)
             free(derived);
         }
     }
-    *type = PARSEC_DATATYPE_NULL;
+    *type = PARSEC_DATATYPE_BACKEND_NULL;
     return PARSEC_SUCCESS;
 }
 
 static int
-comm_local_datatype_create_contiguous(int count, parsec_datatype_t oldtype,
-                                      parsec_datatype_t *newtype)
+comm_local_datatype_create_contiguous(int count, parsec_datatype_backend_t oldtype,
+                                      parsec_datatype_backend_t *newtype)
 {
     comm_local_builder_t builder = { 0 };
     parsec_comm_local_layout_t element;
@@ -376,7 +376,7 @@ comm_local_datatype_create_contiguous(int count, parsec_datatype_t oldtype,
 
 static int
 comm_local_datatype_create_hvector(int count, int blocklength, ptrdiff_t stride,
-                                   parsec_datatype_t oldtype, parsec_datatype_t *newtype)
+                                   parsec_datatype_backend_t oldtype, parsec_datatype_backend_t *newtype)
 {
     comm_local_builder_t builder = { 0 };
     parsec_comm_local_layout_t element;
@@ -402,7 +402,7 @@ comm_local_datatype_create_hvector(int count, int blocklength, ptrdiff_t stride,
 
 static int
 comm_local_datatype_create_vector(int count, int blocklength, int stride,
-                                  parsec_datatype_t oldtype, parsec_datatype_t *newtype)
+                                  parsec_datatype_backend_t oldtype, parsec_datatype_backend_t *newtype)
 {
     ptrdiff_t extent;
     int rc = comm_local_datatype_extent(oldtype, NULL, &extent);
@@ -417,7 +417,7 @@ static int
 comm_local_datatype_create_indexed(int count,
                                    const int array_of_blocklengths[],
                                    const int array_of_displacements[],
-                                   parsec_datatype_t oldtype, parsec_datatype_t *newtype)
+                                   parsec_datatype_backend_t oldtype, parsec_datatype_backend_t *newtype)
 {
     comm_local_builder_t builder = { 0 };
     parsec_comm_local_layout_t element;
@@ -444,7 +444,7 @@ comm_local_datatype_create_indexed(int count,
 static int
 comm_local_datatype_create_indexed_block(int count, int blocklength,
                                          const int array_of_displacements[],
-                                         parsec_datatype_t oldtype, parsec_datatype_t *newtype)
+                                         parsec_datatype_backend_t oldtype, parsec_datatype_backend_t *newtype)
 {
     comm_local_builder_t builder = { 0 };
     parsec_comm_local_layout_t element;
@@ -472,8 +472,8 @@ static int
 comm_local_datatype_create_struct(int count,
                                   const int array_of_blocklengths[],
                                   const ptrdiff_t array_of_displacements[],
-                                  const parsec_datatype_t array_of_types[],
-                                  parsec_datatype_t *newtype)
+                                  const parsec_datatype_backend_t array_of_types[],
+                                  parsec_datatype_backend_t *newtype)
 {
     comm_local_builder_t builder = { 0 };
 
@@ -496,8 +496,8 @@ comm_local_datatype_create_struct(int count,
 }
 
 static int
-comm_local_datatype_create_resized(parsec_datatype_t oldtype, ptrdiff_t lower_bound,
-                                   ptrdiff_t extent, parsec_datatype_t *newtype)
+comm_local_datatype_create_resized(parsec_datatype_backend_t oldtype, ptrdiff_t lower_bound,
+                                   ptrdiff_t extent, parsec_datatype_backend_t *newtype)
 {
     parsec_comm_local_layout_t layout;
     parsec_comm_local_type_t *derived;
@@ -521,12 +521,12 @@ comm_local_datatype_create_resized(parsec_datatype_t oldtype, ptrdiff_t lower_bo
     derived->extent      = extent;
     derived->alignment   = layout.alignment;
     derived->resized     = 1;
-    *newtype = (parsec_datatype_t)derived;
+    *newtype = (parsec_datatype_backend_t)derived;
     return PARSEC_SUCCESS;
 }
 
 static int
-comm_local_datatype_contiguous(parsec_datatype_t type)
+comm_local_datatype_contiguous(parsec_datatype_backend_t type)
 {
     parsec_comm_local_layout_t layout;
 
@@ -545,7 +545,7 @@ comm_local_datatype_contiguous(parsec_datatype_t type)
 /* Adjacent runs are coalesced in typemap order. A single run starting
  * at byte zero covers the element, even if it has a resized extent. */
 static int
-comm_local_datatype_contiguous_in_order(parsec_datatype_t type)
+comm_local_datatype_contiguous_in_order(parsec_datatype_backend_t type)
 {
     parsec_comm_local_layout_t layout;
     if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ) return PARSEC_ERROR;

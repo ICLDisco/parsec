@@ -25,6 +25,7 @@
 #include <mpi-ext.h>
 #endif
 #include "parsec/remote_dep.h"
+#include "parsec/datatype_module.h"
 #include "parsec/class/parsec_hash_table.h"
 #include "parsec/class/dequeue.h"
 #include "parsec/class/list.h"
@@ -393,7 +394,7 @@ mpi_funnelled_append_dynamic_request(mpi_funnelled_dynamic_req_t *item)
     if(item->post_isend) {
         mpi_funnelled_mem_reg_handle_t *ldata = (mpi_funnelled_mem_reg_handle_t *) item->cb.onesided.lreg;
         MPI_Isend((char *)ldata->mem + item->cb.onesided.ldispl, ldata->count,
-                  ldata->datatype, item->cb.onesided.remote, item->cb.onesided.tag, parsec_ce_mpi_comm,
+                  parsec_datatype_backend(ldata->datatype), item->cb.onesided.remote, item->cb.onesided.tag, parsec_ce_mpi_comm,
                   &array_of_requests[slot]);
     } else {
         array_of_requests[slot] = item->request;
@@ -451,7 +452,7 @@ mpi_funnelled_internal_get_am_callback(parsec_comm_engine_t *ce,
 
     if(post_in_static_array) {
         cb = &array_of_callbacks[mpi_funnelled_last_active_req];
-        MPI_Isend(remote_memory_handle->mem, remote_memory_handle->count, remote_memory_handle->datatype,
+        MPI_Isend(remote_memory_handle->mem, remote_memory_handle->count, parsec_datatype_backend(remote_memory_handle->datatype),
                   src, handshake_info->tag, parsec_ce_mpi_comm,
                   &array_of_requests[mpi_funnelled_last_active_req]);
     } else {
@@ -538,7 +539,7 @@ mpi_funnelled_internal_put_am_callback(parsec_comm_engine_t *ce,
         cb = &item->cb;
     }
 
-    MPI_Irecv(remote_memory_handle->mem, remote_memory_handle->count, remote_memory_handle->datatype,
+    MPI_Irecv(remote_memory_handle->mem, remote_memory_handle->count, parsec_datatype_backend(remote_memory_handle->datatype),
               src, handshake_info->tag, parsec_ce_mpi_comm, request);
 
     /* we(the remote side) requested the source to forward us callback data that will be passed
@@ -595,9 +596,9 @@ int parsec_mpi_sendrecv(parsec_comm_engine_t *ce,
                          PARSEC_DATA_COPY_GET_PTR(src) + displ_src, count_src, layout_src,
                          PARSEC_DATA_COPY_GET_PTR(dst) + displ_dst, count_dst, layout_dst);
     rc = MPI_Sendrecv((char*)PARSEC_DATA_COPY_GET_PTR(src) + displ_src,
-                      count_src, layout_src, 0, es->th_id,
+                      count_src, parsec_datatype_backend(layout_src), 0, es->th_id,
                       (char*)PARSEC_DATA_COPY_GET_PTR(dst) + displ_dst,
-                      count_dst, layout_dst, 0, es->th_id,
+                      count_dst, parsec_datatype_backend(layout_dst), 0, es->th_id,
                       parsec_ce_mpi_self_comm, MPI_STATUS_IGNORE);
     (void)ce;
     return (MPI_SUCCESS == rc ? 0 : -1);
@@ -1439,7 +1440,7 @@ mpi_no_thread_put(parsec_comm_engine_t *ce,
     if(post_in_static_array) {
         cb = &array_of_callbacks[mpi_funnelled_last_active_req];
         MPI_Isend((char *)source_memory_handle->mem + ldispl, source_memory_handle->count,
-                  source_memory_handle->datatype, remote, tag, parsec_ce_mpi_comm,
+                  parsec_datatype_backend(source_memory_handle->datatype), remote, tag, parsec_ce_mpi_comm,
                   &array_of_requests[mpi_funnelled_last_active_req]);
     } else {
         item = (mpi_funnelled_dynamic_req_t *)parsec_thread_mempool_allocate(mpi_funnelled_dynamic_req_mempool->thread_mempools);
@@ -1540,7 +1541,7 @@ mpi_no_thread_get(parsec_comm_engine_t *ce,
         cb = &item->cb;
     }
 
-    MPI_Irecv((char*)source_memory_handle->mem + ldispl, source_memory_handle->count, source_memory_handle->datatype,
+    MPI_Irecv((char*)source_memory_handle->mem + ldispl, source_memory_handle->count, parsec_datatype_backend(source_memory_handle->datatype),
               remote, tag, parsec_ce_mpi_comm,
               request);
 
@@ -1895,7 +1896,7 @@ mpi_no_thread_pack(parsec_comm_engine_t *ce,
                    int *positionA)
 {
     (void) ce;
-    return MPI_Pack(inbuf, incount, type, outbuf, outsize, positionA, parsec_ce_mpi_comm);
+    return MPI_Pack(inbuf, incount, parsec_datatype_backend(type), outbuf, outsize, positionA, parsec_ce_mpi_comm);
 
 }
 
@@ -1905,7 +1906,7 @@ mpi_no_thread_pack_size(parsec_comm_engine_t *ce,
                         int* size)
 {
     (void) ce;
-    return MPI_Pack_size(incount, type, parsec_ce_mpi_comm, size);
+    return MPI_Pack_size(incount, parsec_datatype_backend(type), parsec_ce_mpi_comm, size);
 }
 int
 mpi_no_thread_unpack(parsec_comm_engine_t *ce,
@@ -1913,7 +1914,7 @@ mpi_no_thread_unpack(parsec_comm_engine_t *ce,
                      void *outbuf, int outcount, parsec_datatype_t type)
 {
     (void) ce;
-    return MPI_Unpack(inbuf, insize, position, outbuf, outcount, type, parsec_ce_mpi_comm);
+    return MPI_Unpack(inbuf, insize, position, outbuf, outcount, parsec_datatype_backend(type), parsec_ce_mpi_comm);
 }
 
 /* Mechanism to post global synchronization from upper layer */
@@ -2002,7 +2003,7 @@ parsec_mpi_no_thread_node_reduce(parsec_comm_engine_t *ce,
     default: return PARSEC_ERR_BAD_PARAM;
     }
 
-    if( MPI_SUCCESS != MPI_Allreduce(MPI_IN_PLACE, buffer, count, dtt, mpi_op,
+    if( MPI_SUCCESS != MPI_Allreduce(MPI_IN_PLACE, buffer, count, parsec_datatype_backend(dtt), mpi_op,
                                      parsec_ce_mpi_node_comm) ) {
         return PARSEC_ERROR;
     }

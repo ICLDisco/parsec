@@ -281,9 +281,7 @@ extern parsec_execution_stream_t parsec_comm_es;
  * the payload (gigabytes for a short payload into a tile), so their count is
  * converted into arena elements. Byte streams are recognized by their handle,
  * not by asking the datatype backend for their size: a 1-byte type with a larger
- * extent (a resized or strided byte) spans more than one byte per element, and
- * without MPI there is no PACKED type at all (PARSEC_DATATYPE_PACKED is
- * PARSEC_DATATYPE_NULL, which no size query accepts, and which is not a byte stream).
+ * extent (a resized or strided byte) spans more than one byte per element.
  */
 PARSEC_DECLSPEC size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const parsec_dep_layout_t *layout);
 

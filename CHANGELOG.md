@@ -22,6 +22,15 @@ Unreleased
 
  - GPU: worker threads now handle eligible accelerator task completions by
    default. Set `--mca device_shift_completion 0` to restore the previous default.
+ - Datatypes (incompatible): `parsec_datatype_t` is a pointer to a PaRSEC
+   object holding the datatype of the backend and the count of its owners,
+   and no longer an `MPI_Datatype`. `parsec_type_retain()` adds an owner, and
+   `parsec_type_free()` frees the datatype with its last owner; the
+   predefined datatypes (`parsec_datatype_double_t`, ...) are never freed.
+   In MPI builds, `parsec_type_to_mpi()` gives the MPI datatype to hand to
+   MPI, and `parsec_type_from_mpi()` makes a PaRSEC datatype of an MPI one;
+   passing an `MPI_Datatype` where PaRSEC expects a `parsec_datatype_t`, or
+   the reverse, no longer compiles.
 
 ### Deprecated
 

@@ -184,7 +184,7 @@ parsec_tests_allreduce(parsec_context_t *parsec,
 #if defined(PARSEC_HAVE_MPI)
     {
         MPI_Op mpi_op;
-        MPI_Datatype mpi_datatype = datatype;
+        MPI_Datatype mpi_datatype = parsec_type_to_mpi(datatype);
         int mpi_initialized = 0;
         int rc;
 

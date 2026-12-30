@@ -75,7 +75,7 @@ typedef struct parsec_comm_local_layout_s {
  * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if the handle is not a datatype
  *         this backend created or predefines.
  */
-int comm_local_datatype_layout(parsec_datatype_t type,
+int comm_local_datatype_layout(parsec_datatype_backend_t type,
                                parsec_comm_local_layout_t *layout);
 
 END_C_DECLS
