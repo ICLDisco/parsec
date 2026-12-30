@@ -146,7 +146,7 @@ parsec_device_gpu_create_host_mirror(parsec_data_t *original,
      * completes, so it is left announcing no version at all. Invalid is what
      * says it holds nothing, and it is what every reader of a copy has to
      * consult before the version means anything. */
-    cpu_copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+    parsec_data_copy_invalidate(cpu_copy);
     return cpu_copy;
 }
 
@@ -219,7 +219,7 @@ parsec_gpu_register_writer(parsec_gpu_task_t *gpu_task, uint32_t flow_index)
 
     assert(0 == (gpu_task->data_out_writers & (1U << flow_index)));
     gpu_task->data_out_writers |= (1U << flow_index);
-    (void)parsec_atomic_fetch_inc_int32(&copy->writers);
+    parsec_data_copy_join_writers(copy);
 }
 
 /* True if no other task writes the copy anymore, which includes a flow that was not counted. */
@@ -228,7 +228,7 @@ parsec_gpu_unregister_writer(parsec_gpu_task_t *gpu_task, uint32_t flow_index, p
 {
     if( 0 == (gpu_task->data_out_writers & (1U << flow_index)) ) return 1;
     gpu_task->data_out_writers &= ~(1U << flow_index);
-    return 1 == parsec_atomic_fetch_dec_int32(&copy->writers);
+    return parsec_data_copy_leave_writers(copy);
 }
 
 /* Keep the copy bound to a flow alive until the task is completed. Taking it
@@ -841,15 +841,13 @@ void parsec_device_flush_user_copies(parsec_execution_stream_t *es, parsec_taskp
                       parsec_mca_device_is_gpu(index) &&
                       (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state ||
                        copy->version < host->version);
-        if( refresh && data->owner_device == (int)index ) {
+        if( refresh ) {
             /* A pushout can leave a shared device as owner even after the
              * flush advances the host version. Do not skip its stage-in. */
-            data->owner_device = 0;
-        }
-        if( refresh && PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state ) {
+            parsec_data_replace_owner(data, (int)index, 0);
             /* parsec_data_transfer_ownership_to_copy makes a copy the owner
              * without advancing its version, so host writes can overtake it. */
-            copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+            parsec_data_copy_demote(copy);
         }
         parsec_atomic_unlock(&data->lock);
         if( !refresh ) continue;
@@ -1502,7 +1500,7 @@ parsec_device_flow_acquire_data_out(parsec_gpu_task_t *gpu_task, uint32_t flow_i
     if( (NULL == copy) || (0 != (gpu_task->data_out_readers & (1U << flow_index))) )
         return;
     gpu_task->data_out_readers |= (1U << flow_index);
-    (void)parsec_atomic_fetch_inc_int32(&copy->readers);
+    (void)parsec_data_copy_pin(copy);
 }
 
 /**
@@ -1542,7 +1540,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
     parsec_gpu_data_copy_t* temp_loc[MAX_PARAM_COUNT] = { NULL }, *gpu_elem, *lru_gpu_elem;
     parsec_data_t* master, *oldmaster;
     const parsec_flow_t *flow;
-    int data_avail_epoch = 0, copy_readers_update = 0;
+    int data_avail_epoch = 0, lru_elem_claimed = 0;
     /* Reclaiming the memory of a copy somebody else still points at costs a
      * transfer later, when that holder needs the value back. So we only start
      * doing it once a full sweep of the LRU has shown there is no copy left
@@ -1577,7 +1575,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
     parsec_task_snprintf(task_name, MAX_TASK_STRLEN, this_task);
 #endif  /* defined(PARSEC_DEBUG_NOISIER) */
 
-    (void)copy_readers_update; // potentially unused
+    (void)lru_elem_claimed; // potentially unused
 
     /**
      * Parse all the input and output flows of data and ensure all have
@@ -1693,7 +1691,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                              gpu_elem, gpu_task->flow_info[i].flow_span, gpu_elem->super.super.obj_reference_count, master);
         gpu_elem->flags = PARSEC_DATA_FLAG_PARSEC_OWNED | PARSEC_DATA_FLAG_PARSEC_MANAGED;
     malloc_data:
-        copy_readers_update = 0;
+        lru_elem_claimed = 0;
         assert(0 != (gpu_elem->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) );
         gpu_elem->device_private = zone_malloc(gpu_device->memory, gpu_task->flow_info[i].flow_span);
         gpu_elem->arena_chunk = (parsec_arena_chunk_t *)gpu_device->memory;
@@ -1922,7 +1920,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  * avoid altering the copy while they are using it, by protecting the access to the readers
                  * with a cas.
                  */
-                if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
+                if( !parsec_data_copy_try_claim(lru_gpu_elem) ) {
                     assert(0 != lru_gpu_elem->readers);
                     /* we can't use this copy, push it back */
                     parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
@@ -1935,7 +1933,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                     parsec_atomic_unlock( &oldmaster->lock );
                     goto find_another_data;
                 }
-                copy_readers_update = PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL;
+                lru_elem_claimed = 1;
                 if( keep_as_placeholder ) {
                     /* The copy object has to outlive its memory, so it stays
                      * attached to its data. Mark it INVALID, which is what tells
@@ -1944,22 +1942,20 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                      * mirror still agrees.
                      */
                     assert(PARSEC_DATA_COHERENCY_OWNED != lru_gpu_elem->coherency_state);
-                    lru_gpu_elem->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+                    parsec_data_copy_invalidate(lru_gpu_elem);
                     /* Invalid and with nothing in flight is what tells a later
                      * stage in that this copy holds no value and has to be
                      * filled before it can be read, even though it sits on the
                      * device the task is running on.
                      */
-                    lru_gpu_elem->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+                    parsec_data_copy_reset_transfer(lru_gpu_elem);
                     /* Hand the ownership of the value to the host, which is the
                      * only place it lives from now on. Leaving the data naming
                      * this device as the owner would make the next transfer into
                      * this copy look unnecessary, and the copy would be handed to
                      * a task with nothing in it.
                      */
-                    if( gpu_device->super.device_index == oldmaster->owner_device ) {
-                        oldmaster->owner_device = 0;
-                    }
+                    parsec_data_replace_owner(oldmaster, gpu_device->super.device_index, 0);
                     parsec_atomic_wmb();
                     /* The lock of the data stays held until the readers are
                      * handed back, below: the last holder of the copy looks at
@@ -2006,12 +2002,12 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  * has been given a new life by then. Claim it the way the
                  * attached ones are claimed, which also keeps it from being
                  * read while its memory goes. */
-                if( !parsec_atomic_cas_int32(&lru_gpu_elem->readers, 0, -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
+                if( !parsec_data_copy_try_claim(lru_gpu_elem) ) {
                     parsec_list_nolock_push_back(&gpu_device->gpu_mem_lru, &lru_gpu_elem->super);
                     gpu_mem_lru_cycling = (NULL == gpu_mem_lru_cycling) ? lru_gpu_elem : gpu_mem_lru_cycling;  /* update the cycle detector */
                     goto find_another_data;
                 }
-                copy_readers_update = PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL;
+                lru_elem_claimed = 1;
             }
             gpu_device->super.nb_evictions++;
 #if !defined(PARSEC_GPU_ALLOC_PER_TILE)
@@ -2044,8 +2040,8 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
                  * devices from sourcing a transfer out of this copy while we
                  * emptied it, but the copy itself lives on.
                  */
-                parsec_atomic_fetch_add_int32(&lru_gpu_elem->readers, PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
-                copy_readers_update = 0;
+                parsec_data_copy_unclaim(lru_gpu_elem);
+                lru_elem_claimed = 0;
                 if( NULL != oldmaster ) parsec_atomic_unlock( &oldmaster->lock );
                 PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                                      "GPU[%d:%s]:%s: LRU-retrieved GPU copy %p [ref_count %d] left as a placeholder for data %p at version %u",
@@ -2087,8 +2083,8 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
         /* The readers must be manipulated via atomic operations to avoid race conditions
          * with threads that would use them as candidate for updating their own copies.
          */
-        if (copy_readers_update != 0) {
-            parsec_atomic_fetch_add_int32(&gpu_elem->readers, copy_readers_update);
+        if (lru_elem_claimed) {
+            parsec_data_copy_unclaim(gpu_elem);
         }
         /* The data of a copy kept as a placeholder is still locked, see above: let go of it
          * now that the readers are handed back, as the other build does. */
@@ -2100,12 +2096,12 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
          * we will push it back in the release_temp_and_return, otherwise they will become
          * available once properly updated.
          */
-        gpu_elem->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+        parsec_data_copy_invalidate(gpu_elem);
         /* A copy we just gave memory back to keeps the version it was holding
          * when we took it, so that the stage in can tell which value it owes.
          */
         if( !refilling_placeholder ) {
-            gpu_elem->version = UINT_MAX;  /* scrap value for now */
+            parsec_data_copy_set_version(gpu_elem, PARSEC_DATA_COPY_NO_VERSION);  /* scrap value for now */
         }
         PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
                              "GPU[%d:%s]: GPU copy %p [ref_count %d] gets created with version 0",
@@ -2401,7 +2397,7 @@ parsec_gpu_data_copy_acquire_reader(parsec_data_copy_t *copy,
         return 1;
     }
 
-    int readers = parsec_atomic_fetch_inc_int32(&copy->readers);
+    int readers = parsec_data_copy_pin(copy);
     if( readers >= 0 ) {
         parsec_atomic_rmb();
         if( (copy->original == expected_original) &&
@@ -2410,7 +2406,7 @@ parsec_gpu_data_copy_acquire_reader(parsec_data_copy_t *copy,
         }
     }
 
-    parsec_atomic_fetch_add_int32(&copy->readers, -1);
+    (void)parsec_data_copy_unpin(copy);
     return 0;
 }
 
@@ -2518,7 +2514,7 @@ parsec_gpu_data_copy_release_reader(parsec_device_gpu_module_t *gpu_device,
         owner_token = 1;
     }
 
-    readers = parsec_atomic_fetch_sub_int32(&copy->readers, 1) - 1;
+    readers = parsec_data_copy_unpin(copy) - 1;
     /* Both lists hold memory to be reclaimed. A copy the device already
      * emptied has none, and an eviction popping it would free a pointer that
      * is not there. */
@@ -2608,7 +2604,7 @@ int parsec_device_data_copy_pin_reader(parsec_data_copy_t *copy)
          * through the release, which would file an empty copy among the copies
          * that can be reclaimed.
          */
-        parsec_atomic_fetch_add_int32(&copy->readers, -1);
+        (void)parsec_data_copy_unpin(copy);
         return 0;
     }
     return 1;
@@ -2682,7 +2678,7 @@ void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
         /* Judge the count this release left, not the one a later look finds:
          * the moment it reaches zero a writeback may take the mirror, which
          * sets it far below. */
-        int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+        int32_t previous_readers = parsec_data_copy_unpin(copy);
         assert(previous_readers >= 1); (void)previous_readers;
         return;
     }
@@ -2952,7 +2948,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
                  * host since, which leaves it shared. Writing it makes it the
                  * owned one again. */
                 parsec_atomic_lock( &original->lock );
-                candidate->version++;
+                parsec_data_copy_advance_version(candidate);
                 if( PARSEC_DATA_STATUS_UNDER_TRANSFER != candidate->data_transfer_status ) {
                     (void)parsec_data_start_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
                     parsec_data_end_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
@@ -3291,7 +3287,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
         if( source_acquired ) {
             parsec_device_release_transfer_source(gpu_device, candidate);
         }
-        gpu_elem->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+        parsec_data_copy_end_transfer(gpu_elem);
 
         /* A write with no transfer must advance the value already on the
          * device if the application published it after the host version. */
@@ -3303,7 +3299,7 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
         parsec_data_end_transfer_ownership_to_copy(original, gpu_device->super.device_index, (uint8_t)type);
 
         if( (PARSEC_FLOW_ACCESS_WRITE & type) && (gpu_task->task_type != PARSEC_GPU_TASK_TYPE_PREFETCH) ) {
-            gpu_elem->version = candidate->version + 1;
+            parsec_data_copy_take_version(gpu_elem, candidate, 1);
         }
 
         PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream,
@@ -3396,11 +3392,10 @@ parsec_device_data_stage_in( parsec_device_gpu_module_t* gpu_device,
      * For write-only or read-write data, we increment the version number.
      * The copy is still invalid & marked to be under transfer until the transfer_ownership is ended */
     assert((gpu_elem->version != candidate->version) || (gpu_elem->data_transfer_status == PARSEC_DATA_STATUS_NOT_TRANSFER));
-    if( (PARSEC_FLOW_ACCESS_WRITE & type) && (gpu_task->task_type != PARSEC_GPU_TASK_TYPE_PREFETCH) )
-        gpu_elem->version = candidate->version + 1;
-    else
-        gpu_elem->version = candidate->version;
-    gpu_elem->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+    parsec_data_copy_take_version(gpu_elem, candidate,
+                                  (PARSEC_FLOW_ACCESS_WRITE & type) &&
+                                  (gpu_task->task_type != PARSEC_GPU_TASK_TYPE_PREFETCH));
+    parsec_data_copy_begin_transfer(gpu_elem);
 #if defined(PARSEC_DEBUG_NOISIER)
     if( parsec_device_audit_stage_in ) {
         parsec_device_gpu_audit_source(gpu_device, flow, gpu_task, original, &snapshot,
@@ -4510,7 +4505,7 @@ parsec_device_callback_complete_push(parsec_device_gpu_module_t   *gpu_device,
         if(PARSEC_DATA_STATUS_UNDER_TRANSFER == task->data[i].data_out->data_transfer_status ) {
             /* only the task who did the PUSH can modify the status */
             parsec_atomic_lock(&task->data[i].data_out->original->lock);
-            task->data[i].data_out->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+            parsec_data_copy_end_transfer(task->data[i].data_out);
             /* A completed input transfer makes this device copy usable even if
              * no GPU memory was freed. Wake tasks that previously backed off on
              * UNDER_TRANSFER and cached the old data availability epoch; they
@@ -5365,9 +5360,8 @@ parsec_device_stage_in_failed(parsec_device_gpu_module_t *gpu_device,
         parsec_data_copy_t *gpu_elem = this_task->data[i].data_out;
         parsec_data_t *original = gpu_elem->original;
         parsec_atomic_lock(&original->lock);
-        gpu_elem->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-        gpu_elem->version = UINT_MAX;  /* scrap value */
-        gpu_elem->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+        parsec_data_copy_discard_value(gpu_elem);
+        parsec_data_copy_reset_transfer(gpu_elem);
         parsec_atomic_unlock(&original->lock);
     }
     gpu_task->last_status = PARSEC_HOOK_RETURN_ERROR;
@@ -5929,9 +5923,7 @@ parsec_device_pushout_release_mirrors(const parsec_gpu_task_t *gpu_task, uint32_
 {
     for( uint32_t i = 0; i < gpu_task->nb_flows; i++ ) {
         if( 0 == (mask & (1U << i)) ) continue;
-        (void)parsec_atomic_fetch_add_int32(
-                  &gpu_task->ec->data[i].data_out->original->device_copies[0]->readers,
-                  PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+        parsec_data_copy_unclaim(gpu_task->ec->data[i].data_out->original->device_copies[0]);
     }
 }
 
@@ -5983,7 +5975,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
                 goto release_and_return_error;
             }
             assert(cpu_copy->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER);
-            cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+            parsec_data_copy_begin_transfer(cpu_copy);
             parsec_atomic_unlock(&original->lock);
             assert(i < MAX_PARAM_COUNT);
             /* Sanity check: MAX_PARAM_COUNT may be increased to accommodate more parameters,
@@ -6063,8 +6055,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
         /* A mirror this pop has yet to create is out of everybody's reach, so
          * it is taken where it is made instead. */
         if( NULL == busy_cpu_copy ) continue;
-        if( parsec_atomic_cas_int32(&busy_cpu_copy->readers, 0,
-                                    -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) ) {
+        if( parsec_data_copy_try_claim(busy_cpu_copy) ) {
             claimed_mirrors |= (1U << i);
             continue;
         }
@@ -6172,8 +6163,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
                 if( 0 == (claimed_mirrors & (1U << i)) ) {
                     /* There was no mirror to take when this pop started, so the
                      * one we just made is still out of everybody's reach. */
-                    int taken = parsec_atomic_cas_int32(&cpu_copy->readers, 0,
-                                                        -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+                    int taken = parsec_data_copy_try_claim(cpu_copy);
                     assert(taken); (void)taken;
                     claimed_mirrors |= (1U << i);
                 }
@@ -6213,7 +6203,7 @@ parsec_device_kernel_pop_task( parsec_device_gpu_module_t   *gpu_device,
                 assert(flow->flow_index < MAX_PARAM_COUNT);
                 assert(flow->flow_index < (sizeof(*transfer_mask)*8));
                 *transfer_mask |= (1U << flow->flow_index);
-                cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+                parsec_data_copy_begin_transfer(cpu_copy);
                 pending_bytes += span; /* TODO: not hardcoded, use datatype size */
                 how_many++;
             } else {
@@ -6323,16 +6313,13 @@ parsec_device_kernel_epilog( parsec_device_gpu_module_t *gpu_device,
              * expected to be behind the one they are about to adopt. */
             assert((PARSEC_DATA_COHERENCY_INVALID == cpu_copy->coherency_state) ||
                    (cpu_copy->version < gpu_copy->version));
-            cpu_copy->version = gpu_copy->version;
-            cpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-            gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+            parsec_data_copy_share_value(cpu_copy, gpu_copy);
             assert(PARSEC_DATA_STATUS_UNDER_TRANSFER == cpu_copy->data_transfer_status);
-            cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+            parsec_data_copy_end_transfer(cpu_copy);
             /* The host bytes are final, so the mirror the pop had taken goes
              * back to the readers it was keeping out. */
-            assert(-PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL == cpu_copy->readers);
-            (void)parsec_atomic_fetch_add_int32(&cpu_copy->readers,
-                                                PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            assert(-PARSEC_DATA_COPY_CLAIMED == cpu_copy->readers);
+            parsec_data_copy_unclaim(cpu_copy);
             /* The task keeps reporting the GPU copy, which the successors on a
              * device read from directly. The pushout only makes the host copy
              * current for the ones that need it: a task on the host reverts to
@@ -6431,15 +6418,12 @@ parsec_device_complete_evacuate_task( parsec_device_gpu_module_t *gpu_device,
         original = gpu_copy->original;
         parsec_atomic_lock(&original->lock);
         cpu_copy = original->device_copies[0];
-        (void)parsec_atomic_fetch_dec_int32(&gpu_copy->readers);
-        cpu_copy->version = gpu_copy->version;
-        cpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-        gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-        cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+        (void)parsec_data_copy_unpin(gpu_copy);
+        parsec_data_copy_share_value(cpu_copy, gpu_copy);
+        parsec_data_copy_end_transfer(cpu_copy);
         /* The host bytes are final, so the mirror this transfer had taken goes
          * back to the readers that were kept out of it. */
-        (void)parsec_atomic_fetch_add_int32(&cpu_copy->readers,
-                                            PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+        parsec_data_copy_unclaim(cpu_copy);
 
         if( 0 != (evacuate_task->flow_info[i].flow->flow_flags & PARSEC_FLOW_ACCESS_WRITE) ) {
             /* The mirror is current. An application allocation stays attached
@@ -6535,8 +6519,7 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
          */
         if( NULL == this_task->data[i].data_in ) {
             if( 0 != (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) ) {
-                gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-                gpu_copy->version = UINT_MAX;
+                parsec_data_copy_discard_value(gpu_copy);
             }
             this_task->data[i].data_out = NULL;
             parsec_atomic_unlock(&original->lock);
@@ -6558,10 +6541,10 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
              * be the only current input, in which case the retry can request
              * its write-back just like any other consumer. */
             if( (NULL != evacuation) && (flow->flow_flags & PARSEC_FLOW_ACCESS_READ) ) {
-                gpu_copy->version--;
+                parsec_data_copy_revert_version(gpu_copy);
                 if( (NULL != cpu_copy) && (PARSEC_DATA_COHERENCY_INVALID != cpu_copy->coherency_state) &&
                     (cpu_copy->version == gpu_copy->version) ) {
-                    gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+                    parsec_data_copy_share(gpu_copy);
                 } else if( (NULL != cpu_copy) && (gpu_copy != this_task->data[i].data_in) ) {
                     /* Stage-in made this copy the owner and left the input it
                      * came from shared: only this copy can be written back. */
@@ -6572,9 +6555,9 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
             } else {
                 /* A failed write promises no value. Leave the storage in
                  * place, but do not let ownership bypass the next refill. */
-                gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-                gpu_copy->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
-                if( original->owner_device == gpu_copy->device_index ) original->owner_device = -1;
+                parsec_data_copy_invalidate(gpu_copy);
+                parsec_data_copy_reset_transfer(gpu_copy);
+                parsec_data_replace_owner(original, gpu_copy->device_index, -1);
             }
             if( (NULL != cpu_copy) || (NULL == evacuation) || !(flow->flow_flags & PARSEC_FLOW_ACCESS_READ) ) {
                 this_task->data[i].data_out = cpu_copy;
@@ -6601,14 +6584,13 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
             }
             /* The mirror was just made, so it is still out of everybody's
              * reach; take it for the duration of the transfer. */
-            taken = parsec_atomic_cas_int32(&cpu_copy->readers, 0,
-                                            -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            taken = parsec_data_copy_try_claim(cpu_copy);
             assert(taken); (void)taken;
-            cpu_copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+            parsec_data_copy_begin_transfer(cpu_copy);
             /* The reservation's reader is gone, so count the transfer as one:
              * the copy must survive, and stay off the eviction lists, until it
              * has been read. */
-            (void)parsec_atomic_fetch_inc_int32(&gpu_copy->readers);
+            (void)parsec_data_copy_pin(gpu_copy);
             evacuate_mask |= (1U << i);
             parsec_atomic_unlock(&original->lock);
             continue;
@@ -6632,7 +6614,7 @@ parsec_device_kernel_cleanout( parsec_device_gpu_module_t *gpu_device,
         assert(gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED);
         /* Issue #134 */
         parsec_data_copy_detach(original, gpu_copy, gpu_device->super.device_index);
-        gpu_copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+        parsec_data_copy_share(gpu_copy);
 
         /**
          * Let's lie to the engine by reporting that working version of this

@@ -2911,7 +2911,7 @@ output_data_of_dtd_task(parsec_execution_stream_t *es,
             !parsec_dtd_is_ordering_only((const parsec_dtd_task_class_t *)current_task->super.task_class) &&
             ((PARSEC_INOUT == (flow->op_type & PARSEC_GET_OP_TYPE)) ||
              (PARSEC_OUTPUT == (flow->op_type & PARSEC_GET_OP_TYPE))) ) {
-            written->version++;
+            parsec_data_copy_advance_version(written);
         }
     }
 

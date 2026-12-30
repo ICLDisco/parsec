@@ -127,8 +127,7 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
             int claimed_device_copy = 0;
             if( keep_held_host && !releasable && (NULL == copy->older)
              && ((0 != copy->readers) || (copy->super.super.obj_reference_count > 1)
-                 || !(claimed_device_copy = parsec_atomic_cas_int32(&copy->readers, 0,
-                                                                    -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL))) ) {
+                 || !(claimed_device_copy = parsec_data_copy_try_claim(copy))) ) {
                 /* A copy on an accelerator that somebody still reads, or holds,
                  * must stay attached: whoever holds it dereferences its original
                  * (a reader handing its pin back does so to find the data to
@@ -145,8 +144,7 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
                 /* The device never saw the copy change hands: it frees the memory of what it
                  * finds detached when it gets to it. The claim only had to keep it from
                  * emptying the copy, and dropping the data, from under us while we did. */
-                (void)parsec_atomic_fetch_add_int32(&copy->readers,
-                                                    PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+                parsec_data_copy_unclaim(copy);
             }
             if ( releasable ) {
                 /**
@@ -855,8 +853,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
         if( (copy->super.super.obj_reference_count > 1)
          || (0 != (copy->flags & PARSEC_DATA_FLAG_ORPHAN)) )
             break;
-        if( !parsec_atomic_cas_int32(&copy->readers, 0,
-                                     -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) )
+        if( !parsec_data_copy_try_claim(copy) )
             break;
         /* A copy being filled counts as used, whatever its reader and reference
          * counts say. Whoever started the transfer comes back to it when the
@@ -867,16 +864,14 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
          * one.
          */
         if( PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status ) {
-            parsec_atomic_fetch_add_int32(&copy->readers,
-                                          PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            parsec_data_copy_unclaim(copy);
             break;
         }
     }
     if( claimed != parsec_nb_devices ) {  /* hand back what we had claimed */
         for( uint32_t i = 0; i < claimed; i++) {
             if (NULL == (copy = data->device_copies[i])) continue;
-            parsec_atomic_fetch_add_int32(&copy->readers,
-                                          PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            parsec_data_copy_unclaim(copy);
         }
         goto unlock;
     }
@@ -884,7 +879,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
     for( uint32_t i = 0; i < parsec_nb_devices; i++) {
         if (NULL == (copy = data->device_copies[i])) continue;
         assert(1 == copy->super.super.obj_reference_count &&
-               -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL == copy->readers);
+               -PARSEC_DATA_COPY_CLAIMED == copy->readers);
         copy->flags &= ~PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
         if (parsec_mca_device_is_gpu(copy->device_index) &&

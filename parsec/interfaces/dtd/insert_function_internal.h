@@ -686,7 +686,7 @@ parsec_dtd_data_copy_reader_retain(parsec_data_copy_t *data)
 {
     int32_t previous;
     assert(NULL != data);
-    previous = parsec_atomic_fetch_inc_int32(&data->readers);
+    previous = parsec_data_copy_pin(data);
     assert(previous >= 0);
     return previous + 1;
 }
@@ -696,7 +696,7 @@ parsec_dtd_data_copy_reader_release(parsec_data_copy_t *data)
 {
     int32_t previous;
     assert(NULL != data);
-    previous = parsec_atomic_fetch_dec_int32(&data->readers);
+    previous = parsec_data_copy_unpin(data);
     assert(previous > 0);
     return previous - 1;
 }

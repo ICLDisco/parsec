@@ -5678,7 +5678,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                             spaces, string_arena_get_string(sa), string_arena_get_string(sa2), string_arena_get_string(sa),
                             spaces, flow->varname);
                 }
-                coutput("%s    chunk->original->owner_device = target_device;\n"
+                coutput("%s    parsec_data_set_owner(chunk->original, target_device);\n"
                         "%s    this_task->data._f_%s.data_out = chunk;\n",
                         spaces,
                         spaces, flow->varname);
@@ -5803,7 +5803,7 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
                 spaces, string_arena_get_string(sa_arena), string_arena_get_string(sa_count), string_arena_get_string(sa_datatype),
                 spaces, flow->varname);
     }
-    coutput("%s    chunk->original->owner_device = target_device;\n",
+    coutput("%s    parsec_data_set_owner(chunk->original, target_device);\n",
             spaces);
     coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
             "%s  }\n",
@@ -7123,7 +7123,7 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
                         "      parsec_data_transfer_ownership_to_copy( _f_%s->original, 0 /* device */,\n"
                         "                                           %s);\n"
                         "#endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT) */\n"
-                        "      _f_%s->version++;  /* %s */\n"
+                        "      parsec_data_copy_advance_version(_f_%s);  /* %s */\n"
                         "#if defined(PARSEC_DEBUG_NOISIER)\n"
                         "      char tmp[128];\n"
                         "      PARSEC_DEBUG_VERBOSE(10, parsec_debug_output,\n"

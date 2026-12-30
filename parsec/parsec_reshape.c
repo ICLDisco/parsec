@@ -359,7 +359,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     /* A reshaped copy holds the value of its source in another layout, so it
      * is the same version of it. It lives in a data of its own, so its
      * version is only ever compared with the other copies of that data. */
-    reshape_data->version = dt->data->version;
+    parsec_data_copy_take_version(reshape_data, dt->data, 0);
     parsec_future_set(future, reshape_data);
 }
 

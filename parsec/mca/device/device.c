@@ -75,11 +75,7 @@ int parsec_device_peer_mesh_incomplete = 0;
 
 int parsec_device_host_copy_take_reader(parsec_data_copy_t *copy)
 {
-    int readers = parsec_atomic_fetch_inc_int32(&copy->readers);
-
-    if( readers >= 0 ) return 1;
-    (void)parsec_atomic_fetch_add_int32(&copy->readers, -1);
-    return 0;
+    return parsec_data_copy_try_pin(copy);
 }
 
 #if !defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && !defined(PARSEC_HAVE_DEV_HIP_SUPPORT) && \
@@ -102,7 +98,7 @@ int parsec_device_data_copy_pin_reader(parsec_data_copy_t *copy)
 void parsec_device_data_copy_unpin_reader(parsec_data_copy_t *copy)
 {
     if( NULL == copy ) return;
-    int32_t previous_readers = parsec_atomic_fetch_dec_int32(&copy->readers);
+    int32_t previous_readers = parsec_data_copy_unpin(copy);
     assert(previous_readers >= 1); (void)previous_readers;
 }
 int parsec_device_data_copy_try_pin_reader(parsec_data_copy_t *copy)

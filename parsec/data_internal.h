@@ -21,6 +21,7 @@
 #include "parsec/data.h"
 #include "parsec/class/parsec_future.h"
 #include "parsec/utils/debug.h"
+#include <limits.h>
 
 /**
  * This structure is the keeper of all the information regarding
@@ -125,6 +126,179 @@ static inline int parsec_data_copy_is_placeholder(const parsec_data_copy_t *copy
 {
     return (0 != copy->device_index) && (NULL == copy->device_private) &&
            (NULL != copy->original);
+}
+
+/*
+ * The state of a data copy (version, coherency, transfer status, readers,
+ * writers) and the owner of a data change only through data.c and the
+ * functions below. They are inline: each is the field update it names, with
+ * no test or atomic of its own beyond what the name says.
+ */
+
+/** A copy claimed exclusively has its readers driven this far below zero.
+ *  Whoever wants to read it counts itself in and then looks at what it got: a
+ *  negative count means somebody is emptying or disposing of the copy, and the
+ *  reader steps back out. */
+#define PARSEC_DATA_COPY_CLAIMED 1024
+
+/** The version of a copy that holds no value. */
+#define PARSEC_DATA_COPY_NO_VERSION UINT_MAX
+
+/* Readers. Both return the count before the call. */
+static inline int32_t parsec_data_copy_pin(parsec_data_copy_t *copy)
+{
+    return parsec_atomic_fetch_inc_int32(&copy->readers);
+}
+
+static inline int32_t parsec_data_copy_unpin(parsec_data_copy_t *copy)
+{
+    return parsec_atomic_fetch_dec_int32(&copy->readers);
+}
+
+/** Count a reader, unless the copy is claimed. Return 0 if it is. */
+static inline int parsec_data_copy_try_pin(parsec_data_copy_t *copy)
+{
+    if( parsec_data_copy_pin(copy) >= 0 ) return 1;
+    (void)parsec_data_copy_unpin(copy);
+    return 0;
+}
+
+/** Claim a copy nobody reads. Return 0 if somebody does. */
+static inline int parsec_data_copy_try_claim(parsec_data_copy_t *copy)
+{
+    return parsec_atomic_cas_int32(&copy->readers, 0, -PARSEC_DATA_COPY_CLAIMED);
+}
+
+static inline void parsec_data_copy_unclaim(parsec_data_copy_t *copy)
+{
+    (void)parsec_atomic_fetch_add_int32(&copy->readers, PARSEC_DATA_COPY_CLAIMED);
+}
+
+/* The tasks writing a device copy together. */
+static inline void parsec_data_copy_join_writers(parsec_data_copy_t *copy)
+{
+    (void)parsec_atomic_fetch_inc_int32(&copy->writers);
+}
+
+/** Return 1 to the last writer out. */
+static inline int parsec_data_copy_leave_writers(parsec_data_copy_t *copy)
+{
+    return 1 == parsec_atomic_fetch_dec_int32(&copy->writers);
+}
+
+/* Transfer status. */
+static inline void parsec_data_copy_begin_transfer(parsec_data_copy_t *copy)
+{
+    copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+}
+
+static inline void parsec_data_copy_end_transfer(parsec_data_copy_t *copy)
+{
+    copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+}
+
+/** Nothing is in flight and nothing was brought in. */
+static inline void parsec_data_copy_reset_transfer(parsec_data_copy_t *copy)
+{
+    copy->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+}
+
+/* A message coming into a copy. */
+static inline void parsec_data_copy_begin_receive(parsec_data_copy_t *copy)
+{
+    parsec_data_copy_begin_transfer(copy);
+    copy->flags |= PARSEC_DATA_FLAG_TRANSIT;
+}
+
+static inline void parsec_data_copy_end_receive(parsec_data_copy_t *copy)
+{
+    copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    copy->flags &= ~PARSEC_DATA_FLAG_TRANSIT;
+    parsec_data_copy_end_transfer(copy);
+}
+
+/* Coherency. */
+static inline void parsec_data_copy_share(parsec_data_copy_t *copy)
+{
+    copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+}
+
+/** An owner becomes one of the sharers; other states stay. */
+static inline void parsec_data_copy_demote(parsec_data_copy_t *copy)
+{
+    if( PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state ) {
+        parsec_data_copy_share(copy);
+    }
+}
+
+/** The copy cannot be read; it keeps the version it last held. */
+static inline void parsec_data_copy_invalidate(parsec_data_copy_t *copy)
+{
+    copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+}
+
+/* Versions. */
+static inline void parsec_data_copy_set_version(parsec_data_copy_t *copy, uint32_t version)
+{
+    copy->version = version;
+}
+
+/** The copy holds no value: invalid, and of no version. */
+static inline void parsec_data_copy_discard_value(parsec_data_copy_t *copy)
+{
+    parsec_data_copy_invalidate(copy);
+    parsec_data_copy_set_version(copy, PARSEC_DATA_COPY_NO_VERSION);
+}
+
+/** A newly allocated buffer, at version 0 and holding nothing yet. */
+static inline void parsec_data_copy_reset(parsec_data_copy_t *copy)
+{
+    parsec_data_copy_invalidate(copy);
+    parsec_data_copy_set_version(copy, 0);
+}
+
+/** DESTINATION holds, or is about to, the value of SOURCE, followed by
+ *  WRITES modifications of it. */
+static inline void parsec_data_copy_take_version(parsec_data_copy_t *destination,
+                                                 const parsec_data_copy_t *source,
+                                                 uint32_t writes)
+{
+    parsec_data_copy_set_version(destination, source->version + writes);
+}
+
+/** The value of the copy was modified in place. */
+static inline void parsec_data_copy_advance_version(parsec_data_copy_t *copy)
+{
+    copy->version++;
+}
+
+/** The modification counted on did not happen. */
+static inline void parsec_data_copy_revert_version(parsec_data_copy_t *copy)
+{
+    copy->version--;
+}
+
+/** The value of SOURCE reached DESTINATION: both now share it. */
+static inline void parsec_data_copy_share_value(parsec_data_copy_t *destination,
+                                                parsec_data_copy_t *source)
+{
+    parsec_data_copy_take_version(destination, source, 0);
+    parsec_data_copy_share(destination);
+    parsec_data_copy_share(source);
+}
+
+/* Ownership. */
+static inline void parsec_data_set_owner(parsec_data_t *data, int device)
+{
+    data->owner_device = (int8_t)device;
+}
+
+/** Hand the data to NEW_OWNER if DEVICE owns it. */
+static inline void parsec_data_replace_owner(parsec_data_t *data, int device, int new_owner)
+{
+    if( data->owner_device == device ) {
+        parsec_data_set_owner(data, new_owner);
+    }
 }
 
 int parsec_data_release_self_contained_data(parsec_data_t* data);

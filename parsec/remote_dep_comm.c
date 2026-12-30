@@ -794,7 +794,7 @@ reshape_copy_allocate(parsec_dep_type_description_t* data, const parsec_data_cop
     /* The reshaped copy holds the value of the one it comes from, so it has
      * its version: whoever compares versions (or sends this one on) must not
      * see a value that went back in time. */
-    if( (NULL != dc) && (NULL != source) ) dc->version = source->version;
+    if( (NULL != dc) && (NULL != source) ) parsec_data_copy_take_version(dc, source, 0);
     /* No message reads this one: it is filled and only then published to the
      * future, so nothing can observe it mid-fill. Whoever takes it over pins it
      * again, and a pin nobody hands back would keep the copy from ever being
@@ -918,7 +918,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
         /* A reshaped copy holds the value of its source in another layout, so it
          * is the same version of it. It lives in a data of its own, so its
          * version is only ever compared with the other copies of that data. */
-        reshape_data->version = dt->data->version;
+        parsec_data_copy_take_version(reshape_data, dt->data, 0);
 
         parsec_future_set(future, reshape_data);
 
@@ -1520,14 +1520,12 @@ remote_dep_release_incoming(parsec_execution_stream_t* es,
         task.data[target->flow_index].data_out  = origin->output[i].data.data;
         if( NULL != origin->output[i].data.data ) {  /* nothing for control flows */
             /* The data has been fully received, mark the copy accordingly */
-            task.data[target->flow_index].data_in->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
-            task.data[target->flow_index].data_in->flags &= ~PARSEC_DATA_FLAG_TRANSIT;  /* not in transit anymore */
-            task.data[target->flow_index].data_in->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
+            parsec_data_copy_end_receive(task.data[target->flow_index].data_in);
             /* The copy holds the value the sender had, at the version it had. */
             if( PARSEC_TASKPOOL_TYPE_DTD == origin->taskpool->taskpool_type ) {
                 uint32_t version = remote_dep_msg_version_get(&origin->msg, i);
                 if( REMOTE_DEP_VERSION_UNKNOWN != version )
-                    task.data[target->flow_index].data_in->version = version;
+                    parsec_data_copy_set_version(task.data[target->flow_index].data_in, version);
             }
         }
     }
@@ -2149,7 +2147,7 @@ static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
     /* A reshaped copy holds the value of its source in another layout, so it
      * is the same version of it. It lives in a data of its own, so its
      * version is only ever compared with the other copies of that data. */
-    cmd->memcpy.destination->version = item->cmd.memcpy_reshape.dt->data->version;
+    parsec_data_copy_take_version(cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->data, 0);
 
     parsec_future_set(item->cmd.memcpy_reshape.future, cmd->memcpy.destination);
 
@@ -2881,8 +2879,7 @@ static void remote_dep_comm_get_start(parsec_execution_stream_t* es,
             if( pinned ) deps->pinned_mask |= (1U << k);
         }
         /* Mark the data under transfer */
-        deps->output[k].data.data->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
-        deps->output[k].data.data->flags |= PARSEC_DATA_FLAG_TRANSIT;
+        parsec_data_copy_begin_receive(deps->output[k].data.data);
         dtt = deps->output[k].data.wire.layout.datatype;
         nbdtt = deps->output[k].data.wire.layout.count;
         /* A forwarding parent (deps->from is not the root) sends what
