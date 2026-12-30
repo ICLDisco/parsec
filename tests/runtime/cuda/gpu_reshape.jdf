@@ -30,16 +30,10 @@ extern "C" %{
  *   chain GH: producer on the device, consumer on the host
  *   chain HG: producer on the host,   consumer on the device
  *
- * Reshaping a value that only a device holds is not supported: the reshape is
- * made on the host by the communication engine, which can read a device copy
- * only when it takes memory of that device type directly. Nothing writes the
- * producer's value to the host here, as a local successor on the same GPU asks
- * for no host copy. So chain GG can only run when CUDA is in
- * parsec_comm_buffer_device_types, which takes an MPI that handles CUDA memory
- * and the user not turning it off with runtime_comm_use_device_types. A process
- * without MPI never has it. The test leaves chain GG out otherwise, and the two
- * other chains run, so that it does not depend on the MPI library. When reshape
- * learns to move data between devices, chain GG runs everywhere.
+ * The reshape is made on the host by the communication engine. When the engine
+ * cannot read device memory (no MPI, an MPI that does not handle CUDA, or
+ * runtime_comm_use_device_types turning it off), the value that only the device
+ * holds in chain GG has to be written back to the host first.
  */
 
 #include "parsec/parsec_config.h"
@@ -47,7 +41,6 @@ extern "C" %{
 #include "parsec/data_dist/matrix/matrix.h"
 #include "tests/tests_data.h"
 #include "parsec/mca/device/device.h"
-#include "parsec/parsec_comm_engine.h"
 #include "tests/tests_runtime.h"
 
 #include <assert.h>
@@ -146,13 +139,12 @@ static int rs_consume(const void *tile, int chain, int type, int k, int on_devic
 %}
 
 descA [type = "parsec_tiled_matrix_t*"]
-nb_gg [type = int]   /* tiles of chain GG that run: 0 when the reshape of a device-only value is not possible */
 
 /* ---------------------------------------------------------------- chain GG */
 
 PROD_GG(t, k)
   t = 0 .. 1
-  k = 0 .. nb_gg-1
+  k = 0 .. 3
 
 : descA(k, 0 + t)
 
@@ -168,7 +160,7 @@ END
 
 CONS_GG(t, k)
   t = 0 .. 1
-  k = 0 .. nb_gg-1
+  k = 0 .. 3
 
 : descA(k, 0 + t)
 
@@ -253,7 +245,7 @@ int main(int argc, char *argv[])
     parsec_context_t *parsec = NULL;
     parsec_matrix_block_cyclic_t descA;
     parsec_gpu_reshape_taskpool_t *tp;
-    int rank = 0, world = 1, rc, errors = 0, nb_gg;
+    int rank = 0, world = 1, rc, errors = 0;
 
     rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &parsec, &rank, &world);
     PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
@@ -278,13 +270,7 @@ int main(int argc, char *argv[])
     rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
     PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
 
-    /* Chain GG reshapes a value that only a device holds: it needs the communication engine to read device memory */
-    nb_gg = (0 != (parsec_comm_buffer_device_types & PARSEC_DEV_CUDA)) ? RS_NT : 0;
-    if( 0 == nb_gg ) {
-        parsec_warning("The communication engine does not take CUDA memory: chain GG (producer and consumer on the device) is skipped");
-    }
-
-    tp = parsec_gpu_reshape_new((parsec_tiled_matrix_t*)&descA, nb_gg);
+    tp = parsec_gpu_reshape_new((parsec_tiled_matrix_t*)&descA);
     assert(NULL != tp);
     rc = parsec_matrix_adt_define_square(&tp->arenas_datatypes[PARSEC_gpu_reshape_DEFAULT_ADT_IDX],
                                          parsec_datatype_double_t, RS_NB);
@@ -311,7 +297,7 @@ int main(int argc, char *argv[])
 
     for( int chain = 0; chain < RS_NCHAINS; chain++ ) {
         static const char *names[RS_NCHAINS] = { "GG", "GH", "HG" };
-        int expected = 2 * ((0 == chain) ? nb_gg : RS_NT);
+        int expected = 2 * RS_NT;
         if( (expected != rs_produced[chain]) || (expected != rs_consumed[chain]) ) {
             fprintf(stderr, "gpu_reshape: chain %s: %d producers and %d consumers ran, expected %d of each\n",
                     names[chain], (int)rs_produced[chain], (int)rs_consumed[chain], expected);

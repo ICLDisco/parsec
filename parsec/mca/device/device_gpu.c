@@ -4255,7 +4255,9 @@ parsec_device_writeback_host_layout( parsec_execution_stream_t *es,
 {
     uint32_t flow_mask = (1U << reader_flow) | 0x80000000U;
 
-    if( (NULL == reader) || (PARSEC_TASKPOOL_TYPE_DTD != reader->taskpool->taskpool_type) ) return 0;
+    /* A runtime task, such as a deferred move, has no dependencies to ask about */
+    if( (NULL == reader) || (PARSEC_TASKPOOL_TYPE_DTD != reader->taskpool->taskpool_type) ||
+        (NULL == reader->task_class->get_datatype) ) return 0;
     memset(layout, 0, sizeof(*layout));
     layout->incoming_bytes = original->span;
     return PARSEC_HOOK_RETURN_NEXT == reader->task_class->get_datatype(es, reader, NULL, &flow_mask, layout);

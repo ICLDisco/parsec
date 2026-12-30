@@ -42,41 +42,33 @@ void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
 }
 
 /**
- * Move the data of @p src to @p dst (a host copy) through the layouts of
+ * Copy the data of @p src into @p dst (a host copy) through the layouts of
  * @p layout, with the communication engine.
  *
- * The engine moves bytes between memory it can reach, and does not reach the
- * memory of every device. The source is therefore read from the first copy of
- * its data that holds its value and that the engine can read: the copy itself,
- * or the host mirror when the device holds the value in memory the engine
- * cannot read.
+ * The engine copies between memory it can reach, and does not reach the memory
+ * of every device. The source is therefore read from the first copy of its data
+ * that holds its value and that the engine can read: the copy itself, or the
+ * host mirror.
  *
- * Moving data held only by a device is not supported (see #920): reading it
- * would take a transfer that must not block the calling thread, which can be
- * the communication thread, and telling whether the two layouts are the same
- * so that the source could be handed over as is would take a comparison of
- * datatypes that is not worth its cost. When no copy holds the value where the
- * engine can read it, this is fatal: continuing would run the successors on
- * data that is not the one they depend on.
- *
- * @return 0 when the data was moved, otherwise the error of the communication
- *         engine (the layouts do not match).
+ * @return false when the value is only held where the engine cannot read it,
+ *         by a device that can write it back. Nothing was copied.
  */
-int parsec_reshape_copy(parsec_execution_stream_t *es,
-                        parsec_data_copy_t *dst,
-                        parsec_data_copy_t *src,
-                        const parsec_dep_type_description_t *layout)
+static bool copy_layouts(parsec_execution_stream_t *es,
+                         parsec_data_copy_t *dst,
+                         parsec_data_copy_t *src,
+                         const parsec_dep_type_description_t *layout)
 {
     parsec_dep_type_description_t described = *layout;
     parsec_data_copy_t *source = parsec_device_data_copy_pin_value(src);
     int rc;
 
     if( NULL == source ) {
-        parsec_fatal("Reshape: version %u of data %p is held only by device %d (copy %p), "
-                     "where the communication engine cannot read it, and no host copy holds it. "
-                     "Reshaping data that lives only on a device is not supported (see #920)",
-                     src->version, (void*)src->original, (int)src->device_index, (void*)src);
-        return PARSEC_ERR_NOT_SUPPORTED;  /* parsec_fatal() does not return */
+        if( !parsec_device_copy_needs_writeback(parsec_mca_device_get(0), src) ) {
+            parsec_fatal("Version %u of data %p is on device %d (copy %p) only, which cannot write it back, "
+                         "and the communication engine cannot read it there",
+                         src->version, (void*)src->original, (int)src->device_index, (void*)src);
+        }
+        return false;
     }
     if( source != src ) {
         parsec_dep_description_retarget(&described.from, src, source);
@@ -85,7 +77,10 @@ int parsec_reshape_copy(parsec_execution_stream_t *es,
                            dst, described.to.displ, described.to.datatype, described.to.count,
                            source, described.from.displ, described.from.datatype, described.from.count);
     parsec_device_data_copy_unpin_reader(source);
-    return rc;
+    if( 0 != rc ) {
+        parsec_fatal("Moving data through a datatype failed: the source and destination layouts do not hold the same data");
+    }
+    return true;
 }
 
 /* Compare packed bytes without overflowing count * element_size. */
@@ -168,46 +163,60 @@ void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es, parsec_ptg_w
 }
 
 /* A host pin excludes a GPU pushout, but does not make the host current.
- * If the merge needs the GPU's value, return its retained copy to the
- * caller and drop the pin before requesting the transfer into that memory. */
-static int try_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
-                         parsec_data_copy_t **refresh)
+ * When the move needs a value only a GPU has, either to merge into the
+ * destination or because the source cannot be read, return the retained GPU
+ * copy to the caller and drop the pin before requesting the transfer. */
+static int try_move(parsec_execution_stream_t *es, const parsec_data_move_t *move,
+                    parsec_data_copy_t **refresh)
 {
-    parsec_data_copy_t *host = writeback->destination;
+    parsec_data_copy_t *host = move->destination;
     if( !parsec_device_data_copy_try_pin_reader(host) ) return PARSEC_HOOK_RETURN_AGAIN;
 
     *refresh = retain_newer_owner(host);
     if( NULL != *refresh ) {
-        if( !writeback_covers_tile(&writeback->layout, host->original->span) ) {
+        if( !writeback_covers_tile(&move->layout, host->original->span) ) {
             parsec_device_data_copy_unpin_reader(host);
             return PARSEC_HOOK_RETURN_AGAIN;
         }
         PARSEC_DATA_COPY_RELEASE(*refresh);
         *refresh = NULL;
     }
-    if( 0 != parsec_reshape_copy(es, host, writeback->source, &writeback->layout) )
-        parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
-    parsec_data_mark_written_back(host, writeback->minimum_version);
-    parsec_device_data_copy_unpin_reader(host);
-    if( NULL != writeback->ptg_writes ) ptg_writeback_done(es, writeback->ptg_writes);
+    if( !copy_layouts(es, host, move->source, &move->layout) ) {
+        parsec_device_data_copy_unpin_reader(host);
+        PARSEC_DATA_COPY_RETAIN(move->source);
+        *refresh = move->source;
+        return PARSEC_HOOK_RETURN_AGAIN;
+    }
+    if( NULL != move->future ) {
+        /* A new copy of the value of the source in another layout: the same
+         * version of it. It lives in a data of its own, so its version is only
+         * ever compared with the other copies of that data. */
+        parsec_data_copy_take_version(host, move->source, 0);
+        parsec_device_data_copy_unpin_reader(host);
+        parsec_future_set(move->future, host);
+    } else {
+        parsec_data_mark_written_back(host, move->minimum_version);
+        parsec_device_data_copy_unpin_reader(host);
+    }
+    if( NULL != move->ptg_writes ) ptg_writeback_done(es, move->ptg_writes);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 typedef struct {
     parsec_task_t super;
-    parsec_writeback_t writeback;
+    parsec_data_move_t move;
     parsec_data_copy_t *refresh;
-} deferred_writeback_t;
+} deferred_move_t;
 
 /* Only a worker may start a GPU manager. Retry without waiting for a
  * transfer that the submitting thread may itself have to complete. */
-static int deferred_writeback_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+static int deferred_move_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 {
-    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    deferred_move_t *deferred = (deferred_move_t *)task;
     if( NULL != deferred->refresh ) {
         if( parsec_device_copy_needs_writeback(task->selected_device, deferred->refresh) ) {
             if( PARSEC_SUCCESS != parsec_device_request_writeback(es, deferred->refresh, task, 0) )
-                parsec_fatal("Cannot refresh the host tile before a partial write-back");
+                parsec_fatal("Cannot bring the value of copy %p back to the host", (void*)deferred->refresh);
             return PARSEC_HOOK_RETURN_AGAIN;
         }
         PARSEC_DATA_COPY_RELEASE(deferred->refresh);
@@ -217,63 +226,63 @@ static int deferred_writeback_hook(parsec_execution_stream_t *es, parsec_task_t 
     /* Leave serialized MPI and DTD continuations to the communication
      * thread. Do not send a busy tile back and forth while a pushout runs. */
     if( !(parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT) ||
-        NULL != deferred->writeback.resume ) {
-        if( parsec_atomic_fetch_add_int32(&deferred->writeback.destination->readers, 0) < 0 )
+        NULL != deferred->move.resume ) {
+        if( parsec_atomic_fetch_add_int32(&deferred->move.destination->readers, 0) < 0 )
             return PARSEC_HOOK_RETURN_AGAIN;
-        parsec_remote_dep_enqueue_writeback(&deferred->writeback);
+        parsec_remote_dep_enqueue_move(&deferred->move);
         return PARSEC_HOOK_RETURN_DONE;
     }
 #endif
-    return try_writeback(es, &deferred->writeback, &deferred->refresh);
+    return try_move(es, &deferred->move, &deferred->refresh);
 }
 
-static parsec_hook_return_t deferred_writeback_release(parsec_execution_stream_t *es, parsec_task_t *task)
+static parsec_hook_return_t deferred_move_release(parsec_execution_stream_t *es, parsec_task_t *task)
 {
-    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    deferred_move_t *deferred = (deferred_move_t *)task;
     parsec_taskpool_t *taskpool = task->taskpool;
     (void)es;
-    PARSEC_DATA_COPY_RELEASE(deferred->writeback.source);
+    PARSEC_DATA_COPY_RELEASE(deferred->move.source);
     free(deferred);
     parsec_taskpool_update_runtime_nbtask(taskpool, -1);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static const __parsec_chore_t deferred_writeback_chores[] = {
-    { .type = PARSEC_DEV_CPU, .hook = deferred_writeback_hook },
+static const __parsec_chore_t deferred_move_chores[] = {
+    { .type = PARSEC_DEV_CPU, .hook = deferred_move_hook },
     { .type = PARSEC_DEV_NONE }
 };
 
 /* Not a class of the taskpool: it has no profiling keys and no key functions,
  * and an out-of-range id keeps the task profiler from looking for them. */
-static const parsec_task_class_t deferred_writeback_class = {
-    .name = "Deferred tile write-back",
+static const parsec_task_class_t deferred_move_class = {
+    .name = "Deferred data move",
     .task_class_id = UINT8_MAX,
-    .incarnations = deferred_writeback_chores,
-    .release_task = deferred_writeback_release
+    .incarnations = deferred_move_chores,
+    .release_task = deferred_move_release
 };
 
-static void defer_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
-                            parsec_data_copy_t *refresh)
+static void defer_move(parsec_execution_stream_t *es, const parsec_data_move_t *move,
+                       parsec_data_copy_t *refresh)
 {
-    deferred_writeback_t *deferred = calloc(1, sizeof(*deferred));
+    deferred_move_t *deferred = calloc(1, sizeof(*deferred));
     PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
-    deferred->super.task_class = &deferred_writeback_class;
-    deferred->super.taskpool = writeback->taskpool;
+    deferred->super.task_class = &deferred_move_class;
+    deferred->super.taskpool = move->taskpool;
     deferred->super.chore_mask = 1;
     deferred->super.status = PARSEC_TASK_STATUS_HOOK;
-    deferred->writeback = *writeback;
+    deferred->move = *move;
     deferred->refresh = refresh;
-    PARSEC_DATA_COPY_RETAIN(writeback->source);
-    parsec_taskpool_update_runtime_nbtask(writeback->taskpool, 1);
+    PARSEC_DATA_COPY_RETAIN(move->source);
+    parsec_taskpool_update_runtime_nbtask(move->taskpool, 1);
     __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super, 0);
 }
 
-int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback)
+int parsec_data_move(parsec_execution_stream_t *es, const parsec_data_move_t *move)
 {
     parsec_data_copy_t *refresh = NULL;
-    if( PARSEC_HOOK_RETURN_DONE == try_writeback(es, writeback, &refresh) )
+    if( PARSEC_HOOK_RETURN_DONE == try_move(es, move, &refresh) )
         return PARSEC_HOOK_RETURN_DONE;
-    defer_writeback(es, writeback, refresh);
+    defer_move(es, move, refresh);
     return PARSEC_HOOK_RETURN_ASYNC;
 }
 
@@ -284,40 +293,40 @@ void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_task_t *producer
                           const parsec_dep_type_description_t *layout,
                           parsec_ptg_writebacks_t **pending)
 {
-    parsec_writeback_t writeback = { producer->taskpool, src, dst, *layout, NULL, 1, NULL };
+    parsec_data_move_t move = { .taskpool = producer->taskpool, .source = src, .destination = dst,
+                                .layout = *layout, .minimum_version = 1 };
     parsec_data_copy_t *refresh = NULL;
 #if defined(DISTRIBUTED)
     const bool can_inline = 0 != (parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT);
 #else
     const bool can_inline = true;
 #endif
-    if( can_inline && PARSEC_HOOK_RETURN_DONE == try_writeback(es, &writeback, &refresh) ) return;
+    if( can_inline && PARSEC_HOOK_RETURN_DONE == try_move(es, &move, &refresh) ) return;
 
     if( NULL == *pending ) {
         *pending = malloc(sizeof(**pending));
         (*pending)->producer = producer;
         (*pending)->pending = 1;  /* submission is still in progress */
     }
-    writeback.ptg_writes = *pending;
-    (void)parsec_atomic_fetch_inc_int32(&writeback.ptg_writes->pending);
+    move.ptg_writes = *pending;
+    (void)parsec_atomic_fetch_inc_int32(&move.ptg_writes->pending);
 #if defined(DISTRIBUTED)
     if( !can_inline ) {
-        parsec_remote_dep_enqueue_writeback(&writeback);
+        parsec_remote_dep_enqueue_move(&move);
         return;
     }
 #endif
-    defer_writeback(es, &writeback, refresh);
+    defer_move(es, &move, refresh);
 }
 
 #if !defined(DISTRIBUTED)
 /**
  * Fulfill a reshape promise in a build without remote dependencies.
  *
- * With no communication thread to hand the work to, the calling thread does
- * it: it allocates the copy the successors will read and has the
- * communication engine move the data from the source layout to the
- * destination one. The engine of a process on its own is safe to call from any
- * thread.
+ * With no communication thread to hand the work to, the calling thread
+ * allocates the copy the successors will read and starts the move from the
+ * source layout to the destination one. The engine of a process on its own is
+ * safe to call from any thread.
  */
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
 {
@@ -331,7 +340,6 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     es = va_arg(ap, parsec_execution_stream_t*);
     task = va_arg(ap, parsec_task_t*);
     va_end(ap);
-    (void)task;
 
     parsec_reshape_promise_description_t *dt = (parsec_reshape_promise_description_t*)*in_data;
     parsec_dep_type_description_t *local = dt->local;
@@ -353,14 +361,10 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
      * and a consumer that runs on an accelerator stages it in from there. */
     parsec_data_transfer_ownership_to_copy(reshape_data->original, 0, PARSEC_FLOW_ACCESS_WRITE);
 
-    if( 0 != parsec_reshape_copy(es, reshape_data, dt->data, local) ) {
-        parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
-    }
-    /* A reshaped copy holds the value of its source in another layout, so it
-     * is the same version of it. It lives in a data of its own, so its
-     * version is only ever compared with the other copies of that data. */
-    parsec_data_copy_take_version(reshape_data, dt->data, 0);
-    parsec_future_set(future, reshape_data);
+    const parsec_data_move_t move = { .taskpool = (NULL == task) ? NULL : task->taskpool,
+                                      .source = dt->data, .destination = reshape_data,
+                                      .layout = *local, .future = (parsec_datacopy_future_t*)future };
+    (void)parsec_data_move(es, &move);
 }
 
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
@@ -371,8 +375,9 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 {
     assert( dst );
     /* A PTG assignment advances only the destination's version. */
-    const parsec_writeback_t writeback = { tp, src, dst, data->local, NULL, 1, NULL };
-    (void)parsec_reshape_writeback(es, &writeback);
+    const parsec_data_move_t move = { .taskpool = tp, .source = src, .destination = dst,
+                                      .layout = data->local, .minimum_version = 1 };
+    (void)parsec_data_move(es, &move);
 }
 #endif  /* !defined(DISTRIBUTED) */
 

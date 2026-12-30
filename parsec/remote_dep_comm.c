@@ -303,9 +303,6 @@ static int remote_dep_nothread_send(parsec_execution_stream_t* es,
                                     dep_cmd_item_t **head_item);
 int remote_dep_ce_init(parsec_context_t* context);
 
-static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
-                                      dep_cmd_item_t *item);
-
 static int remote_dep_comm_progress(parsec_execution_stream_t* es);
 
 static void remote_dep_comm_new_taskpool(parsec_execution_stream_t* es,
@@ -672,27 +669,28 @@ int parsec_remote_dep_memcpy_and_resume(parsec_execution_stream_t *es, parsec_ta
                                         uint32_t minimum_version)
 {
     assert( dst );
-    const parsec_writeback_t writeback = { tp, src, dst, data->local, task, minimum_version, NULL };
+    const parsec_data_move_t move = { .taskpool = tp, .source = src, .destination = dst, .layout = data->local,
+                                      .resume = task, .minimum_version = minimum_version };
     if( parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT )
-        return parsec_reshape_writeback(es, &writeback);
-    parsec_remote_dep_enqueue_writeback(&writeback);
+        return parsec_data_move(es, &move);
+    parsec_remote_dep_enqueue_move(&move);
     return PARSEC_HOOK_RETURN_ASYNC;
 }
 
-void parsec_remote_dep_enqueue_writeback(const parsec_writeback_t *writeback)
+void parsec_remote_dep_enqueue_move(const parsec_data_move_t *move)
 {
     PARSEC_DEBUG_VERBOSE(20, parsec_comm_output_stream,
                          "create MEMCPY request from %p to %p count %d",
-                         PARSEC_DATA_COPY_GET_PTR(writeback->source) + writeback->layout.from.displ,
-                         PARSEC_DATA_COPY_GET_PTR(writeback->destination) + writeback->layout.to.displ,
-                         writeback->layout.from.count);
+                         PARSEC_DATA_COPY_GET_PTR(move->source) + move->layout.from.displ,
+                         PARSEC_DATA_COPY_GET_PTR(move->destination) + move->layout.to.displ,
+                         move->layout.from.count);
     dep_cmd_item_t* item = (dep_cmd_item_t*)calloc(1, sizeof(dep_cmd_item_t));
     PARSEC_OBJ_CONSTRUCT(item, parsec_list_item_t);
     item->action = DEP_MEMCPY;
     item->priority = 0;
-    item->cmd.memcpy = *writeback;
-    PARSEC_DATA_COPY_RETAIN(writeback->source);
-    remote_dep_inc_flying_messages(writeback->taskpool);
+    item->cmd.memcpy = *move;
+    PARSEC_DATA_COPY_RETAIN(move->source);
+    remote_dep_inc_flying_messages(move->taskpool);
 
     parsec_dequeue_push_back(&dep_cmd_queue, (parsec_list_item_t*) item);
 }
@@ -911,54 +909,25 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
 #endif
 
 
-    /* If the selected backend is multithreaded, do not thread-shift the reshape. */
-    if( (es->virtual_process->parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT)
-            || (tp == NULL && task == NULL)/* || I AM COMM THREAD */)
-    {
-        parsec_data_copy_t *reshape_data = reshape_copy_allocate(dt->local, dt->data);
-
-        PARSEC_DEBUG_VERBOSE(2, parsec_debug_output,
-                             "th%d RESHAPE_PROMISE COMPLETED COMP-THREAD to [%p:0x%" PRIxPTR " -> %p:0x%" PRIxPTR "] for %s fut %p",
-                             es->th_id, dt->data, type_id_src,
-                             reshape_data, type_id_dst, task_string, future);
-
-        /* Nobody else sees reshape_data before the future is set */
-        if( 0 != parsec_reshape_copy(es, reshape_data, dt->data, dt->local) ) {
-            parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
-        }
-        /* A reshaped copy holds the value of its source in another layout, so it
-         * is the same version of it. It lives in a data of its own, so its
-         * version is only ever compared with the other copies of that data. */
-        parsec_data_copy_take_version(reshape_data, dt->data, 0);
-
-        parsec_future_set(future, reshape_data);
+    parsec_data_move_t move = { .taskpool = tp, .source = dt->data,
+                                .layout = *dt->local, .future = (parsec_datacopy_future_t*)future };
+    move.destination = reshape_copy_allocate(dt->local, dt->data);
 
 #if defined(PARSEC_DEBUG_NOISIER)
-        parsec_atomic_fetch_add_int64(&count_reshaping,1);
+    parsec_atomic_fetch_add_int64(&count_reshaping,1);
 #endif
-        return;
-    }
-
     PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
-                         "th%d RESHAPE_PROMISE TRIGGERED to [%p:0x%" PRIxPTR " -> ...:0x%" PRIxPTR "] for %s fut %p",
+                         "th%d RESHAPE_PROMISE TRIGGERED to [%p:0x%" PRIxPTR " -> %p:0x%" PRIxPTR "] for %s fut %p",
                          es->th_id, dt->data, type_id_src,
-                         type_id_dst, task_string, future);
+                         move.destination, type_id_dst, task_string, future);
 
-    dep_cmd_item_t* item = (dep_cmd_item_t*)calloc(1, sizeof(dep_cmd_item_t));
-    PARSEC_OBJ_CONSTRUCT(item, parsec_list_item_t);
-    item->action = DEP_MEMCPY_RESHAPE;
-    item->priority = 0;
-    item->cmd.memcpy.taskpool    = tp;
-    item->cmd.memcpy.source      = dt->data;
-    item->cmd.memcpy.destination = NULL;
-    item->cmd.memcpy.layout      = *(dt->local);
-
-    item->cmd.memcpy_reshape.future = (parsec_datacopy_future_t *)future;
-    item->cmd.memcpy_reshape.dt = dt;
-    item->cmd.memcpy_reshape.task = task;
-
-    remote_dep_inc_flying_messages(tp);
-    parsec_dequeue_push_back(&dep_cmd_queue, (parsec_list_item_t*) item);
+    /* Unless the engine is multithreaded, only the communication thread copies.
+     * A call that comes without a task comes from it. */
+    if( (es->virtual_process->parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT) || (NULL == task) ) {
+        (void)parsec_data_move(es, &move);
+    } else {
+        parsec_remote_dep_enqueue_move(&move);
+    }
 }
 
 /**
@@ -1779,9 +1748,6 @@ remote_dep_dequeue_nothread_progress_impl(parsec_execution_stream_t* es,
     case DEP_MEMCPY:
         remote_dep_nothread_memcpy(es, item);
         break;
-    case DEP_MEMCPY_RESHAPE:
-        local_dep_nothread_reshape(es, item);
-        break;
     default:
         assert(0 && item->action); /* Not a valid action */
         break;
@@ -2103,12 +2069,8 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
                          (char*)PARSEC_DATA_COPY_GET_PTR(cmd->memcpy.destination) + cmd->memcpy.layout.to.displ, cmd->memcpy.layout.to.datatype,
                          cmd->memcpy.layout.to.count);
 
-    int rc = PARSEC_SUCCESS;
-    if( DEP_MEMCPY_RESHAPE == item->action ) {
-        /* Nobody else sees this new copy until its future is set. */
-        rc = parsec_reshape_copy(es, cmd->memcpy.destination, cmd->memcpy.source, &cmd->memcpy.layout);
-    } else if( PARSEC_HOOK_RETURN_DONE == parsec_reshape_writeback(es, &cmd->memcpy) &&
-               NULL != cmd->memcpy.resume ) {
+    if( PARSEC_HOOK_RETURN_DONE == parsec_data_move(es, &cmd->memcpy) &&
+        NULL != cmd->memcpy.resume ) {
         /* A deferred merge carries the continuation into its next command. */
         parsec_task_t *task = cmd->memcpy.resume;
         task->status = PARSEC_TASK_STATUS_COMPLETE;
@@ -2117,60 +2079,7 @@ static int remote_dep_nothread_memcpy(parsec_execution_stream_t* es,
     }
     PARSEC_DATA_COPY_RELEASE(cmd->memcpy.source);
     remote_dep_dec_flying_messages(item->cmd.memcpy.taskpool);
-    (void)es;
-    return rc;
-}
-
-/**
- *
- * Routine to fulfill a reshape promise by the communication thread.
- *
- * @param[in] es parsec_execution_stream_t
- * @param[in] item dep_cmd_item_t
- */
-static int local_dep_nothread_reshape(parsec_execution_stream_t* es,
-                                      dep_cmd_item_t *item)
-{
-
-    dep_cmd_t* cmd = &item->cmd;
-    cmd->memcpy.destination = reshape_copy_allocate(item->cmd.memcpy_reshape.dt->local,
-                                                  item->cmd.memcpy_reshape.dt->data);
-
-#if defined(PARSEC_DEBUG) || defined(PARSEC_DEBUG_NOISIER)
-    char task_string[MAX_TASK_STRLEN]="NULL TASK";
-    if(item->cmd.memcpy_reshape.task != NULL)
-        (void)parsec_task_snprintf(task_string, MAX_TASK_STRLEN, item->cmd.memcpy_reshape.task);
-#endif
-    PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
-                         "th%d RESHAPE_PROMISE COMPLETED COMM-THREAD to [%p:%p -> %p:%p] for %s fut %p",
-                         es->th_id, item->cmd.memcpy_reshape.dt->data, item->cmd.memcpy_reshape.dt->data->layout.datatype,
-                         cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->local->to.datatype, task_string, item->cmd.memcpy_reshape.future);
-
-    /* Source datacopy needs to be retained again, it will only be release
-     * once all successors have consumed the future, in case it is needed
-     * as an input for nested futures.
-     */
-    PARSEC_DATA_COPY_RETAIN(cmd->memcpy.source);
-
-    int rc = remote_dep_nothread_memcpy(es, item);
-    assert(PARSEC_SUCCESS == rc);
-
-    /* A reshaped copy holds the value of its source in another layout, so it
-     * is the same version of it. It lives in a data of its own, so its
-     * version is only ever compared with the other copies of that data. */
-    parsec_data_copy_take_version(cmd->memcpy.destination, item->cmd.memcpy_reshape.dt->data, 0);
-
-    parsec_future_set(item->cmd.memcpy_reshape.future, cmd->memcpy.destination);
-
-    /*Not working if rescheduled by commthread, thus future trigger routines return ASYNC */
-    /*__parsec_schedule(es, item->cmd.memcpy_reshape.task, 0);*/
-
-#if defined(PARSEC_DEBUG_NOISIER)
-    parsec_atomic_fetch_add_int64(&count_reshaping,1);
-#endif
-
-    (void)es;
-    return (PARSEC_SUCCESS == rc ? 0 : -1);
+    return 0;
 }
 
 /**

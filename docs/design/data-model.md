@@ -1,7 +1,7 @@
 # PaRSEC data model: datums, versions, replicas, layouts
 
 Status: agreed design, being implemented in the stages of section 10.
-Stages 0 and 1 are in [#980]; this tree also has stage 2.
+Stages 0 and 1 are in [#980]; this tree also has stage 2 and the first step of stage 3.
 What this document calls "today" is `master` at `ae1ef34a4`.
 
 ## 1. Goals and constraints
@@ -342,6 +342,15 @@ and is mergeable.
 | 7 | Taskpool version chains on one rank | |
 | 8 | Distributed version chains | |
 | 9 | Policies: copy-on-write, peer-device reads | each behind an MCA parameter |
+
+Stage 3 lands in four steps:
+
+1. Write-backs and reshapes are one asynchronous move (`parsec_data_move`). A source the
+   communication engine cannot read is first written back by the device that has it ([#920]).
+   Reshaping on the device itself can follow.
+2. LAPACK-storage matrices give boundary tiles their own datatype ([#919]).
+3. The receive rule of section 7 ([#898]).
+4. The device stage in and out convert through the same move.
 
 Stage 6 is the largest and hardest to split. Between stages 4 and 6 dependencies still
 carry replica pointers, so an in-place write needs a generation check to catch stale ones.

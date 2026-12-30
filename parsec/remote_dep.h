@@ -195,15 +195,6 @@ struct parsec_reshape_promise_description_s {
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... );
 /* assumed: void **in_data, parsec_execution_stream_t *es, parsec_task_t *task */
 
-/**
- * Move the data of @p src into @p dst (a host copy) through the layouts of
- * @p layout, with the communication engine. Data held only by a device cannot
- * be read by the engine: this is fatal (see the definition).
- */
-int parsec_reshape_copy(struct parsec_execution_stream_s *es,
-                        struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,
-                        const struct parsec_dep_type_description_s *layout);
-
 struct remote_dep_output_param_s {
     /** Never change this structure without understanding the
      *   "subtle" relation with remote_deps_allocation_init in
@@ -563,8 +554,8 @@ PARSEC_DECLSPEC void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_
 PARSEC_DECLSPEC void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es,
                                                      parsec_ptg_writebacks_t *pending);
 
-/* A typed write into an existing host tile. Keep the common prefix with
- * memcpy_reshape below: a fresh reshape uses the same copy command. */
+/* One asynchronous copy of a value into a host copy, through datatypes: a
+ * typed write into an existing tile, or the new copy of a reshape. */
 typedef struct {
     parsec_taskpool_t             *taskpool;
     parsec_data_copy_t            *source;
@@ -573,11 +564,14 @@ typedef struct {
     parsec_task_t                 *resume;
     uint32_t                      minimum_version;
     parsec_ptg_writebacks_t       *ptg_writes;
-} parsec_writeback_t;
+    parsec_datacopy_future_t      *future;          /**< set with the destination, a new copy, once filled */
+} parsec_data_move_t;
 
-/* Called only where the communication engine may be used. A partial write
- * to a stale host tile defers the merge until the GPU has refreshed it. */
-int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback);
+/* Called only where the communication engine may be used. Returns DONE when
+ * the value was moved, or ASYNC when the move has to wait for a device to write
+ * it back: the source when the engine cannot read it, or the destination tile
+ * when it is stale and only partly written. */
+int parsec_data_move(parsec_execution_stream_t *es, const parsec_data_move_t *move);
 
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_taskpool_t* tp,
@@ -644,7 +638,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                                parsec_remote_deps_t* remote_deps,
                                uint32_t propagation_mask);
 
-void parsec_remote_dep_enqueue_writeback(const parsec_writeback_t *writeback);
+void parsec_remote_dep_enqueue_move(const parsec_data_move_t *move);
 
 /* Publish the destination at or above minimum_version. A queued copy
  * resumes the optional task at prepare_output on a worker after publication.
@@ -726,7 +720,6 @@ typedef enum dep_cmd_action_t {
     DEP_ACTIVATE      = -1,
     DEP_NEW_TASKPOOL  =  0,
     DEP_MEMCPY,
-    DEP_MEMCPY_RESHAPE,
     DEP_RELEASE,
     DEP_DTD_DELAYED_RELEASE,
     DEP_PUT_DATA,
@@ -750,16 +743,7 @@ union dep_cmd_u {
     struct {
         parsec_taskpool_t    *tp;
     } new_taskpool;
-    parsec_writeback_t memcpy;
-    struct {
-        parsec_taskpool_t    *taskpool;
-        parsec_data_copy_t   *source;
-        parsec_data_copy_t   *destination;
-        parsec_dep_type_description_t layout;
-        parsec_task_t        *task;
-        parsec_datacopy_future_t *future;
-        parsec_reshape_promise_description_t *dt;
-    } memcpy_reshape;
+    parsec_data_move_t memcpy;
 
 };
 
