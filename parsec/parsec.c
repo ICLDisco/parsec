@@ -3157,6 +3157,8 @@ static int32_t parsec_expr_eval32(const parsec_expr_t *expr, parsec_task_t *cont
 {
     parsec_taskpool_t *tp = context->taskpool;
 
+    if( PARSEC_EXPR_OP_CST == expr->op )
+        return expr->u_expr.cst;
     assert( expr->op == PARSEC_EXPR_OP_INLINE );
     return expr->inline_func32(tp, context->locals);
 }
