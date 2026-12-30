@@ -59,6 +59,8 @@ parsec_addtest_executable(C compose SOURCES compose.c)
 parsec_addtest_executable(C arena_datatype SOURCES arena_datatype.c)
 parsec_addtest_executable(C data_mark_modified SOURCES data_mark_modified.c)
 target_link_libraries(data_mark_modified PRIVATE tests_runtime_common)
+parsec_addtest_executable(C datatype_references SOURCES datatype_references.c)
+target_link_libraries(datatype_references PRIVATE tests_runtime_common)
 parsec_addtest_executable(C comm_reshape SOURCES comm_reshape.c)
 target_link_libraries(comm_reshape PRIVATE tests_runtime_common)
 # comm_reshape hands the engine an execution stream and a data copy of its own

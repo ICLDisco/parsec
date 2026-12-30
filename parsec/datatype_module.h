@@ -23,52 +23,112 @@
 
 BEGIN_C_DECLS
 
-typedef int (*parsec_datatype_module_size_fn_t)(parsec_datatype_t type,
+/**
+ * The datatypes of the backend: MPI datatypes in MPI builds. Without MPI, the
+ * predefined datatypes are the small integers below, and a backend gives its
+ * derived datatypes values that cannot be confused with them.
+ */
+#if defined(PARSEC_HAVE_MPI)
+typedef MPI_Datatype parsec_datatype_backend_t;
+#define PARSEC_DATATYPE_BACKEND_NULL            MPI_DATATYPE_NULL
+#define PARSEC_DATATYPE_BACKEND_PACKED          MPI_PACKED
+#define PARSEC_DATATYPE_BACKEND_INT             MPI_INT
+#define PARSEC_DATATYPE_BACKEND_INT8            MPI_INT8_T
+#define PARSEC_DATATYPE_BACKEND_INT16           MPI_INT16_T
+#define PARSEC_DATATYPE_BACKEND_INT32           MPI_INT32_T
+#define PARSEC_DATATYPE_BACKEND_INT64           MPI_INT64_T
+#define PARSEC_DATATYPE_BACKEND_UINT8           MPI_UINT8_T
+#define PARSEC_DATATYPE_BACKEND_UINT16          MPI_UINT16_T
+#define PARSEC_DATATYPE_BACKEND_UINT32          MPI_UINT32_T
+#define PARSEC_DATATYPE_BACKEND_UINT64          MPI_UINT64_T
+#define PARSEC_DATATYPE_BACKEND_FLOAT           MPI_FLOAT
+#define PARSEC_DATATYPE_BACKEND_DOUBLE          MPI_DOUBLE
+#define PARSEC_DATATYPE_BACKEND_LONG_DOUBLE     MPI_LONG_DOUBLE
+#define PARSEC_DATATYPE_BACKEND_COMPLEX         MPI_C_COMPLEX
+#define PARSEC_DATATYPE_BACKEND_DOUBLE_COMPLEX  MPI_C_DOUBLE_COMPLEX
+#else
+typedef intptr_t parsec_datatype_backend_t;
+#define PARSEC_DATATYPE_BACKEND_NULL            ((intptr_t)0)
+#define PARSEC_DATATYPE_BACKEND_INT             ((intptr_t)1)
+#define PARSEC_DATATYPE_BACKEND_INT8            ((intptr_t)2)
+#define PARSEC_DATATYPE_BACKEND_INT16           ((intptr_t)3)
+#define PARSEC_DATATYPE_BACKEND_INT32           ((intptr_t)4)
+#define PARSEC_DATATYPE_BACKEND_INT64           ((intptr_t)5)
+#define PARSEC_DATATYPE_BACKEND_UINT8           ((intptr_t)6)
+#define PARSEC_DATATYPE_BACKEND_UINT16          ((intptr_t)7)
+#define PARSEC_DATATYPE_BACKEND_UINT32          ((intptr_t)8)
+#define PARSEC_DATATYPE_BACKEND_UINT64          ((intptr_t)9)
+#define PARSEC_DATATYPE_BACKEND_FLOAT           ((intptr_t)10)
+#define PARSEC_DATATYPE_BACKEND_DOUBLE          ((intptr_t)11)
+#define PARSEC_DATATYPE_BACKEND_LONG_DOUBLE     ((intptr_t)12)
+#define PARSEC_DATATYPE_BACKEND_COMPLEX         ((intptr_t)13)
+#define PARSEC_DATATYPE_BACKEND_DOUBLE_COMPLEX  ((intptr_t)14)
+/* a stream of bytes, one beyond the other predefined datatypes */
+#define PARSEC_DATATYPE_BACKEND_PACKED          ((intptr_t)15)
+#endif  /* defined(PARSEC_HAVE_MPI) */
+
+/**
+ * What a parsec_datatype_t points to. The modules see only the datatypes of
+ * the backend; the communication engines take them out of the PaRSEC
+ * datatypes with parsec_datatype_backend().
+ */
+struct parsec_datatype_s {
+    parsec_datatype_backend_t backend;
+    int32_t                   references;  /* 0: predefined, never freed */
+};
+
+static inline parsec_datatype_backend_t
+parsec_datatype_backend(parsec_datatype_t type)
+{
+    return (PARSEC_DATATYPE_NULL == type) ? PARSEC_DATATYPE_BACKEND_NULL : type->backend;
+}
+
+typedef int (*parsec_datatype_module_size_fn_t)(parsec_datatype_backend_t type,
                                                 int *size);
-typedef int (*parsec_datatype_module_extent_fn_t)(parsec_datatype_t type,
+typedef int (*parsec_datatype_module_extent_fn_t)(parsec_datatype_backend_t type,
                                                   ptrdiff_t *lb,
                                                   ptrdiff_t *extent);
-typedef int (*parsec_datatype_module_true_extent_fn_t)(parsec_datatype_t type,
+typedef int (*parsec_datatype_module_true_extent_fn_t)(parsec_datatype_backend_t type,
                                                        ptrdiff_t *true_lb,
                                                        ptrdiff_t *true_extent);
-typedef int (*parsec_datatype_module_free_fn_t)(parsec_datatype_t *type);
+typedef int (*parsec_datatype_module_free_fn_t)(parsec_datatype_backend_t *type);
 typedef int (*parsec_datatype_module_create_contiguous_fn_t)(int count,
-                                                             parsec_datatype_t oldtype,
-                                                             parsec_datatype_t *newtype);
+                                                             parsec_datatype_backend_t oldtype,
+                                                             parsec_datatype_backend_t *newtype);
 typedef int (*parsec_datatype_module_create_vector_fn_t)(int count,
                                                          int blocklength,
                                                          int stride,
-                                                         parsec_datatype_t oldtype,
-                                                         parsec_datatype_t *newtype);
+                                                         parsec_datatype_backend_t oldtype,
+                                                         parsec_datatype_backend_t *newtype);
 typedef int (*parsec_datatype_module_create_hvector_fn_t)(int count,
                                                           int blocklength,
                                                           ptrdiff_t stride,
-                                                          parsec_datatype_t oldtype,
-                                                          parsec_datatype_t *newtype);
+                                                          parsec_datatype_backend_t oldtype,
+                                                          parsec_datatype_backend_t *newtype);
 typedef int (*parsec_datatype_module_create_indexed_fn_t)(int count,
                                                           const int array_of_blocklengths[],
                                                           const int array_of_displacements[],
-                                                          parsec_datatype_t oldtype,
-                                                          parsec_datatype_t *newtype);
+                                                          parsec_datatype_backend_t oldtype,
+                                                          parsec_datatype_backend_t *newtype);
 typedef int (*parsec_datatype_module_create_indexed_block_fn_t)(int count,
                                                                 int blocklength,
                                                                 const int array_of_displacements[],
-                                                                parsec_datatype_t oldtype,
-                                                                parsec_datatype_t *newtype);
+                                                                parsec_datatype_backend_t oldtype,
+                                                                parsec_datatype_backend_t *newtype);
 typedef int (*parsec_datatype_module_create_struct_fn_t)(int count,
                                                          const int array_of_blocklengths[],
                                                          const ptrdiff_t array_of_displacements[],
-                                                         const parsec_datatype_t array_of_types[],
-                                                         parsec_datatype_t *newtype);
-typedef int (*parsec_datatype_module_create_resized_fn_t)(parsec_datatype_t oldtype,
+                                                         const parsec_datatype_backend_t array_of_types[],
+                                                         parsec_datatype_backend_t *newtype);
+typedef int (*parsec_datatype_module_create_resized_fn_t)(parsec_datatype_backend_t oldtype,
                                                           ptrdiff_t lb,
                                                           ptrdiff_t extent,
-                                                          parsec_datatype_t *newtype);
-typedef int (*parsec_datatype_module_contiguous_fn_t)(parsec_datatype_t type);
-typedef int (*parsec_datatype_module_contiguous_in_order_fn_t)(parsec_datatype_t type);
-typedef int (*parsec_datatype_module_get_name_fn_t)(parsec_datatype_t type,
+                                                          parsec_datatype_backend_t *newtype);
+typedef int (*parsec_datatype_module_contiguous_fn_t)(parsec_datatype_backend_t type);
+typedef int (*parsec_datatype_module_contiguous_in_order_fn_t)(parsec_datatype_backend_t type);
+typedef int (*parsec_datatype_module_get_name_fn_t)(parsec_datatype_backend_t type,
                                                     char *name, size_t size);
-typedef int (*parsec_datatype_module_set_name_fn_t)(parsec_datatype_t type,
+typedef int (*parsec_datatype_module_set_name_fn_t)(parsec_datatype_backend_t type,
                                                     const char *name);
 
 typedef struct parsec_datatype_module_s {

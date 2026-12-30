@@ -74,7 +74,7 @@ size_t parsec_dep_type_arena_count(const struct parsec_arena_s *arena, const par
     if( (NULL == arena) || (0 == layout->count) || (0 == arena->elem_size) ) {
         return layout->count;
     }
-    if( ((PARSEC_DATATYPE_PACKED != PARSEC_DATATYPE_NULL) && (PARSEC_DATATYPE_PACKED == layout->datatype)) ||
+    if( (PARSEC_DATATYPE_PACKED == layout->datatype) ||
         (parsec_datatype_int8_t == layout->datatype) || (parsec_datatype_uint8_t == layout->datatype) ) {
         /* A byte stream: its count is in bytes, not in elements of a datatype */
         bytes = layout->count + (size_t)((layout->displ > 0) ? layout->displ : 0);

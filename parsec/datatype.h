@@ -12,6 +12,7 @@
 #include "parsec/constants.h"
 #if defined(PARSEC_HAVE_MPI)
 #include <mpi.h>
+#endif  /* defined(PARSEC_HAVE_MPI) */
 
 /**
  *  @defgroup parsec_internal_datatype Datatype portability
@@ -22,49 +23,50 @@
  *  @{
  */
 
-#define PARSEC_DATATYPE_NULL  MPI_DATATYPE_NULL
-#define PARSEC_DATATYPE_PACKED  MPI_PACKED
-typedef MPI_Datatype parsec_datatype_t;
+/**
+ * A datatype is a PaRSEC object holding the datatype of the backend (an
+ * MPI_Datatype in MPI builds) and the count of its owners. The predefined
+ * datatypes below are objects of PaRSEC too, usable at any time and never
+ * freed.
+ */
+typedef struct parsec_datatype_s *parsec_datatype_t;
 
-#define parsec_datatype_int_t              MPI_INT
-#define parsec_datatype_int8_t             MPI_INT8_T
-#define parsec_datatype_int16_t            MPI_INT16_T
-#define parsec_datatype_int32_t            MPI_INT32_T
-#define parsec_datatype_int64_t            MPI_INT64_T
-#define parsec_datatype_uint8_t            MPI_UINT8_T
-#define parsec_datatype_uint16_t           MPI_UINT16_T
-#define parsec_datatype_uint32_t           MPI_UINT32_T
-#define parsec_datatype_uint64_t           MPI_UINT64_T
-#define parsec_datatype_float_t            MPI_FLOAT
-#define parsec_datatype_double_t           MPI_DOUBLE
-#define parsec_datatype_long_double_t      MPI_LONG_DOUBLE
-#define parsec_datatype_complex_t          MPI_C_COMPLEX
-#define parsec_datatype_double_complex_t   MPI_C_DOUBLE_COMPLEX
+#define PARSEC_DATATYPE_NULL  ((parsec_datatype_t)NULL)
 
-#else  /* !defined(PARSEC_HAVE_MPI) */
+BEGIN_C_DECLS
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_packed_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_int_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_int8_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_int16_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_int32_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_int64_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_uint8_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_uint16_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_uint32_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_uint64_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_float_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_double_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_long_double_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_complex_s;
+PARSEC_DECLSPEC extern struct parsec_datatype_s parsec_datatype_double_complex_s;
+END_C_DECLS
 
-#define PARSEC_DATATYPE_NULL  ((intptr_t)NULL)
-/* Not NULL, which the matching of datatypes would take for "no datatype": the
- * handle of a stream of bytes, one beyond the predefined types below. */
-#define PARSEC_DATATYPE_PACKED  ((intptr_t)15)
-typedef intptr_t  parsec_datatype_t;
-
-#define parsec_datatype_int_t              1
-#define parsec_datatype_int8_t             2
-#define parsec_datatype_int16_t            3
-#define parsec_datatype_int32_t            4
-#define parsec_datatype_int64_t            5
-#define parsec_datatype_uint8_t            6
-#define parsec_datatype_uint16_t           7
-#define parsec_datatype_uint32_t           8
-#define parsec_datatype_uint64_t           9
-#define parsec_datatype_float_t            10
-#define parsec_datatype_double_t           11
-#define parsec_datatype_long_double_t      12
-#define parsec_datatype_complex_t          13
-#define parsec_datatype_double_complex_t   14
-
-#endif  /* !defined(PARSEC_HAVE_MPI) */
+/* Not NULL, which the matching of datatypes would take for "no datatype" */
+#define PARSEC_DATATYPE_PACKED             (&parsec_datatype_packed_s)
+#define parsec_datatype_int_t              (&parsec_datatype_int_s)
+#define parsec_datatype_int8_t             (&parsec_datatype_int8_s)
+#define parsec_datatype_int16_t            (&parsec_datatype_int16_s)
+#define parsec_datatype_int32_t            (&parsec_datatype_int32_s)
+#define parsec_datatype_int64_t            (&parsec_datatype_int64_s)
+#define parsec_datatype_uint8_t            (&parsec_datatype_uint8_s)
+#define parsec_datatype_uint16_t           (&parsec_datatype_uint16_s)
+#define parsec_datatype_uint32_t           (&parsec_datatype_uint32_s)
+#define parsec_datatype_uint64_t           (&parsec_datatype_uint64_s)
+#define parsec_datatype_float_t            (&parsec_datatype_float_s)
+#define parsec_datatype_double_t           (&parsec_datatype_double_s)
+#define parsec_datatype_long_double_t      (&parsec_datatype_long_double_s)
+#define parsec_datatype_complex_t          (&parsec_datatype_complex_s)
+#define parsec_datatype_double_complex_t   (&parsec_datatype_double_complex_s)
 
 BEGIN_C_DECLS
 
@@ -91,7 +93,15 @@ PARSEC_DECLSPEC int parsec_type_extent(parsec_datatype_t type, ptrdiff_t *lb, pt
  */
 int parsec_type_true_extent(parsec_datatype_t type, ptrdiff_t *true_lb, ptrdiff_t *true_extent);
 
+/**
+ * A datatype can have several owners: parsec_type_retain() adds one, and
+ * parsec_type_free() drops the reference of its caller, resets its handle to
+ * PARSEC_DATATYPE_NULL, and frees the datatype with the last reference. A
+ * datatype has a single owner when it is created. Retaining or freeing a
+ * predefined datatype, or PARSEC_DATATYPE_NULL, does nothing.
+ */
 int parsec_type_free(parsec_datatype_t* type);
+int parsec_type_retain(parsec_datatype_t type);
 int parsec_type_create_contiguous(int count,
                                   parsec_datatype_t oldtype,
                                   parsec_datatype_t* newtype );
@@ -193,6 +203,21 @@ int parsec_type_get_name(parsec_datatype_t type, char *name, size_t size);
  *         PARSEC_ERR_NOT_SUPPORTED if it did not, which is not worth reporting.
  */
 int parsec_type_set_name(parsec_datatype_t type, const char *name);
+
+#if defined(PARSEC_HAVE_MPI)
+/**
+ * A PaRSEC datatype describing the data of an MPI datatype, which stays the
+ * caller's: the new datatype holds a duplicate of it (MPI_Type_dup). An MPI
+ * predefined datatype that has a PaRSEC counterpart gives that counterpart.
+ */
+int parsec_type_from_mpi(MPI_Datatype mpi_type, parsec_datatype_t *type);
+
+/**
+ * The MPI datatype of a PaRSEC datatype, to hand to MPI. It belongs to the
+ * PaRSEC datatype and is valid while the PaRSEC datatype is.
+ */
+MPI_Datatype parsec_type_to_mpi(parsec_datatype_t type);
+#endif  /* defined(PARSEC_HAVE_MPI) */
 END_C_DECLS
 
 /** @} */
