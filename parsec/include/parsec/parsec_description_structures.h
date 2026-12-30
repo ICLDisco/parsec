@@ -2,6 +2,7 @@
  * Copyright (c) 2009-2019 The University of Tennessee and The University
  *                         of Tennessee Research Foundation.  All rights
  *                         reserved.
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
  */
 
 #ifndef PARSEC_DESCRIPTION_STRUCTURES_H_HAS_BEEN_INCLUDED
@@ -33,6 +34,7 @@ struct parsec_assignment_s {
  */
 #define PARSEC_EXPR_OP_RANGE_CST_INCREMENT   24
 #define PARSEC_EXPR_OP_RANGE_EXPR_INCREMENT  25
+#define PARSEC_EXPR_OP_CST                   26  /**< The value is u_expr.cst */
 #define PARSEC_EXPR_OP_INLINE                100
 
 
@@ -88,6 +90,7 @@ struct parsec_expr_s {
                 parsec_expr_op_double_inline_func_t inline_func_double;
             } func;
         } v_func;
+        int32_t cst;
     } u_expr;
     unsigned char op;
 };
@@ -141,6 +144,12 @@ struct parsec_dep_s {
     parsec_flow_t const        *belongs_to;     /**< The flow this dependency belongs tp */
     parsec_data_lookup_func_t  direct_data;    /**< Lookup the data associated with this dep, if (and only if)
                                                 *   this dep is a direct memory access */
+    uint8_t                    nb_call_params; /**< Number of entries in call_params; 0 when they are not provided */
+    parsec_expr_t const       *call_params[MAX_CALL_PARAM_COUNT]; /**< Evaluated on the locals of the task owning the
+                                                *   dep: the parameters of the peer task, in the order of its
+                                                *   parameters. An entry may be a range, for a dep reaching
+                                                *   several tasks. jdf2c leaves them empty, as its generated
+                                                *   code does not need them. */
 };
 
 /**

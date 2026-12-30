@@ -2072,6 +2072,22 @@ static void jdf_generate_expression( const jdf_t *jdf, const jdf_function_entry_
     }
 }
 
+/* The runtime only evaluates the expressions of the symbols through
+ * parsec_expr_eval32, which knows of constants: a literal needs no function */
+static void jdf_generate_symbol_expression( const jdf_t *jdf, const jdf_function_entry_t *f,
+                                            jdf_expr_t *e, const char *name)
+{
+    if( (JDF_CST == e->op) && (NULL == JDF_OBJECT_ONAME(e)) ) {
+        JDF_OBJECT_ONAME(e) = strdup(name);
+        coutput("static const parsec_expr_t %s = {\n"
+                "  .op = PARSEC_EXPR_OP_CST,\n"
+                "  .u_expr.cst = %d\n"
+                "};\n", name, e->jdf_cst);
+        return;
+    }
+    jdf_generate_expression(jdf, f, e, name);
+}
+
 static void jdf_generate_affinity( const jdf_t *jdf, const jdf_function_entry_t *f, const char *name)
 {
     string_arena_t *sa1 = string_arena_new(64);
@@ -2330,11 +2346,11 @@ static void jdf_generate_symbols( const jdf_t *jdf, const jdf_function_entry_t *
         if( v->expr->op == JDF_RANGE ) {
             sprintf(exprname, "minexpr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".min = &%s, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr->jdf_ta1, exprname);
+            jdf_generate_symbol_expression(jdf, f, v->expr->jdf_ta1, exprname);
 
             sprintf(exprname, "maxexpr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".max = &%s, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr->jdf_ta2, exprname);
+            jdf_generate_symbol_expression(jdf, f, v->expr->jdf_ta2, exprname);
 
             if( v->expr->jdf_ta3->op == JDF_CST ) {
                 string_arena_add_string(sa, ".cst_inc = %d, .expr_inc = NULL, ", v->expr->jdf_ta3->jdf_cst);
@@ -2347,7 +2363,7 @@ static void jdf_generate_symbols( const jdf_t *jdf, const jdf_function_entry_t *
             sprintf(exprname, "expr_of_%s", JDF_OBJECT_ONAME(v));
             string_arena_add_string(sa, ".min = &%s, ", exprname);
             string_arena_add_string(sa, ".max = &%s, .cst_inc = 0, .expr_inc = NULL, ", exprname);
-            jdf_generate_expression(jdf, f, v->expr, exprname);
+            jdf_generate_symbol_expression(jdf, f, v->expr, exprname);
         }
 
         if( jdf_symbol_is_global(jdf->globals, v->name) ) {
