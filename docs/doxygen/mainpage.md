@@ -32,7 +32,9 @@ PaRSEC exposes a [public API](@ref parsec_public), that feature:
   - [Parameterized Task Graphs (PTG)](https://bitbucket.org/icldistcomp/parsec/wiki/writejdf), that
   provides an intermediate representation of the DAG of tasks at
   compile time. See the [shape of a dependency](@ref ptg_dep_shape) for how
-  a dependency describes the data it moves.
+  a dependency describes the data it moves, and the
+  [task interfaces](@ref ptg_task_interfaces) for kernels shared by task
+  classes of several JDF files.
   
 - [A runtime system](@ref parsec_public_runtime), to initialize the
 task runtime system, schedule DAGs of Tasks in it, and expose the user
