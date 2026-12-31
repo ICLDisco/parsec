@@ -395,7 +395,7 @@ Distributed (all ranks add taskpools in the same order):
 
 | Today | Replaced by |
 |---|---|
-| `version` counter, `coherency_state`, `owner_device` | version identity |
+| `version` counter, `coherency_state`, `owner_device` | version identity (the counter stays through stage 6) |
 | `data_transfer_status` | state FILLING |
 | `readers` and its negative sentinel | consumer count, pins on evictable replicas, state CLAIMED |
 | `writers` | write group (GPU concurrent write, DTD `ATOMIC_WRITE`) |
@@ -422,7 +422,7 @@ and is mergeable.
 | 3 | One asynchronous `move`; reshape and staging use it; collection hooks; receive rule | [#920], [#919], [#898] closed |
 | 4 | Coherency states replaced by `valid` and `dirty`. Done. | `coherency_state` deleted |
 | 5 | Replica states and pins. Transfer status done | sentinel, transfer status and most flags deleted |
-| 6 | Versions inside a datum, linked by `older`; dependencies carry versions (PTG repositories, DTD tiles, device, communication) | `version` counter and self-contained release deleted |
+| 6 | Dependencies hand consumers the copy to read, in every DSL, PTG first ([plan](data-model-stage6.md)) | promises for data that needs no conversion |
 | 7 | Taskpool version chains on one rank; datum sources | |
 | 8 | Distributed version chains | |
 | 9 | Policies: copy-on-write, peer-device reads | each behind an MCA parameter |
@@ -471,9 +471,10 @@ edge. DTD tests and production code declare their accesses correctly in what was
 ## 12. Open items
 
 1. Views and subtiles ([#720]): a later design. This one must not prohibit them.
-2. Stage 6, where a version lives. A repository slot holds a promise, not a copy, and every
-   PTG data dependency already allocates one, even with nothing to convert. Replacing it
-   removes allocations and atomics. [data-model-stage6.md](data-model-stage6.md) proposes how.
+2. When to add `parsec_data_version_t`. Not in stage 6. The first need is a task of another
+   taskpool naming a value that does not exist yet (stage 7).
+3. Self-contained release: whether to replace it, and how ([stage 6 plan](data-model-stage6.md),
+   section 4). No stage depends on it yet.
 
 [#720]: https://github.com/ICLDisco/parsec/pull/720
 [#858]: https://github.com/ICLDisco/parsec/pull/858

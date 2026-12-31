@@ -1,51 +1,48 @@
 # Stage 6 plan: what dependencies carry
 
-Status: proposed, for review. No code yet. Refines stage 6 of [data-model.md](data-model.md)
-and changes parts of it (section 4).
+Refines stage 6 of [data-model.md](data-model.md).
 
-## 1. How data crosses a dependency today
+Goal: in every DSL, a dependency hands the consumer the copy it has to read, at the version
+it has to read, so that no consumer searches for it. No `parsec_data_version_t` in this
+stage: a version is a copy and its `version` number. PTG comes first.
 
-| Path | What is handed over | Where |
+## 1. Where each DSL stands
+
+| Path | What is handed over today | Gap |
 |---|---|---|
-| PTG, same rank | A `parsec_datacopy_future_t` (promise) in the producer's repository entry, one slot per flow | `parsec_set_up_reshape_promise`, generated `data_lookup` |
-| PTG, from a collection | A copy; a promise in the task's own entry only to convert it | `parsec_get_copy_reshape_from_desc` |
-| Communication | A copy and its wire layout; on arrival, promises as for a local producer | `remote_dep_comm.c`, `parsec.c` |
-| DTD | The tile's copy, written in place; `last_writer` and `readers` order the accesses | `insert_function.c`, `overlap_strategies.c` |
-| Accelerators | The copies in `task->data[]`; replicas of a datum are compared by `version` | `device_gpu.c` |
+| PTG, same rank | A `parsec_datacopy_future_t` (promise) in the producer's repository entry, one slot per flow | A promise even with nothing to convert |
+| PTG, after a receive | As above | Same |
+| DTD, same rank | The predecessor's copy, stored in the successor's `data_in` at release | It can be stale, so every writer searches for a newer one |
+| DTD, after a receive | The received copy | None found |
+| Hand-written task classes (`map_operator.c`) | The copy | None |
+| TTG | Its own tracking, outside this repository | Not examined |
 
-A repository entry never holds a copy: every PTG data dependency goes through a promise, and
-the consumer asserts there is one. When nothing has to be converted the promise is created
-already fulfilled, and only counts consumers.
+### Measured (stage 5 Release, locked instructions per task)
 
-For an input with one consumer and no conversion, today costs:
+PTG chain, 60.02 in total: 24 are hash-table bucket locks, and the three promise functions
+take 4 (`parsec_new_reshape_promise` 1, `parsec_get_copy_reshape_from_dep` 2,
+`parsec_cleanup_reshape_promise` 1). The consumer also releases the copy.
 
-| Who | Work |
-|---|---|
-| Producer | allocate the promise object and its description (`malloc`), retain the copy |
-| Consumer, `data_lookup` | read the promise, retain the copy, release the promise |
-| Promise destructor | release the copy, free both allocations |
-| Consumer, completion | release the copy |
+DTD chain, 36.02 in total: `parsec_dtd_data_retain_latest_copy` takes 3, and giving back what
+it retained takes one more.
 
-Five locked instructions and two allocations to hand over one pointer.
+## 2. The `version` counter: what it is for
 
-## 2. Where a version lives
+| Use | Example | Could something else do it? |
+|---|---|---|
+| Which copy of a datum is current. A write leaves the other copies valid, so this is the only record that they are stale. | source selection in `data.c`, write-back and eviction in `device_gpu.c` | Yes, one "current" bit per device on the datum, updated by readers and writers |
+| Whether two copies hold the same value | reading from a peer accelerator instead of the host | Same bits |
+| Whether a copy was rewritten while no lock was held | `parsec_gpu_data_copy_acquire_reader`, the write-back task in `transfer_gpu.c` | No, a generation number is needed |
+| Which value a DTD message carries | `remote_dep.c`, `remote_dep_comm.c` | No |
 
-No new object is needed in this stage.
+It does not order tasks or detect a missing dependency, and PTG messages do not carry it.
 
-- **A version that exists** is a copy and its `version` number. The repository slot holds the
-  copy itself. The producer takes one reference per consumer, all in one atomic add after the
-  first pass over the successors. A consumer takes over its reference instead of taking
-  another.
-- **A version that does not exist yet**, because it has to be converted, stays a promise.
-- A slot holds one or the other. The low bit of the pointer says which: a shared mask in the
-  entry would be written by several producers at once when a promise is set up in a
-  successor's entry.
+It costs plain loads and increments, except for DTD `ATOMIC_WRITE`, which increments it
+atomically. It is only as good as the writers: a write through a read access is invisible to
+it, as in `stencil_1D.jdf`.
 
-The same input then costs two locked instructions and no allocation: the producer's add and
-the consumer's release. N consumers cost one add instead of N.
-
-Stage 9 (copy-on-write) is the first to need to know when the readers of one flow are done.
-A per-flow count goes in the entry then, not before.
+Conclusion: keep it. Removing it would still need a generation number and a value on the
+wire, and would trade a private increment for updates of a word shared by all copies.
 
 ## 3. Steps
 
@@ -53,74 +50,79 @@ Each step is its own commit, passes the three builds, and meets the gate.
 
 ### 6.0 Measure and clear the way
 
-- `count.py --top` on the PTG patterns: locked instructions and allocations by function.
-  Section 1's counts come from reading the code; confirm them.
-- Add the two patterns the benchmark lacks: a producer with many consumers, and a consumer
-  that converts.
+- Done: the measurements of section 1.
+- Add the benchmark pattern that is missing, a consumer that converts.
 - Delete the code under `PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE`. Nothing defines it, and it
   is a second reader of the repository slots.
 
-### 6.1 Repository slots hold copies
+### 6.1 PTG: repository slots hold copies
+
+A copy that needs no conversion goes into the slot itself. The producer takes one reference
+per consumer, in one atomic add after the first pass over the successors. A consumer takes
+over its reference. A value that has to be converted stays a promise. The low bit of the
+pointer tells which: a shared mask in the entry would be written by several producers at once.
 
 | Site | Change |
 |---|---|
-| `parsec_set_up_reshape_promise` | without conversion, store the copy and count the consumer; no promise |
+| `parsec_set_up_reshape_promise` | without conversion, store the copy and count the consumer |
 | `parsec_create_reshape_promise` | tag the pointer; "slot holds another copy" compares copies directly |
 | `parsec_release_dep_fct` | pass on the slot, copy or promise |
 | generated `data_lookup` (`jdf2c.c`) | a copy: use it, the reference is already ours; a promise: as today |
 | `parsec_get_copy_reshape_from_desc`, `_inline` | unchanged apart from the tag |
 | release of the producer's successors | one atomic add of the consumer count |
 
-Risks:
+One consumer then costs two locked instructions instead of five, and no allocation.
 
-- **A missing or extra reference.** Today every consumer releases a promise and retains a
-  copy; both disappear together. A debug build should count the references handed out per
-  entry and check them when the entry is freed.
-- **`data_lookup` running twice** for one task, after `PARSEC_HOOK_RETURN_AGAIN`. A
-  reference must be taken over only on the path that completes the flow.
-- **`data_in` changes meaning** for a task just made ready: today it is the promise, then a
-  copy. Anything that reads it before `data_lookup` needs checking.
+Risks: a missing or extra reference (count them per entry in debug builds); `data_lookup`
+running again after `PARSEC_HOOK_RETURN_AGAIN`; code that reads `data_in` before
+`data_lookup`, which would now see a copy where it saw a promise.
 
-Tests beyond the suites: one output consumed by several successors of which some convert
-and some do not; the same after a remote receive; temporaries consumed on an accelerator.
+Tests: one output consumed by several successors of which some convert; the same after a
+receive; temporaries consumed on an accelerator.
 
-Exit: PTG locked instructions and instructions per task strictly below the current counts
-(chain: 60.02 and 4996.7).
+Exit: PTG chain below 60.02 locked instructions and 4996.7 instructions per task.
 
-### 6.2 DTD, accelerators, communication: no change
+### 6.2 DTD: the copy handed over is the one to read
 
-They already hand over copies. DTD writes in place, so it has one buffer per tile and
-nothing for a version to distinguish until copy-on-write (stage 9) or timelines (stage 7).
-This step is only the decision to leave them alone.
+A writer replaces the copy it was handed when `parsec_dtd_data_retain_latest_copy` finds a
+newer one, under the datum lock. The code names one cause: `PARSEC_ATOMIC_WRITE` tasks, or
+CPU tasks handed a device copy, wrote another copy of the datum after the handover.
 
-### 6.3 Self-contained release: design first
+- First list every way the handed copy can be stale, with a debug check that reports it.
+- Then record it where it happens, on the tile, and search only in those cases.
 
-A datum without a collection is freed when only its own copies reference it, which every
-release of such a copy has to test, claiming the copy on each device under the data lock.
-Removing this means copies stop referencing their datum and consumers reference the datum
-instead. The difficulty is a replica on a device list, which must be reclaimable without
-keeping the datum alive and without dangling.
+Exit: DTD chain below 36.02. If the cases cannot be listed with confidence, the search stays.
 
-This is a simplification of eviction code with a history of races, not a speedup of 6.1.
-It gets its own design note after 6.1, and can be refused there.
+### 6.3 Accelerators and communication
 
-## 4. Changes to data-model.md
+They use the copies of `data_in` and compare versions among the copies of one datum, which is
+choosing a replica, not finding the value. No change expected. Verify that nothing there
+depends on a promise being in a slot.
 
-These need approval.
+### 6.4 TTG
 
-| data-model.md says | Proposed |
-|---|---|
-| Stage 6 deletes the `version` counter | Keep it. It is the identity of a version. Accelerator code compares replicas of one datum with it, and an object pointer would need an allocation for every collection tile to say the same. |
-| A `parsec_data_version_t` object per write | Only for versions not yet produced: the existing promise, extended in stage 7 when tasks of another taskpool must name them. |
-| Stage 6 covers DTD tiles, device and communication | PTG only. |
-| Self-contained release deleted in stage 6 | Separate decision (6.3). |
+Read how TTG hands data to successors once PTG and DTD are done.
 
-Model section 3 stays as the description of the concepts.
+## 4. Not in stage 6: self-contained release
 
-## 5. Not covered
+A datum and its copies reference each other: the datum holds its copies, and each copy holds
+its datum. A collection tile is destroyed by its collection. A datum with no collection (a
+`NEW`, a received or a reshaped temporary) has nobody to destroy it. So after every release
+of one of its copies, `parsec_data_release_self_contained_data_ext` asks whether only its own
+copies still reference the datum and nobody else references them, and if so takes the datum
+lock, claims each copy and frees everything.
 
-- Hash-table locks. 24 of the 60 locked instructions of the PTG chain are bucket locks for
-  dependency tracking and repositories. 6.1 does not touch them. Recording every input of a
-  task in its dependency-tracking entry would let consumers skip the lookup of their
-  predecessors' entries; that is a change to dependency tracking, to weigh after 6.1.
-- TTG and DPLASMA: whether they read repository slots has not been checked.
+It costs 5 locked instructions per temporary in that function alone (PTG `pipe` pattern), and
+it has had races: a copy can be taken, evicted or filled while the question is being asked.
+
+Removing it means replacing it, not leaking temporaries: copies stop counting as references
+to their datum, consumers reference the datum, and the last consumer frees it. The hard part
+is a copy that sits on an accelerator list at that moment.
+
+Nothing in stage 6 depends on this. It is not scheduled.
+
+## 5. Also not covered
+
+Hash-table locks: 24 of the 60 locked instructions of the PTG chain. Recording every input of
+a task in its dependency-tracking entry would let consumers skip the lookup of their
+predecessors' entries; that changes dependency tracking.
