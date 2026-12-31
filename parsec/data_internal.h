@@ -34,6 +34,20 @@ typedef struct parsec_dep_layout_s {
 } parsec_dep_layout_t;
 
 /**
+ * A tile whose columns are apart in host memory (a LAPACK storage). Its copies
+ * on the devices keep the mb of the tile as leading dimension, as the tiles of
+ * a tile storage do, and the default stage in and out convert between the two.
+ * Layouts describe the host side: the communication engine is not handed a
+ * device copy of such a tile.
+ */
+typedef struct parsec_data_strided_s {
+    size_t                     column_bytes;    /**< bytes of a column the tile owns */
+    size_t                     nb_columns;
+    size_t                     host_stride;     /**< bytes between two columns in host memory */
+    size_t                     device_stride;   /**< bytes between two columns on a device */
+} parsec_data_strided_t;
+
+/**
  * This structure is the keeper of all the information regarding
  * each unique data that can be handled by the system. It contains
  * pointers to the versions managed by each supported devices.
@@ -56,6 +70,7 @@ struct parsec_data_s {
     parsec_data_key_t          key;
     struct parsec_data_collection_s*     dc;
     size_t                     span;          /* size in bytes of the memory layout */
+    const parsec_data_strided_t *strided;     /* NULL unless host and device copies are laid out differently */
     struct parsec_data_copy_s *device_copies[];  /* this array allocated according to the number of devices
                                                   * (parsec_nb_devices). It points to the most recent
                                                   * version of the data.
@@ -121,7 +136,7 @@ PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_data_copy_t);
 parsec_data_t *parsec_data_create_typed(parsec_data_t **holder, parsec_data_collection_t *desc,
                                         parsec_data_key_t key, void *ptr, size_t size,
                                         parsec_data_flag_t flags, parsec_datatype_t datatype,
-                                        int short_columns);
+                                        int short_columns, const parsec_data_strided_t *strided);
 
 /* Publish a write to a pinned host copy. An assignment starts at 1;
  * a returning tile carries its remote version as a lower bound. */

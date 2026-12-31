@@ -278,6 +278,21 @@ in the middle of the previous one. So the datum records that its columns are sho
 (`short_columns`), the message that carries it says so, and receiving or reshaping it into a
 larger layout is fatal. Such a dependency must give the datatype of the tile.
 
+### Device copies of a LAPACK-storage tile
+
+The columns of such a tile are `llm` elements apart in host memory, and the datum only holds
+`mb` x `nb` elements. A device copy is laid out as a tile of a tile storage, with `mb` as
+leading dimension, so that a kernel does not care which storage the matrix has. The datum
+records both sides (`strided`), and the default stage in and out copy one column at a time.
+Copies between devices are byte copies.
+
+Layouts describe the host side. The communication engine is not handed a device copy of such
+a tile: the value is written back first.
+
+An application with its own stage functions decides what its device copies look like. Stage
+outs the runtime makes on its own (eviction) use the default function, and so assume the
+layout above.
+
 ## 8. Taskpool dataflow
 
 The version chain also spans taskpools, in the order they were added: a later taskpool's
@@ -360,8 +375,9 @@ Stage 3 lands in four steps:
    Reshaping on the device itself can follow.
 2. LAPACK-storage matrices give boundary tiles their own datatype ([#919]).
 3. The receive rule of section 7 ([#898]).
-4. The device stage in and out convert through the same move. Today the default stage in
-   copies `span` contiguous bytes, which is wrong for a LAPACK-storage tile.
+4. The device stage in and out convert between layouts. Done for LAPACK-storage tiles
+   (above). A reshape of a value an accelerator holds is still made on the host, by the
+   communication engine.
 
 Stage 6 is the largest and hardest to split. Between stages 4 and 6 dependencies still
 carry replica pointers, so an in-place write needs a generation check to catch stale ones.

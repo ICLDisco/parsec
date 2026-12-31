@@ -77,6 +77,7 @@ static void parsec_data_construct(parsec_data_t* obj )
     for( uint32_t i = 0; i < parsec_nb_devices;
          obj->device_copies[i] = NULL, i++ );
     obj->dc               = NULL;
+    obj->strided          = NULL;
     parsec_atomic_lock_init(&obj->lock);
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Allocate data %p", obj);
 }
@@ -638,7 +639,7 @@ void* parsec_data_get_ptr(parsec_data_t* data, uint32_t device)
 static inline parsec_data_t*
 data_create( parsec_data_t **holder, parsec_data_collection_t *desc,
              parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
-             parsec_datatype_t datatype, int short_columns )
+             parsec_datatype_t datatype, int short_columns, const parsec_data_strided_t *strided )
 {
     parsec_data_t *data = *holder;
 
@@ -656,6 +657,7 @@ data_create( parsec_data_t **holder, parsec_data_collection_t *desc,
         data->dc = desc;
         data->span = size;
         data->short_columns = (uint8_t)short_columns;
+        data->strided = strided;
         parsec_data_copy_attach(data, data_copy, 0);
 
         if( !parsec_atomic_cas_ptr(holder, NULL, data) ) {
@@ -684,15 +686,15 @@ parsec_data_create( parsec_data_t **holder,
                    parsec_data_key_t key,
                    void *ptr, size_t size, parsec_data_flag_t flags )
 {
-    return data_create(holder, desc, key, ptr, size, flags, desc->default_dtt, 0);
+    return data_create(holder, desc, key, ptr, size, flags, desc->default_dtt, 0, NULL);
 }
 
 parsec_data_t*
 parsec_data_create_typed( parsec_data_t **holder, parsec_data_collection_t *desc,
                           parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
-                          parsec_datatype_t datatype, int short_columns )
+                          parsec_datatype_t datatype, int short_columns, const parsec_data_strided_t *strided )
 {
-    return data_create(holder, desc, key, ptr, size, flags, datatype, short_columns);
+    return data_create(holder, desc, key, ptr, size, flags, datatype, short_columns, strided);
 }
 
 parsec_data_t*

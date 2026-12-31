@@ -349,6 +349,7 @@ typedef struct parsec_gpu_pushout_plan_s {
     parsec_gpu_task_t *gpu_task;
     uint32_t remaining_flows;
     int      send_from_gpu_denied;  /**< the engine cannot send from accelerator memory */
+    uint32_t strided_flows;         /**< flows whose device copy the engine cannot read */
     int      peers_incomplete;      /**< some accelerator cannot read another one */
 } parsec_gpu_pushout_plan_t;
 
@@ -401,9 +402,10 @@ parsec_gpu_pushout_successor(parsec_execution_stream_t *es,
     }
     if( rank_src != rank_dst ) {
         /* The communication engine is not allowed to send from accelerator
-         * memory, so a remote successor must observe the CPU copy.
+         * memory, or cannot read how this tile is laid out there, so a remote
+         * successor must observe the CPU copy.
          */
-        needs_host_copy = plan->send_from_gpu_denied;
+        needs_host_copy = plan->send_from_gpu_denied || (0 != (plan->strided_flows & flow_bit));
     } else if( !PARSEC_DEV_IS_GPU(parsec_task_class_device_types(newcontext->task_class)) ) {
         /* A successor with no accelerator incarnation runs on the host wherever
          * it is scheduled, and reads this flow from the host copy.
@@ -459,6 +461,7 @@ parsec_gpu_task_update_pushout(parsec_execution_stream_t *es,
 
     plan.gpu_task = gpu_task;
     plan.remaining_flows = 0;
+    plan.strided_flows = 0;
     /* Keep pushout bits already set by upper layers, notably final writes back
      * to data collections. This pass only discovers task successors that cannot
      * consume an accelerator pointer.
@@ -475,6 +478,10 @@ parsec_gpu_task_update_pushout(parsec_execution_stream_t *es,
             continue;
         }
         plan.remaining_flows |= (1U << flow->flow_index);
+        const parsec_data_copy_t *written = this_task->data[flow->flow_index].data_out;
+        if( (NULL != written) && (NULL != written->original) && (NULL != written->original->strided) ) {
+            plan.strided_flows |= (1U << flow->flow_index);
+        }
         if( dtd_successors ) {
             /* DTD has no dependencies to name: it takes the flows. */
             action_mask |= (1U << flow->flow_index);
@@ -2206,14 +2213,46 @@ parsec_device_generic_memcpy_multi_async(parsec_device_gpu_module_t *gpu, parsec
     return PARSEC_SUCCESS;
 }
 
+/* Issue on @p gpu_stream the copies of a tile whose columns are apart in host
+ * memory, one per column. @p dst_stride and @p src_stride are the distances
+ * between two columns on each side. */
+static int
+parsec_default_gpu_copy_columns(parsec_device_gpu_module_t *dev,
+                                parsec_gpu_exec_stream_t *gpu_stream,
+                                const parsec_data_strided_t *strided,
+                                char *dst, size_t dst_stride,
+                                char *src, size_t src_stride,
+                                parsec_device_transfer_direction_t direction)
+{
+    void *dsts[64], *srcs[64];
+    size_t sizes[64];
+    parsec_device_transfer_direction_t directions[64];
+    int nb_items = 0;
+
+    for( size_t column = 0; column < strided->nb_columns; column++ ) {
+        dsts[nb_items]       = dst + column * dst_stride;
+        srcs[nb_items]       = src + column * src_stride;
+        sizes[nb_items]      = strided->column_bytes;
+        directions[nb_items] = direction;
+        if( (++nb_items == 64) || (column + 1 == strided->nb_columns) ) {
+            int rc = dev->memcpy_multi_async(dev, gpu_stream, dsts, srcs, sizes, directions, nb_items);
+            if( PARSEC_SUCCESS != rc ) return rc;
+            nb_items = 0;
+        }
+    }
+    return PARSEC_SUCCESS;
+}
+
 /* Append the copies staging in every flow set in flow_mask of gtask to the
  * parallel arrays dsts/srcs/sizes/directions, starting at index *nb_items. The
  * arrays must have room for MAX_PARAM_COUNT more entries. Upon return *nb_items
  * accounts for the new entries and, if any was added, *dev is the device that
- * must issue them.
+ * must issue them. The copies of a tile whose columns are apart in host memory
+ * are not appended: they are issued here, on @p gpu_stream.
  */
-static void
+static int
 parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
+                                    parsec_gpu_exec_stream_t           *gpu_stream,
                                     uint32_t                            flow_mask,
                                     void                              **dsts,
                                     void                              **srcs,
@@ -2255,6 +2294,17 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
             dir = parsec_device_gpu_transfer_direction_h2d;
         }
 
+        const parsec_data_strided_t *strided = dst_copy->original->strided;
+        if( PARSEC_UNLIKELY(NULL != strided) && (parsec_device_gpu_transfer_direction_h2d == dir) ) {
+            if( PARSEC_SUCCESS != parsec_default_gpu_copy_columns(dst_dev, gpu_stream, strided,
+                                                                  dst_copy->device_private, strided->device_stride,
+                                                                  src_copy->device_private, strided->host_stride, dir) ) {
+                *nb_items = n;
+                return PARSEC_HOOK_RETURN_ERROR;
+            }
+            continue;
+        }
+
         dsts[n]       = dst_copy->device_private;
         srcs[n]       = src_copy->device_private;
         sizes[n]      = count;
@@ -2262,6 +2312,7 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
         n++;
     }
     *nb_items = n;
+    return PARSEC_HOOK_RETURN_DONE;
 }
 
 /* Default stage_in function to transfer data to the GPU device.
@@ -2285,8 +2336,10 @@ parsec_default_gpu_stage_in(parsec_gpu_task_t        *gtask,
     size_t sizes[MAX_PARAM_COUNT];
     parsec_device_transfer_direction_t directions[MAX_PARAM_COUNT];
 
-    parsec_default_gpu_stage_in_collect(gtask, flow_mask, dsts, srcs, sizes, directions,
-                                        &nb_items, &dst_dev);
+    ret = parsec_default_gpu_stage_in_collect(gtask, gpu_stream, flow_mask, dsts, srcs, sizes,
+                                              directions, &nb_items, &dst_dev);
+    if( PARSEC_HOOK_RETURN_DONE != ret )
+        return ret;
     if( 0 == nb_items )
         return PARSEC_HOOK_RETURN_DONE;
     ret = dst_dev->memcpy_multi_async( dst_dev, gpu_stream, dsts, srcs, sizes, directions, nb_items );
@@ -2299,13 +2352,15 @@ parsec_default_gpu_stage_in(parsec_gpu_task_t        *gtask,
  * parallel arrays dsts/srcs/sizes/directions, starting at index *nb_items. The
  * arrays must have room for MAX_PARAM_COUNT more entries. Upon return *nb_items
  * accounts for the new entries and, if any was added, *dev is the device that
- * must issue them.
+ * must issue them. The copies of a tile whose columns are apart in host memory
+ * are not appended: they are issued here, on @p gpu_stream.
  * Returns PARSEC_HOOK_RETURN_DONE, or PARSEC_HOOK_RETURN_ERROR if a flow has no
- * host buffer to receive its data, in which case the entries collected for the
- * flows before it are kept.
+ * host buffer to receive its data or its columns could not be copied, in which
+ * case the entries collected for the flows before it are kept.
  */
 static int
 parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
+                                     parsec_gpu_exec_stream_t           *gpu_stream,
                                      uint32_t                            flow_mask,
                                      void                              **dsts,
                                      void                              **srcs,
@@ -2357,6 +2412,16 @@ parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
                     return PARSEC_HOOK_RETURN_ERROR;
                 }
             }
+            const parsec_data_strided_t *strided = src_copy->original->strided;
+            if( PARSEC_UNLIKELY(NULL != strided) && (parsec_device_gpu_transfer_direction_d2h == dir) ) {
+                if( PARSEC_SUCCESS != parsec_default_gpu_copy_columns(src_dev, gpu_stream, strided,
+                                                                      dst_copy->device_private, strided->host_stride,
+                                                                      src_copy->device_private, strided->device_stride, dir) ) {
+                    *nb_items = n;
+                    return PARSEC_HOOK_RETURN_ERROR;
+                }
+                continue;
+            }
             dsts[n]       = dst_copy->device_private;
             srcs[n]       = src_copy->device_private;
             sizes[n]      = count;
@@ -2389,8 +2454,8 @@ parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
     size_t sizes[MAX_PARAM_COUNT];
     parsec_device_transfer_direction_t directions[MAX_PARAM_COUNT];
 
-    ret = parsec_default_gpu_stage_out_collect(gtask, flow_mask, dsts, srcs, sizes, directions,
-                                               &nb_items, &src_dev);
+    ret = parsec_default_gpu_stage_out_collect(gtask, gpu_stream, flow_mask, dsts, srcs, sizes,
+                                               directions, &nb_items, &src_dev);
     if( PARSEC_HOOK_RETURN_DONE != ret )
         return ret;
     if( 0 == nb_items )
@@ -2625,6 +2690,16 @@ int parsec_device_data_copy_pin_reader(parsec_data_copy_t *copy)
     return 1;
 }
 
+/* Whether the communication engine can read a copy of @p original on
+ * @p device. A device copy of a strided tile is not laid out as its datatype
+ * says. */
+static inline int
+parsec_device_comm_reads(const parsec_device_module_t *device, const parsec_data_t *original)
+{
+    if( 0 == (parsec_comm_buffer_device_types & device->type) ) return 0;
+    return !PARSEC_DEV_IS_GPU(device->type) || (NULL == original) || (NULL == original->strided);
+}
+
 /**
  * @brief Pin the value a copy holds, wherever it can still be read.
  *
@@ -2652,12 +2727,10 @@ parsec_data_copy_t *parsec_device_data_copy_pin_value(parsec_data_copy_t *copy)
      * mirror is always a candidate, and is the copy a device writes back to,
      * so it comes first for being both the likeliest and the cheapest to read.
      */
-    uint8_t readable_types = parsec_comm_buffer_device_types;
-
     /* A removed device leaves a NULL slot, and get() returns NULL for it. */
     parsec_device_module_t *copy_device = parsec_mca_device_get(copy->device_index);
     if( (NULL != copy_device) &&
-        (0 != (readable_types & copy_device->type)) &&
+        parsec_device_comm_reads(copy_device, original) &&
         parsec_device_data_copy_pin_reader(copy) ) return copy;
     if( NULL == original ) return NULL;
 
@@ -2667,7 +2740,7 @@ parsec_data_copy_t *parsec_device_data_copy_pin_value(parsec_data_copy_t *copy)
 
         if( (NULL == candidate) || (candidate == copy) ) continue;
         if( (NULL == candidate_device) ||
-            (0 == (readable_types & candidate_device->type)) ) continue;
+            !parsec_device_comm_reads(candidate_device, original) ) continue;
         /* A copy speaks for this one only while it holds what this one held. */
         if( candidate->version != wanted ) continue;
         if( !parsec_device_data_copy_pin_reader(candidate) ) continue;
@@ -4351,7 +4424,7 @@ parsec_device_copy_out_of_reach_of_comm( const parsec_data_copy_t *copy )
 
     if( (NULL == copy->original) || !parsec_mca_device_is_gpu(copy->device_index) ) return 0;
     copy_device = parsec_mca_device_get(copy->device_index);
-    if( (NULL == copy_device) || (0 != (parsec_comm_buffer_device_types & copy_device->type)) ) return 0;
+    if( (NULL == copy_device) || parsec_device_comm_reads(copy_device, copy->original) ) return 0;
     host_device = parsec_mca_device_get(0);
     return parsec_device_copy_needs_writeback(host_device, copy);
 #else
@@ -5452,22 +5525,26 @@ parsec_device_issue_transfers(parsec_device_gpu_module_t  *gpu_device,
             }
             nb_items = batch.nb_items;
             if( stage_in ) {
-                parsec_default_gpu_stage_in_collect(gpu_task, masks[t], batch.dsts, batch.srcs,
-                                                    batch.sizes, batch.directions, &batch.nb_items, &dev);
-                rc = PARSEC_HOOK_RETURN_DONE;
+                rc = parsec_default_gpu_stage_in_collect(gpu_task, gpu_stream, masks[t], batch.dsts, batch.srcs,
+                                                         batch.sizes, batch.directions, &batch.nb_items, &dev);
             } else {
-                rc = parsec_default_gpu_stage_out_collect(gpu_task, masks[t], batch.dsts, batch.srcs,
+                rc = parsec_default_gpu_stage_out_collect(gpu_task, gpu_stream, masks[t], batch.dsts, batch.srcs,
                                                           batch.sizes, batch.directions, &batch.nb_items, &dev);
             }
             /* all copies are issued by the device managing the tasks */
             assert(dev == gpu_device);
             if( PARSEC_HOOK_RETURN_DONE != rc ) {
-                /* don't copy anything for a task that fails */
+                /* don't copy anything more for a task that fails */
                 batch.nb_items = nb_items;
-                parsec_warning("GPU[%d:%s]: no host memory to stage out data of task %s transfer_mask=0x%x @%s:%d",
+                parsec_warning("GPU[%d:%s]: cannot %s the data of task %s transfer_mask=0x%x @%s:%d",
                                gpu_device->super.device_index, gpu_device->super.name,
+                               stage_in ? "stage in" : "stage out",
                                gpu_task->ec->task_class->name, masks[t], __func__, __LINE__);
-                gpu_task->last_status = error_rc;
+                if( stage_in ) {
+                    parsec_device_stage_in_failed(gpu_device, gpu_task, masks[t]);
+                } else {
+                    gpu_task->last_status = error_rc;
+                }
                 continue;
             }
             assert(batch.nb_tasks < PARSEC_DEVICE_MAX_BATCH_SIZE);
