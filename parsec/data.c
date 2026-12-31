@@ -70,6 +70,7 @@ static void parsec_data_construct(parsec_data_t* obj )
     obj->owner_device     = -1;
     obj->preferred_device = -1;
     obj->has_user_device_copy = 0;
+    obj->short_columns    = 0;
     obj->key              = 0;
     obj->span             = 0;
     obj->nb_copies        = 0;
@@ -634,11 +635,10 @@ void* parsec_data_get_ptr(parsec_data_t* data, uint32_t device)
     return PARSEC_DATA_COPY_GET_PTR(copy);
 }
 
-parsec_data_t*
-parsec_data_create( parsec_data_t **holder,
-                   parsec_data_collection_t *desc,
-                   parsec_data_key_t key,
-                   void *ptr, size_t size, parsec_data_flag_t flags )
+static inline parsec_data_t*
+data_create( parsec_data_t **holder, parsec_data_collection_t *desc,
+             parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
+             parsec_datatype_t datatype, int short_columns )
 {
     parsec_data_t *data = *holder;
 
@@ -648,13 +648,14 @@ parsec_data_create( parsec_data_t **holder,
 
         data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
         data_copy->device_private = ptr;
-        data_copy->layout.datatype = desc->default_dtt;
+        data_copy->layout.datatype = datatype;
         data_copy->flags = flags;
 
         data->owner_device = 0;
         data->key = key;
         data->dc = desc;
         data->span = size;
+        data->short_columns = (uint8_t)short_columns;
         parsec_data_copy_attach(data, data_copy, 0);
 
         if( !parsec_atomic_cas_ptr(holder, NULL, data) ) {
@@ -668,13 +669,30 @@ parsec_data_create( parsec_data_t **holder,
     } else {
         /* Do we have a copy of this data */
         if( NULL == data->device_copies[0] ) {
-            parsec_data_copy_t* data_copy = parsec_data_copy_new(data, 0, desc->default_dtt, flags);
+            parsec_data_copy_t* data_copy = parsec_data_copy_new(data, 0, datatype, flags);
             data_copy->device_private = ptr;
         }
     }
 
     assert( data->key == key );
     return data;
+}
+
+parsec_data_t*
+parsec_data_create( parsec_data_t **holder,
+                   parsec_data_collection_t *desc,
+                   parsec_data_key_t key,
+                   void *ptr, size_t size, parsec_data_flag_t flags )
+{
+    return data_create(holder, desc, key, ptr, size, flags, desc->default_dtt, 0);
+}
+
+parsec_data_t*
+parsec_data_create_typed( parsec_data_t **holder, parsec_data_collection_t *desc,
+                          parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
+                          parsec_datatype_t datatype, int short_columns )
+{
+    return data_create(holder, desc, key, ptr, size, flags, datatype, short_columns);
 }
 
 parsec_data_t*

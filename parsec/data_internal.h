@@ -49,6 +49,9 @@ struct parsec_data_s {
                                                   * are multiple choices. -1 means no preference. */
     uint8_t                    has_user_device_copy; /* Sticky hint: an application device buffer was attached.
                                                       * Check the current slots before using it. */
+    uint8_t                    short_columns;    /* The tile owns fewer rows than the full one of its
+                                                  * collection: its packed bytes do not line up with
+                                                  * the columns of a larger layout. */
     int32_t                    nb_copies;        /* How many valid copies are attached to this data */
     parsec_data_key_t          key;
     struct parsec_data_collection_s*     dc;
@@ -112,6 +115,13 @@ PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_data_copy_t);
 
 #define PARSEC_DATA_GET_COPY(DATA, DEVID) \
     ((DATA)->device_copies[(DEVID)])
+
+/* parsec_data_create() for a tile that does not have the default datatype of
+ * its collection. */
+parsec_data_t *parsec_data_create_typed(parsec_data_t **holder, parsec_data_collection_t *desc,
+                                        parsec_data_key_t key, void *ptr, size_t size,
+                                        parsec_data_flag_t flags, parsec_datatype_t datatype,
+                                        int short_columns);
 
 /* Publish a write to a pinned host copy. An assignment starts at 1;
  * a returning tile carries its remote version as a lower bound. */

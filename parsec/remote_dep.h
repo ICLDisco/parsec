@@ -75,6 +75,9 @@ typedef struct remote_dep_wire_activate_s {
                                         *   receives the same set, unmodified at every hop, finds its own
                                         *   position in it, and from there the peers it has to forward
                                         *   to. */
+    uint32_t             short_columns_mask; /**< outputs sending a tile with fewer rows than a full
+                                              *   one, which must not be received into a larger
+                                              *   layout */
     parsec_assignment_t  locals[MAX_LOCAL_COUNT];
 } remote_dep_wire_activate_t;
 

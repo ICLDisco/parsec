@@ -842,6 +842,9 @@ remote_dep_receive_allocate(parsec_remote_deps_t* deps, int k,
     if( NULL == copy ) {
         copy = remote_dep_copy_allocate(wire->arena, &wire->layout, received, preferred_device, pinned);
     }
+    /* Carried on for the reshapes of the successors and for the forwards */
+    if( PARSEC_UNLIKELY(deps->msg.short_columns_mask & (1U << k)) )
+        copy->original->short_columns = 1;
     return copy;
 }
 
@@ -1987,6 +1990,7 @@ static int remote_dep_comm_pack_dep(int peer,
     msg->length += (data_idx + 1) * (uint32_t)sizeof(uint32_t) + bcast_size;
     *position += msg->length;
     item->cmd.activate.task.output_mask = 0;  /* clean start */
+    msg->short_columns_mask = 0;
     /* Treat for special cases: CTL, Short, etc... */
     for(k = 0, data_idx = 1; deps->outgoing_mask >> k; k++) {
         if( !((1U << k) & deps->outgoing_mask )) continue;
@@ -2010,6 +2014,8 @@ static int remote_dep_comm_pack_dep(int peer,
         }
 #endif
         assert(type_desc->forward.count > 0);
+        if( PARSEC_UNLIKELY(data_desc->data->original->short_columns) )
+            msg->short_columns_mask |= (1U << k);
         /* Embed data (up to short size) with the activate msg */
         parsec_ce.pack_size( &parsec_ce, type_desc->forward.count, type_desc->forward.datatype, &dsize);
         data_sizes[data_idx++] = dsize;
@@ -2498,6 +2504,20 @@ static void remote_dep_comm_recv_activate(parsec_execution_stream_t* es,
         }
 
         ds_idx++;
+
+        /* A receive may declare more than what arrives, but not for a tile with
+         * fewer rows than a full one: its columns would land at the wrong place. */
+        if( PARSEC_UNLIKELY(deps->msg.short_columns_mask & (1U << k)) ) {
+            int element_size = 0;
+            parsec_ce.pack_size(&parsec_ce, 1, type_desc->layout.datatype, &element_size);
+            if( (uint64_t)element_size * type_desc->layout.count > data_sizes[ds_idx] ) {
+                char task_name[MAX_TASK_STRLEN];
+                parsec_fatal("%s: output %d receives %u bytes of a tile with fewer rows than a full one (the last "
+                             "tile row of a LAPACK storage) into a larger layout, which would put its columns at "
+                             "the wrong place. Give the dependency the datatype of the tile.",
+                             remote_dep_cmd_to_string(&deps->msg, task_name, MAX_TASK_STRLEN), k, data_sizes[ds_idx]);
+            }
+        }
 
         if( parsec_param_short_limit && (length > *position) ) {
             /* The receive actually unpacked from the activate message: the

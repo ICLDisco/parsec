@@ -268,6 +268,16 @@ No test reaches that rebuild. Data allocated from an arena keeps its host copy u
 its copies are released, so it may no longer be reachable for such data; it should be
 removed or tested when the device paths move to `move`.
 
+### Tiles with fewer rows than a full one
+
+A LAPACK storage is not padded: when `lm` or `ln` is not a multiple of the tile size, the
+tiles of the last tile row or column own less than a full tile. Each has a datatype of what
+it owns. A tile with fewer columns can be received or reshaped into a full one, as its
+columns land first and in place. A tile with fewer rows cannot: the next column would start
+in the middle of the previous one. So the datum records that its columns are short
+(`short_columns`), the message that carries it says so, and receiving or reshaping it into a
+larger layout is fatal. Such a dependency must give the datatype of the tile.
+
 ## 8. Taskpool dataflow
 
 The version chain also spans taskpools, in the order they were added: a later taskpool's
@@ -350,7 +360,8 @@ Stage 3 lands in four steps:
    Reshaping on the device itself can follow.
 2. LAPACK-storage matrices give boundary tiles their own datatype ([#919]).
 3. The receive rule of section 7 ([#898]).
-4. The device stage in and out convert through the same move.
+4. The device stage in and out convert through the same move. Today the default stage in
+   copies `span` contiguous bytes, which is wrong for a LAPACK-storage tile.
 
 Stage 6 is the largest and hardest to split. Between stages 4 and 6 dependencies still
 carry replica pointers, so an in-place write needs a generation check to catch stale ones.

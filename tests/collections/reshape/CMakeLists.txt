@@ -37,6 +37,10 @@ parsec_addtest_executable(C writeback_reuse)
 target_ptg_sources(writeback_reuse PRIVATE "writeback_reuse.jdf")
 target_link_libraries(writeback_reuse PRIVATE tests_runtime_common)
 
+parsec_addtest_executable(C lapack_boundary)
+target_ptg_sources(lapack_boundary PRIVATE "lapack_boundary.jdf")
+target_link_libraries(lapack_boundary PRIVATE tests_runtime_common)
+
 parsec_addtest_executable(C shape_arena_size SOURCES testing_shape_arena_size.c common.c)
 target_link_libraries(shape_arena_size PRIVATE tests_runtime_common)
 target_ptg_sources(shape_arena_size PRIVATE "shape_arena_size.jdf;")

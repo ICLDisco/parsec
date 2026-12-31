@@ -12,6 +12,7 @@
 #include "parsec/parsec_internal.h"
 #include "parsec/utils/debug.h"
 #include "parsec/data.h"
+#include "parsec/data_internal.h"
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
@@ -28,17 +29,35 @@ static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *
 
 static int      tiled_matrix_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
+/* The datatype of the tile of a key. short_columns is set when the tile owns
+ * fewer rows than a full one. */
+static parsec_datatype_t tiled_matrix_tile_datatype(const parsec_tiled_matrix_t *matrix,
+                                                    parsec_data_key_t key, int *short_columns)
+{
+    const parsec_data_key_t lmt = (parsec_data_key_t)matrix->lmt;
+    int kind = 0;
+
+    if( (PARSEC_DATATYPE_NULL != matrix->boundary_dtt[0]) && ((key % lmt) == lmt - 1) ) kind |= 1;
+    if( (PARSEC_DATATYPE_NULL != matrix->boundary_dtt[1]) &&
+        ((key / lmt) == (parsec_data_key_t)matrix->lnt - 1) ) kind |= 2;
+    *short_columns = kind & 1;
+    return (0 == kind) ? matrix->super.default_dtt : matrix->boundary_dtt[kind - 1];
+}
+
 parsec_data_t*
 parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          void* ptr,
                          int pos,
                          parsec_data_key_t key)
 {
+    int short_columns;
+    parsec_datatype_t datatype = tiled_matrix_tile_datatype(matrix, key, &short_columns);
+
     assert( pos <= matrix->nb_local_tiles );
-    return parsec_data_create( matrix->data_map + pos,
-                              &(matrix->super), key, ptr,
-                              matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
-                              PARSEC_DATA_FLAG_PARSEC_MANAGED);
+    return parsec_data_create_typed( matrix->data_map + pos,
+                                     &(matrix->super), key, ptr,
+                                     matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
+                                     PARSEC_DATA_FLAG_PARSEC_MANAGED, datatype, short_columns);
 }
 
 void
@@ -134,6 +153,8 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
         o->key_dim = NULL;
     }
 
+    for( int kind = 0; kind < 3; kind++ ) tdesc->boundary_dtt[kind] = PARSEC_DATATYPE_NULL;
+
     /* Define the default datatype of the datacollection */
     parsec_datatype_t elem_dt = PARSEC_DATATYPE_NULL;
     ptrdiff_t extent;
@@ -151,6 +172,10 @@ parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc )
 {
     parsec_data_collection_t *dc = (parsec_data_collection_t*)tdesc;
     parsec_type_free(&dc->default_dtt);
+    for( int kind = 0; kind < 3; kind++ ) {
+        if( PARSEC_DATATYPE_NULL != tdesc->boundary_dtt[kind] )
+            parsec_type_free(&tdesc->boundary_dtt[kind]);
+    }
 
     parsec_tiled_matrix_destroy_data( tdesc );
     parsec_data_collection_destroy( dc );

@@ -41,6 +41,15 @@ void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
     layout->displ    = 0;
 }
 
+/* Does the layout into hold more bytes than the layout from */
+static bool layout_outgrows(const parsec_dep_layout_t *into, const parsec_dep_layout_t *from)
+{
+    int into_size, from_size;
+    return PARSEC_SUCCESS == parsec_type_size(into->datatype, &into_size) &&
+           PARSEC_SUCCESS == parsec_type_size(from->datatype, &from_size) &&
+           (uint64_t)into_size * into->count > (uint64_t)from_size * from->count;
+}
+
 /**
  * Copy the data of @p src into @p dst (a host copy) through the layouts of
  * @p layout, with the communication engine.
@@ -72,6 +81,12 @@ static bool copy_layouts(parsec_execution_stream_t *es,
     }
     if( source != src ) {
         parsec_dep_description_retarget(&described.from, src, source);
+    }
+    if( PARSEC_UNLIKELY(source->original->short_columns) &&
+        layout_outgrows(&described.to, &described.from) ) {
+        parsec_fatal("Data %p is a tile with fewer rows than a full one (the last tile row of a LAPACK "
+                     "storage): moving it into a larger layout would put its columns at the wrong place. "
+                     "Give the dependency the datatype of the tile.", (void*)source->original);
     }
     rc = parsec_ce.reshape(&parsec_ce, es,
                            dst, described.to.displ, described.to.datatype, described.to.count,
@@ -192,6 +207,8 @@ static int try_move(parsec_execution_stream_t *es, const parsec_data_move_t *mov
          * version of it. It lives in a data of its own, so its version is only
          * ever compared with the other copies of that data. */
         parsec_data_copy_take_version(host, move->source, 0);
+        /* Nobody else sees the new data yet */
+        host->original->short_columns = move->source->original->short_columns;
         parsec_device_data_copy_unpin_reader(host);
         parsec_future_set(move->future, host);
     } else {
