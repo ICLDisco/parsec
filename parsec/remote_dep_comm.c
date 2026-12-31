@@ -2074,12 +2074,7 @@ static int remote_dep_comm_pack_dep(int peer,
         /* Embed data (up to short size) with the activate msg */
         parsec_ce.pack_size( &parsec_ce, type_desc->forward.count, type_desc->forward.datatype, &dsize);
         data_sizes[data_idx++] = dsize;
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-        /* If we want to reshape before sending, we don't do short messages. */
-        if( (deps->output[k].data.data_future == NULL) && (parsec_param_short_limit) ) {
-#else
         if( parsec_param_short_limit ) {
-#endif
             if((length - (*position)) >= dsize) {
                 parsec_ce.pack(&parsec_ce, ((char*)PARSEC_DATA_COPY_GET_PTR(data_desc->data)) + type_desc->forward.displ,
                                type_desc->forward.count, type_desc->forward.datatype,
@@ -2307,60 +2302,6 @@ remote_dep_comm_put_start(parsec_execution_stream_t* es,
 #if !defined(PARSEC_PROF_DRY_DEP)
     assert(task->output_mask);
     PARSEC_DEBUG_VERBOSE(6, parsec_debug_output, "RDEP:\tPUT mask=%lx deps 0x%lx", task->output_mask, task->source_deps);
-
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    int all_completed = 1;
-    parsec_data_copy_t *old_data;
-    parsec_data_copy_t *reshape_data;
-    /* Check all reshape promises have been fulfill if any */
-    for(k = 0; task->output_mask>>k; k++) {
-        if(!((1U<<k) & task->output_mask)) continue;
-        if( deps->output[k].data.data_future != NULL ){
-            data_repo_t *repo = deps->output[k].data.repo;
-            parsec_key_t repo_key = deps->output[k].data.repo_key;
-
-            old_data = deps->output[k].data.data;
-
-            reshape_data = parsec_future_get_or_trigger(deps->output[k].data.data_future, NULL, NULL, es, NULL, NULL);
-
-            if(reshape_data == NULL){
-                all_completed = 0;
-                continue;
-            }
-
-            PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
-                                 "th%d RESHAPE_PROMISE OBTAINED DEPS-REMOTE [%p:%p] for %s fut %p",
-                                 es->th_id, deps->output[k].data.data, (deps->output[k].data.data)->layout.datatype, "INLINE REMOTE", deps->output[k].data.data_future);
-
-            deps->output[k].data.data = reshape_data;
-
-            PARSEC_DATA_COPY_RETAIN(reshape_data);
-            /* The pin moves to the reshape result, each side only if granted. */
-            int old_pinned = (0 != (deps->pinned_mask & (1U << k)));
-            if( parsec_device_data_copy_pin_reader(reshape_data) ) {
-                deps->pinned_mask |= (1U << k);
-            } else {
-                deps->pinned_mask &= ~(1U << k);
-                parsec_warning("Reshape promise %p produced data copy %p whose memory the device owning "
-                               "it had already reclaimed.", deps->output[k].data_future, reshape_data);
-            }
-            if( old_pinned ) parsec_device_data_copy_unpin_reader(old_data);
-            PARSEC_DATA_COPY_RELEASE(old_data);/*old data has been retained for remote communication*/
-
-            PARSEC_OBJ_RELEASE(deps->output[k].data.data_future);
-            deps->output[k].data.data_future = NULL;
-
-            /* consume from the repo that contains the reshape promise */
-            if( repo != NULL ) data_repo_entry_used_once(repo, repo_key);
-
-        }
-    }
-    if( ! all_completed ) {
-        PARSEC_DEBUG_VERBOSE(4, parsec_comm_output_stream, "RDEP:\tReshaping promises not yet completed for deps 0x%lx. Reschedule.", deps);
-        parsec_list_nolock_push_front(&dep_put_fifo, (parsec_list_item_t*)item);
-        return;
-    }
-#endif
 
     for(k = 0; task->output_mask>>k; k++) {
         assert(k < MAX_PARAM_COUNT);

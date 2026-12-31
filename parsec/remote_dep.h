@@ -176,25 +176,12 @@ struct parsec_dep_data_description_s {
      * successor may then override.
      */
     int32_t preferred_device;
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    /* Keeping current repo & key to be able to consume when
-     * the "remote" successors (aka the communication engine)
-     * have done the reshaping before packing for sending
-     * the data to the remote.
-     */
-    struct data_repo_s            *repo;
-    parsec_key_t                   repo_key;
-#endif
 };
 
 #define PARSEC_AVOID_RESHAPE_AFTER_RECEPTION 0x0F
 struct parsec_reshape_promise_description_s {
     struct parsec_data_copy_s            *data;         /* Data in consumed by reshape promise */
     struct parsec_dep_type_description_s *local;        /* Description to performed reshape */
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    uint32_t                              remote_send_guard; /* Use to prevent multiple remotes setting up
-                                                              * the same reshape promise (workaround comm engine) */
-#endif
     uint32_t                              remote_recv_guard; /* Use to prevent re-reshaping after reception */
 };
 

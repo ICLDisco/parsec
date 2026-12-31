@@ -2414,10 +2414,6 @@ dtd_release_dep_fct(parsec_execution_stream_t *es,
                 /* both sides care about the dep_datatype_index which is the flow_index for DTD */
                 arg->remote_deps->outgoing_mask |= (1 << dep->dep_datatype_index);
                 output->data.data_future = NULL;
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-                output->data.repo = NULL;
-                output->data.repo_key = -1;
-#endif
                 if( !(output->rank_bits[_array_pos] & _array_mask)) {
                     output->rank_bits[_array_pos] |= _array_mask;
                     /* For DTD this means nothing at this point */

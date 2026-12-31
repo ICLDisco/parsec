@@ -539,9 +539,6 @@ parsec_new_reshape_promise(parsec_dep_data_description_t* data,
         future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->layout.datatype;
     }
 
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    future_in_data->remote_send_guard            = 0;
-#endif
     future_in_data->remote_recv_guard            = 0;
 
     parsec_future_init(data_future, parsec_local_reshape_cb, future_in_data,
@@ -628,12 +625,6 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
  * @param[in] es parsec_execution_stream_t.
  * @param[inout] data contains the description of the reshape and holds the
  * new future that is created on the first invocation (when data.data_future==NULL).
- * @param[in] src_rank, dst_rank used to check if this reshape will be used
- * for a remote communication. In that case, it will be set up and retained only
- * for the first remote successor per dep_datatype_index (set for the first one
- * for each different type_remote).
- * @param[in] dep_datatype_index on the predecessor indicating different type_remote.
- *
  * @param[in] predecessor_dep_flow_index predecessor repo info.
  * @param[inout] predecessor_repo predecessor repo info.
  * @param[in] predecessor_repo_entry predecessor repo info.
@@ -651,8 +642,6 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
 static void
 parsec_create_reshape_promise(parsec_execution_stream_t *es,
                               parsec_dep_data_description_t *data,
-                              int src_rank, int dst_rank,
-                              uint8_t dep_datatype_index,
                               uint8_t predecessor_dep_flow_index,
                               data_repo_t *predecessor_repo,
                               data_repo_entry_t *predecessor_repo_entry,
@@ -668,7 +657,7 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
     uint8_t setup_flow_index;
     data_repo_entry_t *setup_repo_entry = NULL;
     int new_future = 0;
-    (void)src_rank; (void)dst_rank; (void)dep_datatype_index; (void)future_in_data;
+    (void)future_in_data;
 
     /* This routine relies on iterate_succcessors running on outputs ordered by
      * reshape type:
@@ -738,13 +727,6 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
 
     future_in_data = ((parsec_reshape_promise_description_t *)data->data_future->cb_fulfill_data_in);
     assert( data->data == future_in_data->data );
-
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    if ( dst_rank != src_rank ) {
-        if ( future_in_data->remote_send_guard & (1 << dep_datatype_index) ) return;
-        future_in_data->remote_send_guard |= (1 << dep_datatype_index);
-    }
-#endif
 
     /* retain the future if it's being reused. */
     if ( !new_future ) PARSEC_OBJ_RETAIN(data->data_future);
@@ -854,12 +836,10 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             || ((data->local.to.datatype == data->data->layout.datatype)
                && (data->local.from.datatype == data->data->layout.datatype)));
 
-#ifndef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
     if (dst_rank != es->virtual_process->parsec_context->my_rank){
         /* avoid setting up reshape for remotes */
         return PARSEC_ITERATE_CONTINUE;
     }
-#endif
 
     if(arg->action_mask & PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE){
         /* Faking predecessor to release local dependencies. */
@@ -867,7 +847,6 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             /* if this dep is not for this rank we don't care */
             return PARSEC_ITERATE_CONTINUE;
         }
-        src_rank = es->virtual_process->parsec_context->my_rank;
         const size_t mixed_bytes = data->data->original->mixed_receive_bytes;
         const int packed =
             PARSEC_SUCCESS == parsec_type_match(data->data->layout.datatype, PARSEC_DATATYPE_PACKED);
@@ -957,8 +936,6 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     }
     parsec_create_reshape_promise(es,
                                   data,
-                                  src_rank, dst_rank,
-                                  dep->dep_datatype_index,
                                   dep->belongs_to->flow_index, arg->output_repo, arg->output_entry,  /*Current task*/
                                   dep->flow->flow_index, successor_repo, successor_repo_key, /* Successor task */
                                   &setup_repo,
@@ -1059,7 +1036,6 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
     if(data->data_future == NULL) {
         parsec_create_reshape_promise(es,
                                       data,
-                                      0, -1, -1, /* no src dst rank */
                                       dep_flow_index, reshape_repo, reshape_repo_entry, /* Current task */
                                       0xFF, NULL, -1, /* Successor task */
                                       &setup_repo,
