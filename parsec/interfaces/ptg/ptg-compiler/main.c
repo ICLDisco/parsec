@@ -116,6 +116,11 @@ static void usage(void)
             "                     in the source code (default don't)\n"
             "  --ignore-property  List (comma separated) of properties to ignore in the JDF\n"
             "                     (default none)\n"
+            "\n"
+            "  --include-dir DIR  Look for the files of the #include directives in DIR, after the\n"
+            "                     directory of the including file (can be repeated)\n"
+            "  --interface        The input is an interface file (.jdfi): only generate its header\n"
+            "                     (--output-h), for the task classes and the code that use it\n"
             "\n",
             DEFAULTS.input,
             DEFAULTS.output_c,
@@ -219,7 +224,9 @@ static void parse_args(int argc, char *argv[])
         { "help",          no_argument,             NULL,  'h' },
         { "preproc",       no_argument,             NULL,  'E' },
         { "showme",        no_argument,             NULL,  's' },
-        { "include",       required_argument,       NULL,  'I' },
+        { "include",       required_argument,       NULL,   4  },
+        { "include-dir",   required_argument,       NULL,   4  },
+        { "interface",     no_argument,             NULL,   3  },
         { "dep-management",required_argument,       NULL,  'M' },
         { "force-profile", no_argument,             NULL,   2  },
         { "ignore-properties", required_argument,   NULL,  'I' },
@@ -285,6 +292,19 @@ static void parse_args(int argc, char *argv[])
         case 2:
             add_to_ignore_properties("profile");
             break;
+        case 3:
+            JDF_COMPILER_GLOBAL_ARGS.interface = 1;
+            JDF_COMPILER_GLOBAL_ARGS.compile = 0;
+            break;
+        case 4: {
+            jdf_name_list_t *nl, **last = &JDF_COMPILER_GLOBAL_ARGS.include_dirs;
+            while( NULL != *last ) last = &(*last)->next;
+            nl = (jdf_name_list_t*)malloc(sizeof(jdf_name_list_t));
+            nl->name = strdup(optarg);
+            nl->next = NULL;
+            *last = nl;
+            break;
+        }
         case 'E':
             /* Don't compile the preprocessed file, instead stop after the preprocessing stage */
             JDF_COMPILER_GLOBAL_ARGS.compile = 0;
@@ -471,6 +491,11 @@ int main(int argc, char *argv[])
 #if defined(PARSEC_HAVE_RECENT_LEX)
     yylex_destroy( scanner );
 #endif  /* defined(PARSEC_HAVE_RECENT_LEX) */
+
+    if( JDF_COMPILER_GLOBAL_ARGS.interface ) {
+        /* An interface file only has a header */
+        return (jdf2c_interface(JDF_COMPILER_GLOBAL_ARGS.output_h, &current_jdf) < 0) ? 1 : 0;
+    }
 
     rc = jdf_sanity_checks( JDF_COMPILER_GLOBAL_ARGS.wmask );
     /* A negative value is a fatal error, already reported by the check that

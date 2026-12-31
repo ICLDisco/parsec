@@ -1,6 +1,31 @@
 Changelog for features specific to the PTG Domain Specific Language
 
 
+2026-12-23
+
+ - A task class may be declared without BODY: the JDF describes the dataflow,
+   and the application gives the incarnations at runtime with
+   `parsec_taskpool_add_incarnation()`. A taskpool started with a task class
+   that has none aborts.
+ - The generated header defines `PARSEC_<jdf>_<task class>_BODY_ARGS(task)`,
+   which declares in a body the names a BODY sees: `this_task`, the globals,
+   the locals, and each flow with its data copy.
+ - The BODY properties `dyld` and `dyldtype`, and `parsec_body.dyld_fn`, are
+   removed: `ptgpp` rejects a JDF that uses them. A body calls the function
+   itself.
+ - The `stage_in` and `stage_out` properties of a GPU BODY must name a function,
+   which goes into the incarnation. The BODY properties `<flow>.size` and
+   `<flow>.dc` are removed and rejected: the device copy has the span of the
+   data, and the stage functions find the data collection from the task.
+ - A CUDA, HIP or DPCPP BODY is generated as a `parsec_task_fn_t`, run by the
+   generic GPU hook like an incarnation given at runtime: the runtime decides
+   which written flows go back to the host. The BODY sees `exec`, and still
+   `gpu_device`, `gpu_stream` and the device-typed `<type>_device` and
+   `<type>_stream`. `parsec_body` and `gpu_task` are gone: use
+   `<type>_stream-><type>_stream` for the native stream, `exec->pushout`
+   to send a flow back to the host, and `parsec_gpu_batch()` to batch.
+
+
 2026-11-16
 
  - A dependency describes the data it moves with `[ shape = %{ ... %} ]`, one

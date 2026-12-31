@@ -176,11 +176,11 @@ BODY [type=CUDA]
     for(int i = 0; i < nbytes; i++) a[i] = byte_of(k, i);
     for(int i = 0; i < ndbl; i++) b[i] = dbl_of(k, i);
     for(int i = 0; i < 2 * ndbl; i++) d[i] = (0 == (i & 1)) ? dbl_of(k, i / 2) : -1.0;
-    if( (cudaSuccess != cudaMemcpyAsync(A, a, (size_t)nbytes, cudaMemcpyHostToDevice, parsec_body.stream)) ||
-        (cudaSuccess != cudaMemcpyAsync(C, a, (size_t)nbytes, cudaMemcpyHostToDevice, parsec_body.stream)) ||
-        (cudaSuccess != cudaMemcpyAsync(B, b, dbytes, cudaMemcpyHostToDevice, parsec_body.stream)) ||
-        (cudaSuccess != cudaMemcpyAsync(D, d, 2 * dbytes, cudaMemcpyHostToDevice, parsec_body.stream)) ||
-        (cudaSuccess != cudaStreamSynchronize(parsec_body.stream)) ) {
+    if( (cudaSuccess != cudaMemcpyAsync(A, a, (size_t)nbytes, cudaMemcpyHostToDevice, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaMemcpyAsync(C, a, (size_t)nbytes, cudaMemcpyHostToDevice, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaMemcpyAsync(B, b, dbytes, cudaMemcpyHostToDevice, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaMemcpyAsync(D, d, 2 * dbytes, cudaMemcpyHostToDevice, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaStreamSynchronize(cuda_stream->cuda_stream)) ) {
         fprintf(stderr, "receive_auto: SEND(%d) cannot write the data on the GPU\n", k);
         (void)parsec_atomic_fetch_inc_int32(&g_errors);
     }
@@ -226,14 +226,14 @@ BODY [type=CUDA]
      * stage D out for CHECK(k) and RECV(k+1). */
     size_t dbytes = (size_t)ndbl * sizeof(double);
     double *d = (double*)malloc(2 * dbytes);
-    if( (cudaSuccess != cudaMemcpyAsync(d, D, 2 * dbytes, cudaMemcpyDeviceToHost, parsec_body.stream)) ||
-        (cudaSuccess != cudaStreamSynchronize(parsec_body.stream)) ) {
+    if( (cudaSuccess != cudaMemcpyAsync(d, D, 2 * dbytes, cudaMemcpyDeviceToHost, cuda_stream->cuda_stream)) ||
+        (cudaSuccess != cudaStreamSynchronize(cuda_stream->cuda_stream)) ) {
         fprintf(stderr, "receive_auto: MOD(%d) cannot read the data from the GPU\n", k);
         (void)parsec_atomic_fetch_inc_int32(&g_errors);
     } else {
         for(int i = 0; i < ndbl; i++) d[2 * i] += 1.0;
-        if( (cudaSuccess != cudaMemcpyAsync(D, d, 2 * dbytes, cudaMemcpyHostToDevice, parsec_body.stream)) ||
-            (cudaSuccess != cudaStreamSynchronize(parsec_body.stream)) ) {
+        if( (cudaSuccess != cudaMemcpyAsync(D, d, 2 * dbytes, cudaMemcpyHostToDevice, cuda_stream->cuda_stream)) ||
+            (cudaSuccess != cudaStreamSynchronize(cuda_stream->cuda_stream)) ) {
             fprintf(stderr, "receive_auto: MOD(%d) cannot write the data on the GPU\n", k);
             (void)parsec_atomic_fetch_inc_int32(&g_errors);
         }

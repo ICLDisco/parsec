@@ -57,7 +57,7 @@ BODY
 {
     const size_t tile_bytes = (size_t)NB * NB * sizeof(double);
     const size_t displ = (1 == MODE) ? DISPL : 0;
-    const parsec_data_copy_t *copy = this_task->data._f_T.data_in;
+    const parsec_data_copy_t *copy = this_task->data->_f_T.data_in;
     const size_t span = copy->original->span;
     const double *tile = (const double*)((const char*)T + displ);
     int wrong = 0;

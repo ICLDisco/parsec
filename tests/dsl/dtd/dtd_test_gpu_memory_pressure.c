@@ -55,8 +55,9 @@
 static int TILE_FULL;
 static double final_values[NB_ARRAYS];
 
-static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int init_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int array_index;
     (void)es;
@@ -65,8 +66,9 @@ static int init_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *host_array;
     int array_index;
     (void)es;
@@ -76,14 +78,12 @@ static int read_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
-static int update_on_cuda(parsec_device_gpu_module_t *gpu_device,
-                          parsec_gpu_task_t *gpu_task,
-                          parsec_gpu_exec_stream_t *gpu_stream)
+static int update_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     void *host_out, *host_in_a, *host_in_b;
     double staging[ARRAY_LEN], first_a, first_b;
-    (void)gpu_device; (void)gpu_stream;
 
     parsec_dtd_unpack_args(this_task, &host_out, &host_in_a, &host_in_b);
     double *dev_out  = parsec_dtd_get_dev_ptr(this_task, 0);

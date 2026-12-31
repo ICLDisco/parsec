@@ -98,7 +98,7 @@ static void *pusher(void *arg)
 
 static parsec_task_t *new_task(int id, int priority)
 {
-    parsec_task_t *task = PARSEC_OBJ_NEW(parsec_task_t);
+    parsec_task_t *task = &PARSEC_OBJ_NEW(parsec_full_task_t)->super;
     task->priority = priority;
     task->locals[0].value = id;
     PARSEC_LIST_ITEM_SINGLETON(task);

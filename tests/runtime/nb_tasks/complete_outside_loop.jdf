@@ -81,9 +81,9 @@ static int a_complete(parsec_taskpool_t *tp, void *data)
     return 0;
 }
 
-static int dtd_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int dtd_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)exec;
     parsec_atomic_fetch_inc_int32(&dtd_ran);
     return PARSEC_HOOK_RETURN_DONE;
 }

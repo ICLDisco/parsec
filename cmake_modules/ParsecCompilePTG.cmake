@@ -59,6 +59,15 @@ function(target_ptg_source_ex)
     set(fnname "${PARSEC_PTGPP_FUNCTION_NAME}")
   endif()
 
+  # The interface files of the target (target_ptg_interfaces): the JDF can
+  # include them, and its header includes the headers generated from them
+  get_property(_iface_files TARGET ${target} PROPERTY PTGPP_INTERFACE_FILES)
+  get_property(_iface_headers TARGET ${target} PROPERTY PTGPP_INTERFACE_HEADERS)
+  foreach(_iface_file IN LISTS _iface_files)
+    get_filename_component(_iface_dir "${_iface_file}" DIRECTORY)
+    list(APPEND _ptgpp_flags "--include-dir;${_iface_dir}")
+  endforeach()
+
   get_property(compile_options SOURCE ${PARSEC_PTGPP_SOURCE} PROPERTY PTGPP_COMPILE_OPTIONS)
   list(APPEND _ptgpp_flags "${compile_options}") #In case the user has set compile options specific to this source
 
@@ -99,14 +108,14 @@ function(target_ptg_source_ex)
           OUTPUT ${outname_h} ${outname_c} ${outname_dpcpp}
           COMMAND $<TARGET_FILE:PaRSEC::parsec-ptgpp> ${_ptgpp_flags} -E -i ${location} -C ${outname_c} -H ${outname_h} -S ${outname_dpcpp} -f ${fnname}
           MAIN_DEPENDENCY ${PARSEC_PTGPP_SOURCE}
-          DEPENDS ${PARSEC_PTGPP_SOURCE} PaRSEC::parsec-ptgpp)
+          DEPENDS ${PARSEC_PTGPP_SOURCE} ${_iface_files} ${_iface_headers} PaRSEC::parsec-ptgpp)
     add_custom_target(ptgpp_${target}.${outname} DEPENDS ${outname_h} ${outname_c} ${outname_dpcpp})
   else(DEFINED outname_dpcpp)
     add_custom_command(
           OUTPUT ${outname_h} ${outname_c}
           COMMAND $<TARGET_FILE:PaRSEC::parsec-ptgpp> ${_ptgpp_flags} -E -i ${location} -C ${outname_c} -H ${outname_h} -f ${fnname}
           MAIN_DEPENDENCY ${PARSEC_PTGPP_SOURCE}
-          DEPENDS ${PARSEC_PTGPP_SOURCE} PaRSEC::parsec-ptgpp)
+          DEPENDS ${PARSEC_PTGPP_SOURCE} ${_iface_files} ${_iface_headers} PaRSEC::parsec-ptgpp)
     add_custom_target(ptgpp_${target}.${outname} DEPENDS ${outname_h} ${outname_c})
   endif(DEFINED outname_dpcpp)
 
@@ -173,3 +182,32 @@ function(target_ptg_sources target mode)
     target_ptg_source_ex(SOURCE ${infile} MODE ${mode} TARGET ${target})
   endforeach()
 endfunction(target_ptg_sources)
+
+#
+# Generate the header of each interface file (.jdfi) passed in ARGN, for the
+# target ${target}: file.jdfi gives file_iface.h in the current binary
+# directory. Call it before target_ptg_sources: the JDF files of the target
+# can then include the interface files, and their generated code includes
+# the headers.
+#
+function(target_ptg_interfaces target mode)
+  if( NOT TARGET PaRSEC::parsec-ptgpp )
+    message(FATAL_ERROR "parsec-ptgpp target was not built but it is required for target ${target}")
+    return()
+  endif( NOT TARGET PaRSEC::parsec-ptgpp )
+  foreach(infile ${ARGN})
+    get_property(location SOURCE ${infile} PROPERTY LOCATION)
+    get_filename_component(stem "${infile}" NAME_WE)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/${stem}_iface.h")
+    add_custom_command(
+          OUTPUT ${header}
+          COMMAND $<TARGET_FILE:PaRSEC::parsec-ptgpp> ${PARSEC_PTGPP_FLAGS} --interface -i ${location} -H ${header}
+          MAIN_DEPENDENCY ${infile}
+          DEPENDS ${infile} PaRSEC::parsec-ptgpp)
+    set_source_files_properties(${header} TARGET_DIRECTORY ${target} PROPERTIES GENERATED 1)
+    target_sources(${target} ${mode} ${header})
+    set_property(TARGET ${target} APPEND PROPERTY PTGPP_INTERFACE_FILES "${location}")
+    set_property(TARGET ${target} APPEND PROPERTY PTGPP_INTERFACE_HEADERS "${header}")
+  endforeach()
+  target_include_directories(${target} ${mode} ${CMAKE_CURRENT_BINARY_DIR})
+endfunction(target_ptg_interfaces)

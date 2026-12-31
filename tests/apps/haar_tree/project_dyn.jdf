@@ -69,7 +69,7 @@ BODY
     err = fabs(d) * pow(2.0, -0.5 * n);
 
     if ((n >= 8) && (err <= thresh)) {
-        this_task->locals.larger_than_thresh.value = 0;
+        this_task->locals->larger_than_thresh.value = 0;
     } else {
       node_t *node = (node_t*)NODE;
 
@@ -92,7 +92,7 @@ BODY
 
     if( verbose > 0 ) {
         int rank = (((parsec_data_collection_t*)treeA)->rank_of((parsec_data_collection_t*)treeA, n, l));
-        fprintf(stderr, "PROJECT(%d, %d) on rank %d, err = %g, larger_than_thresh = %d\n", n, l, rank, err, this_task->locals.larger_than_thresh.value);
+        fprintf(stderr, "PROJECT(%d, %d) on rank %d, err = %g, larger_than_thresh = %d\n", n, l, rank, err, this_task->locals->larger_than_thresh.value);
     }
 
 }
@@ -127,21 +127,21 @@ static int my_project_dyn_startup(parsec_execution_stream_t * es, __parsec_proje
   new_task->task_class = __tp->super.super.task_classes_array[project_dyn_PROJECT.task_class_id];
   new_task->chore_mask = 1<<0;
 
-  new_task->locals.n.value = 0;
-  new_task->locals.l.value = 0;
-  new_task->locals.larger_than_thresh.value = 1;
-  new_task->data._f_RL.source_repo = NULL;
-  new_task->data._f_RL.source_repo_entry = NULL;
-  new_task->data._f_RL.data_in = NULL;
-  new_task->data._f_RL.data_out = NULL;
-  new_task->data._f_NODE.source_repo = NULL;
-  new_task->data._f_NODE.source_repo_entry = NULL;
+  new_task->locals->n.value = 0;
+  new_task->locals->l.value = 0;
+  new_task->locals->larger_than_thresh.value = 1;
+  new_task->data->_f_RL.source_repo = NULL;
+  new_task->data->_f_RL.source_repo_entry = NULL;
+  new_task->data->_f_RL.data_in = NULL;
+  new_task->data->_f_RL.data_out = NULL;
+  new_task->data->_f_NODE.source_repo = NULL;
+  new_task->data->_f_NODE.source_repo_entry = NULL;
   chunk = parsec_arena_get_new_copy(__tp->super.arenas_datatypes[PARSEC_project_dyn_DEFAULT_ADT_IDX].arena, 1, 0, __tp->super.arenas_datatypes[PARSEC_project_dyn_DEFAULT_ADT_IDX].opaque_dtt);
   chunk->original->owner_device = 0;
-  new_task->data._f_NODE.data_out = chunk;
-  new_task->data._f_NODE.data_in = chunk;
-  new_task->data._f_NODE.source_repo = NULL;
-  new_task->data._f_NODE.source_repo_entry = NULL;
+  new_task->data->_f_NODE.data_out = chunk;
+  new_task->data->_f_NODE.data_in = chunk;
+  new_task->data->_f_NODE.source_repo = NULL;
+  new_task->data->_f_NODE.source_repo_entry = NULL;
 
   new_task->priority = 1;
 

@@ -65,9 +65,9 @@ typedef enum {
 #define SECOND_FLOW_SEED 100
 
 int
-task_rank_0( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+task_rank_0( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data;
 
@@ -78,9 +78,9 @@ task_rank_0( parsec_execution_stream_t *es,
 }
 
 int
-task_rank_0_multi( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
+task_rank_0_multi( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data, *second_data;
 
@@ -92,9 +92,9 @@ task_rank_0_multi( parsec_execution_stream_t *es,
 }
 
 int
-task_rank_1( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+task_rank_1( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data;
     int *second_data;
@@ -112,9 +112,9 @@ task_rank_1( parsec_execution_stream_t *es,
 }
 
 int
-task_rank_1_multi( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
+task_rank_1_multi( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data, *second_data, *own_data;
     int expected, expected_second;
@@ -134,9 +134,9 @@ task_rank_1_multi( parsec_execution_stream_t *es,
 /* Overwrites the tile it was given: whoever still has to read what the root
  * sent must not see this. */
 int
-task_writer( parsec_execution_stream_t *es,
-             parsec_task_t *this_task )
+task_writer( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data, *own_data;
 

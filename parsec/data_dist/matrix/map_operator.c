@@ -187,7 +187,7 @@ add_task_to_list(parsec_execution_stream_t *es,
 {
     parsec_task_t** pready_list = (parsec_task_t**)_ready_lists;
     /* raw storage: PARSEC_COPY_EXECUTION_CONTEXT constructs the task */
-    parsec_task_t* new_context = (parsec_task_t*)parsec_thread_mempool_pop( es->context_mempool );
+    parsec_task_t* new_context = parsec_task_allocate_raw(es, newcontext->taskpool, newcontext->task_class);
 
     PARSEC_COPY_EXECUTION_CONTEXT(new_context, newcontext);
     pready_list[vpid_dst] = (parsec_task_t*)parsec_list_item_ring_push_sorted( (parsec_list_item_t*)(pready_list[vpid_dst]),
@@ -209,7 +209,9 @@ static void iterate_successors(parsec_execution_stream_t *es,
     int m = this_task->locals[0].value+1;
     int n = this_task->locals[1].value;
     parsec_task_t nt;
+    parsec_task_storage_t nt_storage;
 
+    PARSEC_TASK_ATTACH_STORAGE(&nt, &nt_storage);
     nt.priority = 0;
     nt.chore_mask = PARSEC_DEV_ANY_TYPE;
     nt.data[0].source_repo_entry = NULL;  /* src  */
@@ -428,12 +430,14 @@ static void parsec_map_operator_startup_fn(parsec_context_t *context,
 {
     parsec_map_operator_taskpool_t *__tp = (parsec_map_operator_taskpool_t*)tp;
     parsec_task_t fake_context;
+    parsec_task_storage_t fake_storage;
     parsec_task_t *ready_list;
     int m = 0, n = 0, count = 0, vpid = 0;
     parsec_execution_stream_t* es;
 
     *startup_list = NULL;
     PARSEC_OBJ_CONSTRUCT(&fake_context, parsec_task_t);
+    PARSEC_TASK_ATTACH_STORAGE(&fake_context, &fake_storage);
     fake_context.task_class = &parsec_map_operator;
     fake_context.taskpool = tp;
     fake_context.priority = 0;

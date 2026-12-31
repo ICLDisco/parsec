@@ -87,8 +87,9 @@ my_rank_of(parsec_task_t *this_task)
 
 /* INOUT: start from a known state */
 int
-task_initialize(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_initialize(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     shared_t *shared;
     int where;
@@ -103,8 +104,9 @@ task_initialize(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* INPUT: no writer of a run before or after may run alongside, and the data is what was written before */
 int
-task_read(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_read(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     shared_t *shared;
     int expected_counter, id, where;
@@ -128,8 +130,9 @@ task_read(parsec_execution_stream_t *es, parsec_task_t *this_task)
 /* ATOMIC_WRITE: concurrent with the other tasks of its run, and with nothing else. It has to see the
  * result of all the runs before it, wherever they executed. */
 int
-task_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     shared_t *shared;
     int slot, first_slot, run_size, where;
@@ -178,8 +181,9 @@ task_atomic_write(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* INPUT or INOUT: everything written by the runs before has to be there, and no run is going on here */
 int
-task_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     shared_t *shared;
     int expected_counter, nb_slots, where;

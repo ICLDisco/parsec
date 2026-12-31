@@ -822,7 +822,7 @@ static char *dump_data_initialization_from_data_array(void **elem, void *arg)
     string_arena_init(sa);
 
     string_arena_add_string(sa,
-                            "  parsec_data_copy_t *_f_%s = this_task->data._f_%s.data_%s;\n",
+                            "  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_%s;\n",
                             varname, f->varname, where);
     string_arena_add_string(sa,
                             "  void *%s = PARSEC_DATA_COPY_GET_PTR(_f_%s); (void)%s;\n",
@@ -844,7 +844,7 @@ static char *dump_data_copy_init_for_inline_function(void **elem, void *arg)
 
     string_arena_init(sa);
     string_arena_add_string(sa,
-                            "  parsec_data_copy_t *_f_%s = this_task->data._f_%s.data_%s;\n"
+                            "  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_%s;\n"
                             "  (void)_f_%s;",
                             varname, f->varname, where,
                             varname
@@ -1411,30 +1411,96 @@ static inline char* jdf_generate_task_typedef(void **elt, void* arg)
                             nb_flows, f->fname, nb_flows, f->fname);
     string_arena_add_string(sa, "typedef struct %s {\n"
                             "%s"
-                            "  parsec_data_pair_t unused[MAX_LOCAL_COUNT-%d];\n"
+                            "%s"
                             "} %s;\n\n",
                             parsec_get_name(NULL, f, "data_s"),
                             string_arena_get_string(sa_data),
-                            nb_flows,
+                            (0 == nb_flows) ? "  parsec_data_pair_t unused[1];\n" : "",
                             parsec_get_name(NULL, f, "data_t"));
+    /* The same layout as parsec_task_t, with typed locals and data, followed
+     * by the storage they point to (see parsec_task_allocate). The values of
+     * the interface it implements come first, at the offset where the
+     * interface expects them. */
     string_arena_add_string(sa, "typedef struct %s {\n"
                             "    PARSEC_MINIMAL_EXECUTION_CONTEXT\n"
                             "#if defined(PARSEC_PROF_TRACE)\n"
                             "    parsec_task_prof_info_t prof_info;\n"
                             "#endif /* defined(PARSEC_PROF_TRACE) */\n"
-                            "    struct __parsec_%s_%s_assignment_s locals;\n"
+                            "    struct __parsec_%s_%s_assignment_s *locals;\n"
                             "#if defined(PARSEC_SIM)\n"
                             "    int                        sim_exec_date;\n"
                             "#endif\n"
-                            "    struct __parsec_%s_%s_data_s data;\n"
-                            "} %s;\n\n",
+                            "    struct __parsec_%s_%s_data_s *data;\n"
+                            "    struct {\n",
                             parsec_get_name(NULL, f, "task_s"),
+                            jdf_basename, f->fname,
+                            jdf_basename, f->fname);
+    if( NULL != f->interface )
+        string_arena_add_string(sa, "        parsec_%s_values_t values;\n", f->interface->name);
+    string_arena_add_string(sa, "        struct __parsec_%s_%s_assignment_s locals;\n"
+                            "        struct __parsec_%s_%s_data_s data;\n"
+                            "    } storage;\n"
+                            "} %s;\n\n",
                             jdf_basename, f->fname,
                             jdf_basename, f->fname,
                             parsec_get_name(NULL, f, "task_t"));
+    if( NULL != f->interface ) {
+        string_arena_add_string(sa, "#if !defined(__cplusplus)\n"
+                                "_Static_assert(offsetof(%s, storage.values) == offsetof(parsec_%s_task_t, values),\n"
+                                "               \"the values of %s are not where the interface %s expects them\");\n"
+                                "#endif  /* !defined(__cplusplus) */\n\n",
+                                parsec_get_name(NULL, f, "task_t"), f->interface->name,
+                                f->fname, f->interface->name);
+    }
     string_arena_free(sa_locals);
     string_arena_free(sa_data);
     return string_arena_get_string(sa);
+}
+
+/**
+ * Generate in the header a macro that declares, for a task of the task class f,
+ * the variables a BODY can use: this_task, __parsec_tp, the globals, the locals,
+ * and for every data flow X the copy _f_X and its pointer X. An incarnation
+ * provided at runtime starts with it and can then be written as the BODY would.
+ */
+static void jdf_generate_task_body_args(const jdf_t *jdf, const jdf_function_entry_t *f)
+{
+    expr_info_t info = EMPTY_EXPR_INFO;
+    jdf_global_entry_t *g;
+    jdf_variable_list_t *vl;
+    jdf_dataflow_t *fl;
+
+    info.sa = string_arena_new(64);
+    info.prefix = "";
+    info.suffix = "";
+    info.assignments = "assignments";
+
+    houtput("#define PARSEC_%s_%s_BODY_ARGS(TASK) \\\n"
+            "  %s *this_task = (%s *)(TASK); \\\n"
+            "  parsec_%s_taskpool_t *__parsec_tp = (parsec_%s_taskpool_t *)this_task->taskpool; \\\n",
+            jdf_basename, f->fname,
+            parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
+            jdf_basename, jdf_basename);
+    for( g = jdf->globals; NULL != g; g = g->next ) {
+        jdf_expr_t *type_str = jdf_find_property(g->properties, "type", NULL);
+        string_arena_init(info.sa);
+        houtput("  %s %s = __parsec_tp->_g_%s; (void)%s; \\\n",
+                (NULL == type_str) ? "int" : dump_expr((void**)type_str, &info),
+                g->name, g->name, g->name);
+    }
+    for( vl = f->locals; NULL != vl; vl = vl->next ) {
+        houtput("  const int %s = this_task->locals->%s.value; (void)%s; \\\n",
+                vl->name, vl->name, vl->name);
+    }
+    for( fl = f->dataflow; NULL != fl; fl = fl->next ) {
+        if( fl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        houtput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_out; (void)_f_%s; \\\n"
+                "  void *%s = PARSEC_DATA_COPY_GET_PTR(_f_%s); (void)%s; \\\n",
+                fl->varname, fl->varname, fl->varname,
+                fl->varname, fl->varname, fl->varname);
+    }
+    houtput("  (void)this_task; (void)__parsec_tp\n\n");
+    string_arena_free(info.sa);
 }
 
 static void jdf_generate_header_file(const jdf_t* jdf)
@@ -1454,6 +1520,13 @@ static void jdf_generate_header_file(const jdf_t* jdf)
             "#include \"parsec/parsec_internal.h\"\n"
             "#include \"parsec/remote_dep.h\"\n\n"
             );
+    for( jdf_interface_t *iface = jdf->interfaces; NULL != iface; iface = iface->next ) {
+        jdf_interface_t *prev;
+        if( NULL == iface->header ) continue;
+        for( prev = jdf->interfaces; (prev != iface) && strcmp(prev->header, iface->header); prev = prev->next ) /* nothing */;
+        if( prev == iface )
+            houtput("#include \"%s\"\n", iface->header);
+    }
     houtput("BEGIN_C_DECLS\n\n");
 
     for( g = jdf->datatypes; NULL != g; g = g->next ) {
@@ -1501,6 +1574,8 @@ static void jdf_generate_header_file(const jdf_t* jdf)
 
     houtput("%s", UTIL_DUMP_LIST(sa1, jdf->functions, next, jdf_generate_task_typedef, sa3,
                                  "", "", "\n", "\n"));
+    for( jdf_function_entry_t *f = jdf->functions; NULL != f; f = f->next )
+        jdf_generate_task_body_args(jdf, f);
     string_arena_free(sa1);
     string_arena_free(sa2);
     string_arena_free(sa3);
@@ -2101,10 +2176,10 @@ static void jdf_generate_affinity( const jdf_t *jdf, const jdf_function_entry_t 
     info.sa = sa5;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
     coutput("%s\n"
             "  /* Silent Warnings: should look into predicate to know what variables are useful */\n"
@@ -2142,7 +2217,7 @@ static void jdf_generate_initfinal_data_for_call(const jdf_call_t *call,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     assert( call->var == NULL );
     if ( call->parameters != NULL ) {
@@ -2181,7 +2256,7 @@ static int jdf_generate_initfinal_data_for_dep(const jdf_dep_t *dep,
     info.sa = sa1;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     switch( dep->guard->guard_type ) {
     case JDF_GUARD_UNCONDITIONAL:
@@ -2286,7 +2361,7 @@ static int jdf_generate_initfinal_data( const jdf_t *jdf,
 
 
         ai.sa = sa2;
-        ai.holder = "this_task->locals.";
+        ai.holder = "this_task->locals->";
         ai.expr = NULL;
         coutput("%s\n"
                 "    /* Silent Warnings: should look into predicate to know what variables are useful */\n"
@@ -2893,7 +2968,7 @@ static void jdf_generate_direct_input_conditions(const jdf_t *jdf, const jdf_fun
     string_arena_t *sa = string_arena_new(64);
     int write_next_label, continue_if_true, goto_if_false, goto_if_true, skip_continue;
 
-    coutput("  %s "JDF2C_NAMESPACE"_tmp_locals = *(%s*)&this_task->locals;\n"
+    coutput("  %s "JDF2C_NAMESPACE"_tmp_locals = *(%s*)this_task->locals;\n"
             "  (void)"JDF2C_NAMESPACE"_tmp_locals;\n",
             parsec_get_name(jdf, f, "parsec_assignment_t"),
             parsec_get_name(jdf, f, "parsec_assignment_t"));
@@ -3111,15 +3186,15 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             jdf_basename, jdf_basename);
 
     for(vl = f->locals; vl != NULL; vl = vl->next)
-        coutput("  int %s = this_task->locals.%s.value;  /* retrieve value saved during the last iteration */\n", vl->name, vl->name);
+        coutput("  int %s = this_task->locals->%s.value;  /* retrieve value saved during the last iteration */\n", vl->name, vl->name);
 
     coutput("  for(int _i = 0; _i < context->nb_vp; pready_ring[_i++] = NULL );\n"
-            "  if( 0 != this_task->locals.reserved[0].value ) {\n"
-            "    this_task->locals.reserved[0].value = 1; /* reset the submission process */\n"
+            "  if( 0 != this_task->locals->reserved[0].value ) {\n"
+            "    this_task->locals->reserved[0].value = 1; /* reset the submission process */\n"
             "    restore_context = 1;\n"
             "    goto restore_context_0;\n"
             "  }\n"
-            "  this_task->locals.reserved[0].value = 1; /* a sane default value */\n");
+            "  this_task->locals->reserved[0].value = 1; /* a sane default value */\n");
 
     string_arena_init(sa1);
     string_arena_init(sa2);
@@ -3127,16 +3202,16 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
     info1.sa = sa1;
     info1.prefix = "";
     info1.suffix = "";
-    info1.assignments = "&this_task->locals";
+    info1.assignments = "this_task->locals";
 
     idx = 0;
     for(vl = f->locals; vl != NULL; vl = vl->next, idx++) {
         if(vl->expr->op == JDF_RANGE) {
-            coutput("%s  for(this_task->locals.%s.value = %s = %s;\n",
+            coutput("%s  for(this_task->locals->%s.value = %s = %s;\n",
                     indent(nesting), vl->name, vl->name, dump_expr((void**)vl->expr->jdf_ta1, &info1));
-            coutput("%s      this_task->locals.%s.value <= %s;\n",
+            coutput("%s      this_task->locals->%s.value <= %s;\n",
                     indent(nesting), vl->name, dump_expr((void**)vl->expr->jdf_ta2, &info1));
-            coutput("%s      this_task->locals.%s.value += %s, %s = this_task->locals.%s.value) {\n",
+            coutput("%s      this_task->locals->%s.value += %s, %s = this_task->locals->%s.value) {\n",
                     indent(nesting), vl->name, dump_expr((void**)vl->expr->jdf_ta3, &info1), vl->name, vl->name);
             nesting++;
         } else if( NULL != vl->expr->local_variables ) {
@@ -3154,10 +3229,10 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
                             ld->alias, dump_expr((void**)ld->jdf_ta2, &info1));
                     coutput("%s += %s) {\n",
                             ld->alias, dump_expr((void**)ld->jdf_ta3, &info1));
-                    coutput("%s      this_task->locals.ldef[%d].value = %s;\n",
+                    coutput("%s      this_task->locals->ldef[%d].value = %s;\n",
                             indent(nesting), ld->ldef_index, ld->alias);
                     coutput("%s    restore_context_%d:\n"
-                            "%s      %s = this_task->locals.ldef[%d].value;\n"
+                            "%s      %s = this_task->locals->ldef[%d].value;\n"
                             "%s      if( restore_context ) goto restore_context_%d;\n",
                             indent(nesting), ctx_level,
                             indent(nesting), ld->alias, ld->ldef_index,
@@ -3166,9 +3241,9 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
                     nesting+=2;
                 } else {
                     coutput("%s  { /* block for the local variable '%s' */\n"
-                            "%s     this_task->locals.ldef[%d].value = %s;\n"
+                            "%s     this_task->locals->ldef[%d].value = %s;\n"
                             "%s   restore_context_%d:\n"
-                            "%s     %s = this_task->locals.ldef[%d].value;\n"
+                            "%s     %s = this_task->locals->ldef[%d].value;\n"
                             "%s     if( restore_context ) goto restore_context_%d;\n",
                             indent(nesting), ld->alias,
                             indent(nesting), ld->ldef_index, dump_expr((void**)ld, &info1),
@@ -3179,10 +3254,10 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
                     ctx_level++;
                 }
             }
-            coutput("%s    this_task->locals.%s.value = %s = %s;\n",
+            coutput("%s    this_task->locals->%s.value = %s = %s;\n",
                     indent(nesting), vl->name, vl->name, dump_expr((void**)vl->expr, &info1));
         } else {
-            coutput("%s  this_task->locals.%s.value = %s = %s;\n",
+            coutput("%s  this_task->locals->%s.value = %s = %s;\n",
                     indent(nesting), vl->name, vl->name, dump_expr((void**)vl->expr, &info1));
         }
         inner_vl = vl;
@@ -3209,7 +3284,9 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             "%s  } else {\n"
             "%s    vpid = (vpid + 1) %% context->nb_vp;  /* spread the initial joy */\n"
             "%s  }\n"
-            "%s  new_task = (%s*)parsec_thread_mempool_allocate( context->virtual_processes[vpid]->execution_streams[0]->context_mempool );\n",
+            "%s  new_task = (%s*)parsec_task_allocate( context->virtual_processes[vpid]->execution_streams[0],\n"
+            "%s                                        (parsec_taskpool_t*)__parsec_tp,\n"
+            "%s                                        __parsec_tp->super.super.task_classes_array[%s_%s.task_class_id] );\n",
             indent(nesting), f->predicate->func_or_mem,
             indent(nesting), f->predicate->func_or_mem, f->predicate->func_or_mem,
             UTIL_DUMP_LIST(sa2, f->predicate->parameters, next,
@@ -3225,7 +3302,9 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             indent(nesting),
             indent(nesting),
             indent(nesting),
-            indent(nesting), parsec_get_name(jdf, f, "task_t"));
+            indent(nesting), parsec_get_name(jdf, f, "task_t"),
+            indent(nesting),
+            indent(nesting), jdf_basename, f->fname);
 
     JDF_COUNT_LIST_ENTRIES(f->locals, jdf_variable_list_t, next, nb_locals);
     coutput("%s  /* Copy only the valid elements from this_task to new_task one */\n"
@@ -3237,12 +3316,12 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
             indent(nesting), jdf_basename, f->fname,
             indent(nesting));
     for(vl = f->locals; vl != NULL; vl = vl->next, idx++)
-        coutput("%s  new_task->locals.%s.value = this_task->locals.%s.value;\n", indent(nesting), vl->name, vl->name);
+        coutput("%s  new_task->locals->%s.value = this_task->locals->%s.value;\n", indent(nesting), vl->name, vl->name);
 
     coutput("%s  PARSEC_LIST_ITEM_SINGLETON(new_task);\n",
             indent(nesting));
     if( NULL != f->priority ) {
-        coutput("%s  new_task->priority = __parsec_tp->super.super.priority + priority_of_%s_%s_as_expr_fct((__parsec_%s_internal_taskpool_t*)new_task->taskpool, &new_task->locals);\n",
+        coutput("%s  new_task->priority = __parsec_tp->super.super.priority + priority_of_%s_%s_as_expr_fct((__parsec_%s_internal_taskpool_t*)new_task->taskpool, new_task->locals);\n",
                 indent(nesting), jdf_basename, f->fname, jdf_basename);
     } else {
         coutput("%s  new_task->priority = __parsec_tp->super.super.priority;\n", indent(nesting));
@@ -3253,11 +3332,11 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
     {
         struct jdf_dataflow *dataflow = f->dataflow;
         for(idx = 0; NULL != dataflow; idx++, dataflow = dataflow->next ) {
-            coutput("%s  new_task->data._f_%s.source_repo_entry = NULL;\n"
-                    "%s  new_task->data._f_%s.source_repo       = NULL;\n"
-                    "%s  new_task->data._f_%s.data_in         = NULL;\n"
-                    "%s  new_task->data._f_%s.data_out        = NULL;\n"
-                    "%s  new_task->data._f_%s.fulfill         = 0;\n",
+            coutput("%s  new_task->data->_f_%s.source_repo_entry = NULL;\n"
+                    "%s  new_task->data->_f_%s.source_repo       = NULL;\n"
+                    "%s  new_task->data->_f_%s.data_in         = NULL;\n"
+                    "%s  new_task->data->_f_%s.data_out        = NULL;\n"
+                    "%s  new_task->data->_f_%s.fulfill         = 0;\n",
                     indent(nesting), dataflow->varname,
                     indent(nesting), dataflow->varname,
                     indent(nesting), dataflow->varname,
@@ -3282,8 +3361,8 @@ static void jdf_generate_startup_tasks(const jdf_t *jdf, const jdf_function_entr
     coutput("%s restore_context_%d:  /* we jump here just so that we have code after the label */\n", indent(nesting), ctx_level);
     coutput("%s  restore_context = 0;\n"
             "%s  (void)restore_context;\n"
-            "%s  if( nb_tasks > this_task->locals.reserved[0].value ) {\n"
-            "%s    if( (size_t)this_task->locals.reserved[0].value < parsec_task_startup_iter ) this_task->locals.reserved[0].value <<= 1;\n",
+            "%s  if( nb_tasks > this_task->locals->reserved[0].value ) {\n"
+            "%s    if( (size_t)this_task->locals->reserved[0].value < parsec_task_startup_iter ) this_task->locals->reserved[0].value <<= 1;\n",
             indent(nesting), indent(nesting), indent(nesting), indent(nesting));
     if(jdf_uses_dynamic_termdet(jdf)) {
         coutput("%s      __parsec_tp->super.super.tdm.module->taskpool_addto_nb_tasks(&__parsec_tp->super.super, nb_tasks);\n",
@@ -3957,7 +4036,7 @@ static void jdf_generate_simulation_cost_fct(const jdf_t *jdf, const jdf_functio
     (void)jdf;
 
     ai.sa = sa;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
 
     coutput("#if defined(PARSEC_SIM)\n"
@@ -3979,7 +4058,7 @@ static void jdf_generate_simulation_cost_fct(const jdf_t *jdf, const jdf_functio
     info.prefix = "";
     info.suffix = "";
     info.sa = sa;
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
     coutput("  return %s;\n", dump_expr((void**)f->simcost, &info));
     coutput("}\n"
             "#endif\n"
@@ -3987,6 +4066,32 @@ static void jdf_generate_simulation_cost_fct(const jdf_t *jdf, const jdf_functio
 
     string_arena_free(sa);
     string_arena_free(sa1);
+}
+
+/**
+ * Is a BODY of the given type run by the generic GPU hook ?
+ */
+static int jdf_body_type_is_gpu(const jdf_def_list_t *type_property)
+{
+    return (NULL != type_property) &&
+        (!strcasecmp(type_property->expr->jdf_var, "cuda") ||
+         !strcasecmp(type_property->expr->jdf_var, "hip")  ||
+         !strcasecmp(type_property->expr->jdf_var, "dpcpp"));
+}
+
+/**
+ * The name of the function holding a GPU BODY of a task class. It is global for
+ * DPCPP, so it is unique among the JDFs. To be freed by the caller.
+ */
+static char* jdf_gpu_body_name(const jdf_function_entry_t *f, const char *dev_upper)
+{
+    char *body_name;
+
+    if( asprintf(&body_name, "body_of_%s_%s_%s", jdf_basename, f->fname, dev_upper) < 0 ) {
+        jdf_fatal(JDF_OBJECT_LINENO(f), "Out of memory naming the %s body of %s\n", dev_upper, f->fname);
+        exit(1);
+    }
+    return body_name;
 }
 
 static void
@@ -3997,17 +4102,17 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
 {
     jdf_body_t* body = f->bodies;
     jdf_def_list_t* type_property;
-    jdf_def_list_t* dyld_property;
     jdf_def_list_t* evaluate_property = NULL;
     jdf_def_list_t* device_property = NULL;
     jdf_def_list_t* batch_property = NULL;
+    jdf_def_list_t* stage_in_property = NULL;
+    jdf_def_list_t* stage_out_property = NULL;
 
     (void)jdf;
     string_arena_add_string(sa, "static const __parsec_chore_t __%s_chores[] ={\n", base_name);
-    do {
+    for( ; NULL != body; body = body->next ) {
         char* dev_upper;
         jdf_find_property(body->properties, "type", &type_property);
-        jdf_find_property(body->properties, "dyld", &dyld_property);
         jdf_find_property(body->properties, JDF_BODY_PROP_EVALUATE, &evaluate_property);
         jdf_find_property(body->properties, "batch", &batch_property);
         if( NULL == type_property) {
@@ -4021,20 +4126,11 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
             string_arena_add_string(sa, " | PARSEC_DEV_CHORE_ALLOW_BATCH");
         }
         string_arena_add_string(sa, ",\n");
-        string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
-        if( NULL == dyld_property ) {
-            string_arena_add_string(sa, "      .dyld     = NULL,\n");
-        } else {
-            jdf_def_list_t* dyld_proptotype_property;
-            jdf_find_property(body->properties, "dyldtype", &dyld_proptotype_property);
-            if ( NULL == dyld_proptotype_property ) {
-                fprintf(stderr,
-                        "Internal Error: function prototype (dyldtype) of dyld function (%s) is not defined in %s body of task %s at line %d\n",
-                        dyld_property->expr->jdf_var, dev_upper, f->fname, JDF_OBJECT_LINENO( body ) );
-                assert( NULL != dyld_proptotype_property );
-            }
-            string_arena_add_string(sa, "      .dyld     = \"%s\",\n", dyld_property->expr->jdf_var);
-        }
+        if( jdf_body_type_is_gpu(type_property) &&
+            !(profile_enabled(f->properties) && profile_enabled(body->properties)) )
+            string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NO_EXEC_PROFILE,\n");
+        else
+            string_arena_add_string(sa, "      .flags    = PARSEC_CHORE_FLAG_NONE,\n");
         jdf_find_property(body->properties, "device", &device_property);
         if( evaluate_property && device_property ) {
             fprintf(stdout, "Warning: Property %s defined at line %d is overruled by %s defined at line %d.\n", device_property->name, JDF_OBJECT_LINENO(device_property), evaluate_property->name, JDF_OBJECT_LINENO(evaluate_property));
@@ -4046,11 +4142,24 @@ jdf_generate_function_incarnation_list( const jdf_t *jdf,
         else
             string_arena_add_string(sa, "      .evaluate = (parsec_evaluate_function_t*)%s,\n",
                                     (NULL == evaluate_property) ? "NULL" : evaluate_property->expr->jdf_c_code.fname);
-        string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s },\n", base_name, dev_upper);
+        if( jdf_body_type_is_gpu(type_property) ) {
+            char *body_name = jdf_gpu_body_name(f, dev_upper);
+            string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)parsec_generic_gpu_hook,\n"
+                                        "      .body     = %s", body_name);
+            free(body_name);
+        } else {
+            string_arena_add_string(sa, "      .hook     = (parsec_hook_t*)hook_of_%s_%s", base_name, dev_upper);
+        }
+        jdf_find_property(body->properties, "stage_in", &stage_in_property);
+        if( NULL != stage_in_property )
+            string_arena_add_string(sa, ",\n      .stage_in  = %s", stage_in_property->expr->jdf_var);
+        jdf_find_property(body->properties, "stage_out", &stage_out_property);
+        if( NULL != stage_out_property )
+            string_arena_add_string(sa, ",\n      .stage_out = %s", stage_out_property->expr->jdf_var);
+        string_arena_add_string(sa, " },\n");
         string_arena_add_string(sa, "#endif  /* defined(PARSEC_HAVE_DEV_%s_SUPPORT) */\n", dev_upper);
         free(dev_upper);
-        body = body->next;
-    } while (NULL != body);
+    }
     string_arena_add_string(sa,
                             "    { .type     = PARSEC_DEV_NONE,\n"
                             "      .flags    = PARSEC_CHORE_FLAG_NONE,\n"
@@ -4070,7 +4179,7 @@ static void jdf_generate_release_task_fct(const jdf_t *jdf, jdf_function_entry_t
             jdf_basename);
     if( !(f->user_defines & JDF_FUNCTION_HAS_UD_DEPENDENCIES_FUNS) ) {
         coutput("    parsec_hash_table_t *ht = (parsec_hash_table_t*)__parsec_tp->super.super.dependencies_array[%d];\n"
-                "    parsec_key_t key = this_task->task_class->make_key((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)&this_task->locals);\n"
+                "    parsec_key_t key = this_task->task_class->make_key((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)this_task->locals);\n"
                 "    parsec_hashable_dependency_t *hash_dep = (parsec_hashable_dependency_t *)parsec_hash_table_remove(ht, key);\n",
                 f->task_class_id);
         if( f->user_defines & JDF_FUNCTION_HAS_UD_STARTUP_TASKS_FUN ) {
@@ -4219,13 +4328,19 @@ static void jdf_generate_one_function( const jdf_t *jdf, jdf_function_entry_t *f
                             "  .nb_flows = %d,\n"
                             "  .nb_parameters = %d,\n"
                             "  .nb_locals = %d,\n"
-                            "  .task_class_type = PARSEC_TASK_CLASS_TYPE_PTG,\n",
+                            "  .task_class_type = PARSEC_TASK_CLASS_TYPE_PTG,\n"
+                            "  .task_size = sizeof(%s),\n"
+                            "  .task_locals_offset = offsetof(%s, storage.locals),\n"
+                            "  .task_data_offset = offsetof(%s, storage.data),\n",
                             JDF_OBJECT_ONAME(f),
                             f->fname,
                             f->task_class_id,
                             input_index,
                             nbparameters,
-                            nbdefinitions);
+                            nbdefinitions,
+                            parsec_get_name(jdf, f, "task_t"),
+                            parsec_get_name(jdf, f, "task_t"),
+                            parsec_get_name(jdf, f, "task_t"));
 
     sprintf(prefix, "symb_%s_%s_", jdf_basename, f->fname);
     jdf_generate_symbols(jdf, f, prefix);
@@ -4534,6 +4649,13 @@ static void jdf_generate_startup_hook( const jdf_t *jdf )
             "    else if( NULL != device->taskpool_unregister ) device->taskpool_unregister(device, __parsec_base);\n"
             "  }\n"
             "  __parsec_base->devices_index_mask = __parsec_devices_mask;\n");
+    coutput("  /* A task class declared without BODY gets its incarnations from parsec_taskpool_add_incarnation */\n"
+            "  for( i = 0; i < PARSEC_%s_NB_TASK_CLASSES; i++ ) {\n"
+            "    const parsec_task_class_t *tc = __parsec_base->task_classes_array[i];\n"
+            "    if( PARSEC_DEV_NONE == (tc->incarnations[0].type & PARSEC_DEV_ANY_TYPE) )\n"
+            "      parsec_fatal(\"Task class %%s of taskpool %%s has no incarnation\", tc->name, __parsec_base->taskpool_name);\n"
+            "  }\n",
+            jdf_basename);
     coutput("  /* Remove all the chores without a backend device. A task class that would be\n"
             "   * left with none keeps them and warns; there is nothing startup can do about\n"
             "   * it here, so the count is dropped. */\n"
@@ -4543,7 +4665,7 @@ static void jdf_generate_startup_hook( const jdf_t *jdf )
             "    parsec_task_t* task = (parsec_task_t*)parsec_thread_mempool_allocate(context->virtual_processes[0]->execution_streams[0]->context_mempool);\n"
             "    task->taskpool = __parsec_base;\n"
             "    task->chore_mask = PARSEC_DEV_CPU;\n"
-            "    memset(&task->locals, 0, sizeof(parsec_assignment_t) * MAX_LOCAL_COUNT);\n"
+            "    memset(task->locals, 0, sizeof(parsec_assignment_t) * MAX_LOCAL_COUNT);\n"
             "    PARSEC_LIST_ITEM_SINGLETON(task);\n"
             "    task->priority = -1;\n"
             "    task->task_class = task->taskpool->task_classes_array[PARSEC_%s_NB_TASK_CLASSES + i];\n"
@@ -4979,7 +5101,7 @@ static char *jdf_create_code_assignments_calls(string_arena_t *sa, int spaces,
   infosrc.sa = sa2;
   infosrc.prefix = "";
   infosrc.suffix = "";
-  infosrc.assignments = "&this_task->locals";
+  infosrc.assignments = "this_task->locals";
 
   for(vl = f->locals; vl != NULL; vl = vl->next) {
       /* Is this definition a parameter or a value? */
@@ -5053,7 +5175,7 @@ jdf_generate_arena_string_from_datatype_ctx(string_arena_t *sa,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals, this_task ";
+    info.assignments = "this_task->locals, this_task ";
     info.dep_ctx = dep_ctx;
     if( JDF_CST == datatype.type->op ) {
         string_arena_add_string(sa, "%d", datatype.type->jdf_cst);
@@ -5316,7 +5438,7 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     string_arena_init(sa_datatype);
     snprintf(indent, sizeof(indent), "%s      ", spaces);
@@ -5421,7 +5543,7 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     string_arena_init(sa_datatype);
     snprintf(indent, sizeof(indent), "%s      ", spaces);
@@ -5481,9 +5603,9 @@ jdf_generate_code_consume_predecessor_setup(const jdf_t *jdf, const jdf_call_t *
 
     if( final_check ){
 
-        coutput("%s    consumed_repo = this_task->data._f_%s.source_repo;\n"
-                "%s    consumed_entry = this_task->data._f_%s.source_repo_entry;\n"
-                "%s    consumed_entry_key = this_task->data._f_%s.source_repo_entry->ht_item.key;\n",
+        coutput("%s    consumed_repo = this_task->data->_f_%s.source_repo;\n"
+                "%s    consumed_entry = this_task->data->_f_%s.source_repo_entry;\n"
+                "%s    consumed_entry_key = this_task->data->_f_%s.source_repo_entry->ht_item.key;\n",
                 spaces, flow->varname,
                 spaces, flow->varname,
                 spaces, flow->varname);
@@ -5495,8 +5617,8 @@ jdf_generate_code_consume_predecessor_setup(const jdf_t *jdf, const jdf_call_t *
                 spaces, flow->flow_index,
                 spaces,
                 spaces, flow->flow_index);
-        coutput("%s        assert( (this_task->data._f_%s.source_repo == reshape_repo)\n"
-                "%s             && (this_task->data._f_%s.source_repo_entry == reshape_entry));\n",
+        coutput("%s        assert( (this_task->data->_f_%s.source_repo == reshape_repo)\n"
+                "%s             && (this_task->data->_f_%s.source_repo_entry == reshape_entry));\n",
                 spaces, flow->varname,
                 spaces, flow->varname);
         coutput("%s    }else{\n"
@@ -5553,7 +5675,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     if( call->var != NULL ) {
         targetf = find_target_function(jdf, call->func_or_mem);
@@ -5596,7 +5718,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
              spaces, flow->varname, flow->flow_index, dl->dep_index, string_arena_get_string(sa) );
     string_arena_init(sa);
 
-    coutput("%s  if( NULL == (chunk = this_task->data._f_%s.data_in) ) {\n"
+    coutput("%s  if( NULL == (chunk = this_task->data->_f_%s.data_in) ) {\n"
             "%s  /* No data set up by predecessor on this task input flow */\n",
              spaces, flow->varname,
              spaces);
@@ -5618,7 +5740,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
         jdf_generate_code_reshape_input_from_dep(jdf, f, flow, dl, spaces);
 
         coutput("%s    ACQUIRE_FLOW(this_task, \"%s\", &%s_%s, \"%s\", target_locals, chunk);\n"
-                "%s    this_task->data._f_%s.data_out = chunk;\n",
+                "%s    this_task->data->_f_%s.data_out = chunk;\n",
                 spaces, flow->varname, jdf_basename, call->func_or_mem, call->var,
                 spaces, flow->varname);
 
@@ -5643,7 +5765,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
 
             /* A reshaped copy comes back already retained on behalf of this
              * task, only the original tile still needs its reference. */
-            coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
+            coutput("%s    this_task->data->_f_%s.data_out = chunk;\n"
                     "%s    if( PARSEC_HOOK_RETURN_RESHAPE_DONE != ret ) PARSEC_DATA_COPY_RETAIN(chunk);\n",
                     spaces, flow->varname,
                     spaces);
@@ -5659,7 +5781,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                 info.sa = string_arena_new(64);
                 info.prefix = "";
                 info.suffix = "";
-                info.assignments = "    &this_task->locals";
+                info.assignments = "    this_task->locals";
 
                 if( NULL != dl->shape ) {
                     jdf_generate_shape_new_copy(spaces, flow, dl, &info);
@@ -5679,7 +5801,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                             spaces, flow->varname);
                 }
                 coutput("%s    chunk->original->owner_device = target_device;\n"
-                        "%s    this_task->data._f_%s.data_out = chunk;\n",
+                        "%s    this_task->data->_f_%s.data_out = chunk;\n",
                         spaces,
                         spaces, flow->varname);
 
@@ -5713,7 +5835,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
          *       do a pushout to the desired location (instead of the current approach that will do a pushout to the
          *       data_copy on device 0 followed by a memcpy into the desired location).
          */
-        //coutput("%s    this_task->data._f_%s.data_out = parsec_data_get_copy(chunk->original, target_device);\n",
+        //coutput("%s    this_task->data->_f_%s.data_out = parsec_data_get_copy(chunk->original, target_device);\n",
         //        spaces, flow->varname);
 
         coutput("#if defined(PARSEC_PROF_GRAPHER) && defined(PARSEC_PROF_TRACE)\n"
@@ -5766,7 +5888,7 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
     info.sa = sa;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "    &this_task->locals";
+    info.assignments = "    this_task->locals";
 
     sa_arena  = string_arena_new(64);
     sa_datatype = string_arena_new(64);
@@ -5790,7 +5912,7 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
     coutput("%s  /* Flow %s [%d] dependency [%d] pure output data  */\n",
              spaces, flow->varname, flow->flow_index, dl->dep_index);
 
-    coutput("%s  if( NULL == (chunk = this_task->data._f_%s.data_in) ) {\n"
+    coutput("%s  if( NULL == (chunk = this_task->data->_f_%s.data_in) ) {\n"
             "%s     /* No data set up by predecessor */\n",
              spaces, flow->varname,
              spaces);
@@ -5805,7 +5927,7 @@ static void jdf_generate_code_call_init_output(const jdf_t *jdf, const jdf_call_
     }
     coutput("%s    chunk->original->owner_device = target_device;\n",
             spaces);
-    coutput("%s    this_task->data._f_%s.data_out = chunk;\n"
+    coutput("%s    this_task->data->_f_%s.data_out = chunk;\n"
             "%s  }\n",
             spaces, flow->varname,
             spaces);
@@ -5839,10 +5961,10 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
 
     if( JDF_FLOW_TYPE_CTL & flow->flow_flags ) {
         coutput("  /* %s is a control flow */\n"
-                "  this_task->data._f_%s.data_in         = NULL;\n"
-                "  this_task->data._f_%s.data_out        = NULL;\n"
-                "  this_task->data._f_%s.source_repo       = NULL;\n"
-                "  this_task->data._f_%s.source_repo_entry = NULL;\n",
+                "  this_task->data->_f_%s.data_in         = NULL;\n"
+                "  this_task->data->_f_%s.data_out        = NULL;\n"
+                "  this_task->data->_f_%s.source_repo       = NULL;\n"
+                "  this_task->data->_f_%s.source_repo_entry = NULL;\n",
                 flow->varname,
                 flow->varname,
                 flow->varname,
@@ -5852,7 +5974,7 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
     }
 
     coutput("\n"
-            "if(! this_task->data._f_%s.fulfill ){ /* Flow %s */\n", flow->varname, flow->varname);
+            "if(! this_task->data->_f_%s.fulfill ){ /* Flow %s */\n", flow->varname, flow->varname);
 
     coutput("  consumed_repo = NULL;\n"
             "  consumed_entry_key = 0;\n"
@@ -5866,9 +5988,9 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
         }
     }
     if( !has_output_deps ) {
-        coutput("\n    this_task->data._f_%s.data_out = NULL;  /* input only */\n", flow->varname);
+        coutput("\n    this_task->data->_f_%s.data_out = NULL;  /* input only */\n", flow->varname);
     } else {
-        coutput("\n    this_task->data._f_%s.data_out = NULL;  /* By default, if nothing matches */\n", flow->varname);
+        coutput("\n    this_task->data->_f_%s.data_out = NULL;  /* By default, if nothing matches */\n", flow->varname);
     }
 
     sa  = string_arena_new(64);
@@ -5876,7 +5998,7 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
     info.sa = sa;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "    &this_task->locals";
+    info.assignments = "    this_task->locals";
 
     if ( flow->flow_flags & JDF_FLOW_TYPE_READ ) {
         int check = 1;
@@ -5955,9 +6077,9 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
         }
     }
  done_with_input:
-     coutput("    this_task->data._f_%s.data_in     = chunk;\n"
-             "    this_task->data._f_%s.source_repo       = consumed_repo;\n"
-             "    this_task->data._f_%s.source_repo_entry = consumed_entry;\n",
+     coutput("    this_task->data->_f_%s.data_in     = chunk;\n"
+             "    this_task->data->_f_%s.source_repo       = consumed_repo;\n"
+             "    this_task->data->_f_%s.source_repo_entry = consumed_entry;\n",
              flow->varname,
              flow->varname,
              flow->varname);
@@ -5966,7 +6088,7 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
          * so we don't have old stuff during release_deps_of when we will set up outputs
          * on our repo as a predecessor.
          */
-        coutput("    if( this_task->data._f_%s.source_repo_entry == this_task->repo_entry ){\n"
+        coutput("    if( this_task->data->_f_%s.source_repo_entry == this_task->repo_entry ){\n"
                 "      /* in case we have consume from this task repo entry for the flow,\n"
                 "       * it is cleaned up, avoiding having old stuff during release_deps_of\n"
                 "       */\n"
@@ -5975,9 +6097,9 @@ static void jdf_generate_code_flow_initialization(const jdf_t *jdf,
                 flow->varname,
                 flow->flow_index);
     }
-    coutput("    this_task->data._f_%s.fulfill = 1;\n"
+    coutput("    this_task->data->_f_%s.fulfill = 1;\n"
             "}\n\n",
-            flow->varname);/*    coutput("if(! this_task->data._f_%s.fulfill ){\n", flow->varname);*/
+            flow->varname);/*    coutput("if(! this_task->data->_f_%s.fulfill ){\n", flow->varname);*/
 
 
     string_arena_free(sa);
@@ -6012,7 +6134,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
         info.sa = sa2;
         info.prefix = "";
         info.suffix = "";
-        info.assignments = "&this_task->locals";
+        info.assignments = "this_task->locals";
 
         UTIL_DUMP_LIST(sa, call->parameters, next,
                        dump_expr, (void*)&info, "", "", ", ", "");
@@ -6055,10 +6177,10 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                                 "data", "PARSEC_DEP_DEFAULT_COPY", "parsec_data_get_copy(data_t_desc, 0)");
 
         coutput("%s  data_t_desc = data_of_%s(%s);\n"
-                "%s  if( (NULL != this_task->data._f_%s.data_out) && (this_task->data._f_%s.data_out->original != data_t_desc) ) {\n"
+                "%s  if( (NULL != this_task->data->_f_%s.data_out) && (this_task->data->_f_%s.data_out->original != data_t_desc) ) {\n"
                 "%s    /* Writing back using remote_type */;\n"
                 "%s    parsec_dep_data_description_t data;\n"
-                "%s    data.data         = this_task->data._f_%s.data_out;\n"
+                "%s    data.data         = this_task->data->_f_%s.data_out;\n"
                 "%s    {\n"
                 "%s"
                 "%s    }\n"
@@ -6067,7 +6189,7 @@ static void jdf_generate_code_call_final_write(const jdf_t *jdf,
                 "%s    parsec_ptg_writeback(es,\n"
                 "%s                         (parsec_task_t *)this_task,\n"
                 "%s                         parsec_data_get_copy(data_of_%s(%s), 0),\n"
-                "%s                         this_task->data._f_%s.data_out, &data.local, &__parsec_writes);\n"
+                "%s                         this_task->data->_f_%s.data_out, &data.local, &__parsec_writes);\n"
                 "%s  }\n",
                 spaces, call->func_or_mem, string_arena_get_string(sa),
                 spaces, flow->varname, flow->varname,
@@ -6110,7 +6232,7 @@ jdf_generate_code_flow_final_writes(const jdf_t *jdf,
     info.sa = sa;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
 
     for(dl = flow->deps; dl != NULL; dl = dl->next) {
         if( dl->dep_flags & JDF_DEP_FLOW_IN )
@@ -6286,11 +6408,11 @@ jdf_generate_code_datatype_lookup(const jdf_t *jdf,
     info.sa = sa2;
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
     info.dep_ctx = "&__parsec_dep_ctx";
 
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
     coutput("static int %s(parsec_execution_stream_t *es, const parsec_task_t *this_generic_task, const parsec_task_t *parent_task,\n"
             "              uint32_t* flow_mask, parsec_dep_data_description_t* data)\n"
@@ -6458,6 +6580,60 @@ jdf_generate_code_time_estimate(const jdf_t *jdf,
     sprintf(name, "NULL");
 }
 
+/**
+ * The values of the interface a task class implements, computed from the
+ * locals and the inputs of the task (data_in) at the end of prepare_input.
+ * @name = expr sees what a BODY would: the globals, the locals and the data
+ * copies _f_X of the flows.
+ */
+static void
+jdf_generate_code_fill_values(const jdf_t *jdf,
+                              const jdf_function_entry_t *f,
+                              const char *name)
+{
+    jdf_interface_value_t *ivalue;
+    jdf_variable_list_t *vl;
+    jdf_dataflow_t *fl;
+    jdf_def_list_t *value;
+
+    coutput("static void %s_values(const __parsec_%s_internal_taskpool_t *__parsec_tp, %s *this_task)\n"
+            "{\n"
+            "  (void)__parsec_tp;\n",
+            name, jdf_basename, parsec_get_name(jdf, f, "task_t"));
+    for( vl = f->locals; NULL != vl; vl = vl->next )
+        coutput("  const int %s = this_task->locals->%s.value; (void)%s;\n", vl->name, vl->name, vl->name);
+    for( fl = f->dataflow; NULL != fl; fl = fl->next ) {
+        if( fl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
+        coutput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_in; (void)_f_%s;\n",
+                fl->varname, fl->varname, fl->varname);
+    }
+    for( ivalue = f->interface->values; NULL != ivalue; ivalue = ivalue->next ) {
+        for( value = f->values; strcmp(value->name, ivalue->name); value = value->next ) /* nothing */;
+        if( JDF_C_CODE == value->expr->op ) {
+            coutput("  %s "JDF2C_NAMESPACE"value_%s = %s(__parsec_tp, this_task->locals, this_task);\n",
+                    ivalue->type, ivalue->name, value->expr->jdf_c_code.fname);
+        } else {
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                coutput("#line %d \"%s\"\n", JDF_OBJECT_LINENO(value), JDF_COMPILER_GLOBAL_ARGS.input);
+            coutput("  %s "JDF2C_NAMESPACE"value_%s = (%s);\n", ivalue->type, ivalue->name, value->expr->jdf_var);
+            if( !JDF_COMPILER_GLOBAL_ARGS.noline )
+                coutput("#line %d \"%s\"\n", cfile_lineno+1, jdf_cfilename);
+        }
+    }
+    /* A value can have the name of a global, which is a macro here */
+    for( ivalue = f->interface->values; NULL != ivalue; ivalue = ivalue->next ) {
+        jdf_global_entry_t *g;
+        for( g = jdf->globals; (NULL != g) && strcmp(g->name, ivalue->name); g = g->next ) /* nothing */;
+        if( NULL != g )
+            coutput("#pragma push_macro(\"%s\")\n"
+                    "#undef %s\n", ivalue->name, ivalue->name);
+        coutput("  this_task->storage.values.%s = "JDF2C_NAMESPACE"value_%s;\n", ivalue->name, ivalue->name);
+        if( NULL != g )
+            coutput("#pragma pop_macro(\"%s\")\n", ivalue->name);
+    }
+    coutput("}\n\n");
+}
+
 static void
 jdf_generate_code_data_lookup(const jdf_t *jdf,
                               const jdf_function_entry_t *f,
@@ -6467,11 +6643,14 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
     assignment_info_t ai;
     jdf_dataflow_t *fl;
 
+    if( NULL != f->interface )
+        jdf_generate_code_fill_values(jdf, f, name);
+
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
 
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
     coutput("static int %s(parsec_execution_stream_t *es, %s *this_task)\n"
             "{\n"
@@ -6510,7 +6689,7 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
     if( function_has_data_flow(f) ) {
         coutput("  if( NULL == this_task->repo_entry ){\n"
                 "    this_task->repo_entry = data_repo_lookup_entry_and_create(es, %s_repo, \n"
-                "                                      %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)&this_task->locals));\n"
+                "                                      %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)this_task->locals));\n"
                 "    data_repo_entry_addto_usage_limit(%s_repo, this_task->repo_entry->ht_item.key, 1);\n"
                 "    this_task->repo_entry->generator = (void*)this_task;  /* for AYU */\n"
                 "#if defined(PARSEC_SIM)\n"
@@ -6527,7 +6706,7 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
 
     coutput("  /* The reshape repo is the current task repo. */\n"
             "  reshape_repo = %s_repo;\n"
-            "  reshape_entry_key = %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)&this_task->locals) ;\n"
+            "  reshape_entry_key = %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)this_task->locals) ;\n"
             "  reshape_entry = this_task->repo_entry;\n",
             f->fname,
             jdf_property_get_string(f->properties, JDF_PROP_UD_MAKE_KEY_FN_NAME, NULL));
@@ -6545,7 +6724,7 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
         linfo.prefix = "";
         linfo.suffix = "";
         linfo.sa = sa2;
-        linfo.assignments = "&this_task->locals";
+        linfo.assignments = "this_task->locals";
 
         coutput("  /** Generate profiling information */\n"
                 "#if defined(PARSEC_PROF_TRACE)\n"
@@ -6563,6 +6742,11 @@ jdf_generate_code_data_lookup(const jdf_t *jdf,
         string_arena_free(sa3);
     } else {
         coutput("  /** No profiling information */\n");
+    }
+    if( NULL != f->interface ) {
+        coutput("  /* The values of the interface %s, now that the inputs are known */\n"
+                "  %s_values(__parsec_tp, this_task);\n",
+                f->interface->name, name);
     }
     coutput("  return PARSEC_HOOK_RETURN_DONE;\n"
             "}\n\n");
@@ -6592,20 +6776,18 @@ static int jdf_has_gpu_chore(const jdf_t *jdf, const char *fname, const char *dn
     return 0;
 }
 
+/**
+ * The body of a CUDA, HIP or DPCPP BODY, which the generic GPU hook runs once
+ * the data is on the device.
+ */
 static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                                        const jdf_function_entry_t *f,
                                        const jdf_body_t* body,
                                        const char *name)
 {
     jdf_def_list_t *type_property;
-    jdf_def_list_t *stage_in_property;
-    jdf_def_list_t *stage_out_property;
-    jdf_def_list_t *size_property;
-    jdf_def_list_t *desc_property;
     jdf_def_list_t *device_property;
     jdf_def_list_t *prop;
-    const char *dyld;
-    const char *dyldtype;
     const char *device_expr;
     string_arena_t *sa, *sa2, *sa3;
     assignment_info_t ai;
@@ -6613,19 +6795,17 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     jdf_dataflow_t *fl;
     expr_info_t info = EMPTY_EXPR_INFO;
     int di;
-    int profile_on;
     char* output;
-    /* Where to generate the code of the kernel_submit function and of the BODY: C and CUDA-like
-     * bodies are compiled with the C compiler, DPCPP needs a different compiler and a different file. */
+    /* Where to generate the code of the BODY: C and CUDA-like bodies are compiled with the
+     * C compiler, DPCPP needs a different compiler and a different file. */
     jdf_output_fn_t gpu_output = coutput;
     int *gpu_lineno = &cfile_lineno;
     const char *gpu_filename = jdf_cfilename;
 
-    profile_on = profile_enabled(f->properties) && profile_enabled(body->properties);
-
     jdf_find_property(body->properties, "type", &type_property);
     char* dev_upper = strdup_upper(type_property->expr->jdf_var);
     char* dev_lower = strdup_lower(type_property->expr->jdf_var);
+    char* body_name = jdf_gpu_body_name(f, dev_upper);
     const int is_dpcpp = (0 == strcmp(dev_lower, "dpcpp"));
 
     if( is_dpcpp ) {
@@ -6644,16 +6824,12 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                 f->fname, dev_upper);
     }
 
-    /* Get the dynamic function properties */
-    dyld = jdf_property_get_string(body->properties, "dyld", NULL);
-    dyldtype = jdf_property_get_string(body->properties, "dyldtype", "void*");
-
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
     sa3 = string_arena_new(64);
 
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
 
     string_arena_add_string(sa3, "%s",
@@ -6664,20 +6840,16 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                             UTIL_DUMP_LIST_FIELD(sa, f->locals, next, name,
                                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-    /* Generate the kernel_submit structure and function */
+    /* The body is run by the generic GPU hook once the data is on the device. It
+     * sees the runtime arguments through exec, and the device and the stream it
+     * gets there under the names of the device type. */
     if( is_dpcpp ) {
-        /* The kernel_submit is compiled as C++, and must be visible from C code */
-        gpu_output("extern \"C\" {\n"
-                   "  int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
-                   "                                parsec_gpu_task_t          *gpu_task,\n"
-                   "                                parsec_gpu_exec_stream_t   *gpu_stream);\n"
-                   "}\n"
-                   "\n"
-                   "int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
-                   "                              parsec_gpu_task_t           *gpu_task,\n"
-                   "                              parsec_gpu_exec_stream_t    *gpu_stream )\n"
+        /* Compiled as C++, and must be visible from C code */
+        gpu_output("extern \"C\" parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec)\n"
                    "{\n"
-                   "  %s *this_task = reinterpret_cast<%s *>(gpu_task->ec);\n"
+                   "  %s *this_task = reinterpret_cast<%s *>(exec->task);\n"
+                   "  parsec_device_gpu_module_t *gpu_device = exec->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;\n"
                    "  parsec_device_level_zero_module_t *level_zero_device = reinterpret_cast<parsec_device_level_zero_module_t*>(gpu_device);\n"
                    "  parsec_level_zero_exec_stream_t *level_zero_stream = reinterpret_cast<parsec_level_zero_exec_stream_t*>(gpu_stream);\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = reinterpret_cast<__parsec_%s_internal_taskpool_t *>(this_task->taskpool);\n"
@@ -6685,40 +6857,28 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
                    "  parsec_sycl_wrapper_device_t *parsec_sycl_device = level_zero_device->swd;\n"
                    "  parsec_sycl_wrapper_queue_t *parsec_sycl_queue = level_zero_stream->swq;\n"
                    "%s\n"
-                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)level_zero_device; (void)level_zero_stream;\n"
+                   "  (void)es; (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)level_zero_device; (void)level_zero_stream;\n"
                    "  (void)parsec_sycl_platform; (void)parsec_sycl_device; (void)parsec_sycl_queue;\n",
-                   jdf_basename, f->fname,
-                   jdf_basename, f->fname,
+                   body_name,
                    parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
                    jdf_basename, jdf_basename,
                    string_arena_get_string( sa3 ));
     } else {
-        gpu_output("struct parsec_body_%s_%s_%s_s {\n"
-                   "  uint8_t      index;\n"
-                   "  %sStream_t stream;\n"
-                   "  %s           dyld_fn;\n"
-                   "};\n"
-                   "\n"
-                   "static int %s_kernel_submit_%s_%s(parsec_device_gpu_module_t  *gpu_device,\n"
-                   "                                  parsec_gpu_task_t           *gpu_task,\n"
-                   "                                  parsec_gpu_exec_stream_t    *gpu_stream )\n"
+        gpu_output("static parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec)\n"
                    "{\n"
-                   "  %s *this_task = (%s *)gpu_task->ec;\n"
+                   "  %s *this_task = (%s *)exec->task;\n"
+                   "  parsec_device_gpu_module_t *gpu_device = exec->gpu.device;\n"
+                   "  parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;\n"
                    "  parsec_device_%s_module_t *%s_device = (parsec_device_%s_module_t*)gpu_device;\n"
                    "  parsec_%s_exec_stream_t *%s_stream = (parsec_%s_exec_stream_t*)gpu_stream;\n"
                    "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-                   "  struct parsec_body_%s_%s_%s_s parsec_body = { %s_device->%s_index, %s_stream->%s_stream, NULL };\n"
                    "%s\n"
-                   "  (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)parsec_body; (void)%s_device; (void)%s_stream;\n",
-                   dev_lower, jdf_basename, f->fname,
-                   dev_lower,
-                   dyldtype,
-                   dev_lower, jdf_basename, f->fname,
+                   "  (void)es; (void)gpu_device; (void)gpu_stream; (void)__parsec_tp; (void)%s_device; (void)%s_stream;\n",
+                   body_name,
                    parsec_get_name(jdf, f, "task_t"), parsec_get_name(jdf, f, "task_t"),
                    dev_lower, dev_lower, dev_lower,
                    dev_lower, dev_lower, dev_lower,
                    jdf_basename, jdf_basename,
-                   dev_lower, jdf_basename, f->fname, dev_lower, dev_lower, dev_lower, dev_lower,
                    string_arena_get_string( sa3 ),
                    dev_lower, dev_lower);
     }
@@ -6744,7 +6904,7 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
 
         if(fl->flow_flags & JDF_FLOW_TYPE_CTL) continue;  /* control flow, nothing to store */
 
-        gpu_output("    data_repo_entry_t *e%s = this_task->data._f_%s.source_repo_entry;\n"
+        gpu_output("    data_repo_entry_t *e%s = this_task->data->_f_%s.source_repo_entry;\n"
                    "    if( (NULL != e%s) && (e%s->sim_exec_date > this_task->sim_exec_date) )\n"
                    "      this_task->sim_exec_date = e%s->sim_exec_date;\n",
                    fl->varname, fl->varname,
@@ -6764,33 +6924,13 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     gpu_output("#if defined(PARSEC_DEBUG_NOISIER)\n"
                "  {\n"
                "    char tmp[MAX_TASK_STRLEN];\n"
-               "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tEnqueue on device %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
+               "    PARSEC_DEBUG_VERBOSE(10, parsec_gpu_output_stream, \"GPU[%%d:%%s]:\\tRun the body of %%s\", gpu_device->super.device_index, gpu_device->super.name, \n"
                "           parsec_task_snprintf(tmp, MAX_TASK_STRLEN, (parsec_task_t *)this_task));\n"
                "  }\n"
                "#endif /* defined(PARSEC_DEBUG_NOISIER) */\n");
 
     jdf_generate_code_dry_run_before(jdf, f, gpu_output);
     jdf_prettycomment(gpu_output, '-', "%s BODY", f->fname);
-
-    if ( NULL != dyld ) {
-        if( is_dpcpp ) {
-            jdf_fatal(JDF_OBJECT_LINENO(body),
-                      "The property 'dyld' is not supported in the DPCPP BODY of task class %s\n",
-                      f->fname);
-            exit(1);
-        }
-        gpu_output("  /* Pointer to dynamic gpu function */\n"
-                   "  {\n"
-                   "    int chore_idx = 0;\n"
-                   "    for ( ; PARSEC_DEV_NONE != (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_ANY_TYPE); ++chore_idx) {\n"
-                   "      if (this_task->task_class->incarnations[chore_idx].type & PARSEC_DEV_%s) break;\n"
-                   "    }\n"
-                   "    /* The void* cast prevents the compiler from complaining about the type change */\n"
-                   "    parsec_body.dyld_fn = (%s)(void*)this_task->task_class->incarnations[chore_idx].dyld_fn;\n"
-                   "  }\n\n",
-                   dev_upper,
-                   dyldtype );
-    }
 
     gpu_output("%s\n", body->external_code);
     if( !JDF_COMPILER_GLOBAL_ARGS.noline ) {
@@ -6804,7 +6944,7 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     info.sa = string_arena_new(64);
     info.prefix = "";
     info.suffix = "";
-    info.assignments = "&this_task->locals";
+    info.assignments = "this_task->locals";
     /* Generate the evaluate if a device type is set */
     /* Get the hint for static and/or external gpu scheduling */
     jdf_find_property( body->properties, "device", &device_property );
@@ -6843,164 +6983,13 @@ static void jdf_generate_code_hook_gpu(const jdf_t *jdf,
     }
 
     if( is_dpcpp ) {
-        /* The kernel_submit lives in the DPCPP file */
-        coutput("extern int dpcpp_kernel_submit_%s_%s(parsec_device_gpu_module_t *gpu_device,\n"
-                "                                     parsec_gpu_task_t          *gpu_task,\n"
-                "                                     parsec_gpu_exec_stream_t   *gpu_stream);\n"
+        coutput("extern parsec_hook_return_t %s(parsec_execution_stream_t *es, parsec_task_exec_t *exec);\n"
                 "\n",
-                jdf_basename, f->fname);
-    }
-
-    /* Generate the hook device */
-    coutput("static int %s_%s(parsec_execution_stream_t *es, %s *this_task)\n"
-            "{\n"
-            "  __parsec_%s_internal_taskpool_t *__parsec_tp = (__parsec_%s_internal_taskpool_t *)this_task->taskpool;\n"
-            "  parsec_gpu_task_t *gpu_task;\n"
-            "  parsec_device_module_t *dev;\n"
-            "  %s\n"
-            "  (void)es; (void)__parsec_tp;\n"
-            "\n",
-            name, dev_upper, parsec_get_name(jdf, f, "task_t"),
-            jdf_basename, jdf_basename,
-            string_arena_get_string( sa3 ));
-
-    coutput("  dev = this_task->selected_device;\n"
-            "  assert(NULL != dev);\n"
-            "  assert(PARSEC_DEV_IS_GPU(dev->type));\n"
-            "\n"
-            "  gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);"
-            "  gpu_task->ec = (parsec_task_t*)this_task;\n"
-            "  gpu_task->submit = &%s_kernel_submit_%s_%s;\n"
-            "  gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;\n",
-            dev_lower, jdf_basename, f->fname);
-
-    /* Execution profiling is emitted by the common GPU runtime after the
-     * submit hook has finalized a possible batch. Preserve the PTG body-level
-     * profiling property on the wrapper so that common path can honor it.
-     */
-    coutput("#if defined(PARSEC_PROF_TRACE)\n"
-            "  gpu_task->prof_exec_state = %s;\n"
-            "#endif\n",
-            profile_on ? "PARSEC_GPU_TASK_PROF_EXEC_PENDING"
-                       : "PARSEC_GPU_TASK_PROF_EXEC_DISABLED");
-
-    /* Set up stage in/out callbacks */
-    jdf_find_property(body->properties, "stage_in", &stage_in_property);
-    coutput("  gpu_task->stage_in  = %s;\n", (NULL == stage_in_property) ? "parsec_default_gpu_stage_in"
-                                                                         : dump_expr((void **)stage_in_property->expr, &info));
-
-    jdf_find_property(body->properties, "stage_out", &stage_out_property);
-    coutput("  gpu_task->stage_out = %s;\n", (NULL == stage_out_property) ? "parsec_default_gpu_stage_out"
-                                                                          : dump_expr((void **)stage_out_property->expr, &info));
-
-    /* Dump the dataflow */
-    coutput("  gpu_task->pushout = 0;\n");
-    for(fl = f->dataflow, di = 0; fl != NULL; fl = fl->next, di++) {
-        coutput("  gpu_task->flow_info[%d].flow    = &%s;\n",
-                di, JDF_OBJECT_ONAME( fl ));
-
-        sprintf(sa->ptr, "%s.dc", fl->varname);
-        jdf_find_property(body->properties, sa->ptr, &desc_property);
-        if(desc_property == NULL) {
-            coutput("  gpu_task->flow_info[%d].flow_dc = NULL;\n", di);
-        }else{
-            coutput("  gpu_task->flow_info[%d].flow_dc = (parsec_data_collection_t *)%s;\n", di,
-                        dump_expr((void**)desc_property->expr, &info));
-        }
-
-        sprintf(sa->ptr, "%s.size", fl->varname);
-        jdf_find_property(body->properties, sa->ptr, &size_property);
-
-        if(fl->flow_flags & JDF_FLOW_TYPE_CTL) {
-            if(size_property != NULL) {
-                fprintf(stderr, "Error: specifying GPU buffer size for CTL flow %s at line %d\n",
-                        fl->varname, JDF_OBJECT_LINENO(fl));
-                exit(-1);
-            }
-            coutput("  gpu_task->flow_info[%d].flow_span = 0;\n", di);
-        } else {
-            coutput("  // A shortcut to check if the flow exists\n");
-            coutput("  if (gpu_task->ec->data[%d].data_in != NULL) {\n", di);
-            if(size_property == NULL){
-                coutput("  gpu_task->flow_info[%d].flow_span = gpu_task->ec->data[%d].data_in->original->span;\n", di, di);
-            } else {
-                coutput("  gpu_task->flow_info[%d].flow_span = %s;\n",
-                        di, dump_expr((void **)size_property->expr, &info));
-                if( (stage_in_property == NULL) || ( stage_out_property == NULL )){
-                    coutput("  assert(gpu_task->ec->data[%d].data_in->original->span <= %s);\n",
-                            di, dump_expr((void**)size_property->expr, &info));
-                }
-
-            }
-            coutput("}\n");
-        }
-
-        if (fl->flow_flags & JDF_FLOW_TYPE_WRITE) {
-            jdf_dep_t *dl;
-            int testtrue, testfalse;
-
-            /**
-             * We force the pushout for every data that is not only going to the
-             * same kind of kernel in the future.
-             * (TODO: could be avoided with different GPU compliant kernels)
-             */
-            for(dl = fl->deps; dl != NULL; dl = dl->next) {
-                if( dl->dep_flags & JDF_DEP_FLOW_IN )
-                    continue;
-
-                testtrue = (dl->guard->calltrue != NULL) &&
-                    ((dl->guard->calltrue->var == NULL ) ||
-                     (!jdf_has_gpu_chore(jdf, dl->guard->calltrue->func_or_mem, dev_lower)));
-
-                testfalse = (dl->guard->callfalse != NULL) &&
-                    ((dl->guard->callfalse->var == NULL ) ||
-                     (!jdf_has_gpu_chore(jdf, dl->guard->callfalse->func_or_mem, dev_lower)));
-
-                switch( dl->guard->guard_type ) {
-                case JDF_GUARD_UNCONDITIONAL:
-                    if(testtrue) {
-                        coutput("  gpu_task->pushout |= (1 << %d);\n", di);
-                        goto nextflow;
-                    }
-                    break;
-                case JDF_GUARD_BINARY:
-                    if(testtrue) {
-                        coutput("  if( %s ) {\n"
-                                "    gpu_task->pushout |= (1 << %d);\n"
-                                "  }",
-                                dump_expr((void**)dl->guard->guard, &info), di);
-                    }
-                    break;
-                case JDF_GUARD_TERNARY:
-                    if( testtrue ) {
-                        if( testfalse ) {
-                            coutput("  gpu_task->pushout |= (1 << %d);\n", di);
-                        } else {
-                            coutput("  if( %s ) {\n"
-                                    "    gpu_task->pushout |= (1 << %d);\n"
-                                    "  }\n",
-                                    dump_expr((void**)dl->guard->guard, &info), di);
-                        }
-                    } else if ( testfalse ) {
-                        coutput("  if( !(%s) ) {\n"
-                                "    gpu_task->pushout |= (1 << %d);\n"
-                                "  }\n",
-                                dump_expr((void**)dl->guard->guard, &info), di);
-                    }
-                    break;
-                }
-            }
-          nextflow:
-            ;
-        }
+                body_name);
     }
     string_arena_free(info.sa);
-    coutput("  gpu_task->nb_flows = %d;  /* inherit the flows from the task_class */\n", di);
 
-    coutput("\n"
-            "  return dev->kernel_scheduler(dev, es, gpu_task);\n"
-            "}\n\n");
-
+    free(body_name);
     free(dev_lower);
     free(dev_upper);
     string_arena_free(sa);
@@ -7055,7 +7044,7 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
 
     coutput("static int %s_%s(parsec_execution_stream_t *es, %s *this_task)\n"
@@ -7079,7 +7068,7 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
         coutput("/* Make sure we have the data_out set to the data_in */\n");
         for( fl = f->dataflow; fl != NULL; fl = fl->next) {
             if( fl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
-            coutput("  this_task->data._f_%s.data_out = this_task->data._f_%s.data_in;\n",
+            coutput("  this_task->data->_f_%s.data_out = this_task->data->_f_%s.data_in;\n",
                     fl->varname, fl->varname);
         }
         coutput("  /** Declare the variables that will hold the data, and all the accounting for each */\n"
@@ -7098,7 +7087,7 @@ static void jdf_generate_code_hook(const jdf_t *jdf,
 
         if(fl->flow_flags & JDF_FLOW_TYPE_CTL) continue;  /* control flow, nothing to store */
 
-        coutput("    data_repo_entry_t *e%s = this_task->data._f_%s.source_repo_entry;\n"
+        coutput("    data_repo_entry_t *e%s = this_task->data->_f_%s.source_repo_entry;\n"
                 "    if( (NULL != e%s) && (e%s->sim_exec_date > this_task->sim_exec_date) )\n"
                 "      this_task->sim_exec_date = e%s->sim_exec_date;\n",
                 fl->varname, fl->varname,
@@ -7176,7 +7165,7 @@ jdf_generate_code_complete_hook(const jdf_t *jdf,
     sa  = string_arena_new(64);
     sa2 = string_arena_new(64);
     ai.sa = sa2;
-    ai.holder = "this_task->locals.";
+    ai.holder = "this_task->locals->";
     ai.expr = NULL;
     coutput("static int complete_%s(parsec_execution_stream_t *es, %s *this_task)\n"
             "{\n"
@@ -7221,11 +7210,8 @@ static void jdf_generate_code_hooks(const jdf_t *jdf,
                                     const jdf_function_entry_t *f,
                                     const char *name)
 {
-    jdf_body_t* body = f->bodies;
-    do {
+    for( jdf_body_t* body = f->bodies; NULL != body; body = body->next )
         jdf_generate_code_hook(jdf, f, body, name);
-        body = body->next;
-    } while (NULL != body);
     jdf_generate_code_complete_hook(jdf, f, name);
 }
 
@@ -7238,16 +7224,16 @@ static void jdf_generate_code_free_hash_table_entry(const jdf_t *jdf, const jdf_
     for( dl = f->dataflow; dl != NULL; dl = dl->next ) {
         if( dl->flow_flags & JDF_FLOW_TYPE_CTL ) continue;
         if(consume_repo){
-            coutput("    if( NULL != this_task->data._f_%s.source_repo_entry ) {\n"
-                    "        data_repo_entry_used_once( this_task->data._f_%s.source_repo, this_task->data._f_%s.source_repo_entry->ht_item.key );\n"
+            coutput("    if( NULL != this_task->data->_f_%s.source_repo_entry ) {\n"
+                    "        data_repo_entry_used_once( this_task->data->_f_%s.source_repo, this_task->data->_f_%s.source_repo_entry->ht_item.key );\n"
                     "    }\n",
                     dl->varname,
                     dl->varname, dl->varname);
         }
         if(release_inputs){
             if( dl->flow_flags & (JDF_FLOW_TYPE_READ | JDF_FLOW_TYPE_WRITE) ) {
-                coutput("    if( NULL != this_task->data._f_%s.data_in ) {\n"
-                        "        PARSEC_DATA_COPY_RELEASE(this_task->data._f_%s.data_in);\n"
+                coutput("    if( NULL != this_task->data->_f_%s.data_in ) {\n"
+                        "        PARSEC_DATA_COPY_RELEASE(this_task->data->_f_%s.data_in);\n"
                         "    }\n",
                         dl->varname, dl->varname);
             }
@@ -7294,7 +7280,7 @@ static void jdf_generate_code_release_deps(const jdf_t *jdf, const jdf_function_
 
         if( function_has_data_flow(f) ) {
             coutput("  if( action_mask & (PARSEC_ACTION_RELEASE_LOCAL_DEPS | PARSEC_ACTION_GET_REPO_ENTRY) ) {\n"
-                    "    arg.output_entry = data_repo_lookup_entry_and_create( es, arg.output_repo, %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)&this_task->locals));\n"
+                    "    arg.output_entry = data_repo_lookup_entry_and_create( es, arg.output_repo, %s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)this_task->locals));\n"
                     "    arg.output_entry->generator = (void*)this_task;  /* for AYU */\n"
                     "#if defined(PARSEC_SIM)\n"
                     "    assert(arg.output_entry->sim_exec_date == 0);\n"
@@ -7407,10 +7393,10 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
     sa1 = string_arena_new(64);
     sa2 = string_arena_new(64);
 
-    dest_info.prefix      = "ncc->locals.";
+    dest_info.prefix      = "ncc->locals->";
     dest_info.suffix      = ".value";
     dest_info.sa          = sa1;
-    dest_info.assignments = "&ncc->locals";
+    dest_info.assignments = "ncc->locals";
 
     local_info.prefix      = "";
     local_info.suffix      = "";
@@ -7498,9 +7484,9 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
             string_arena_add_string(sa_open,
                                     "%s%sconst int %s_%s = %s;\n",
                                     prefix, indent(nbopen), targetf->fname, vl->name, dump_expr((void**)vl->expr, &dest_info));
-            string_arena_add_string(sa_open, "%s%sassert(&%s.locals[%d].value == &ncc->locals.%s.value);\n",
+            string_arena_add_string(sa_open, "%s%sassert(&%s.locals[%d].value == &ncc->locals->%s.value);\n",
                                     prefix, indent(nbopen), var, i, vl->name);
-            string_arena_add_string(sa_open, "%s%sncc->locals.%s.value = %s_%s;\n",
+            string_arena_add_string(sa_open, "%s%sncc->locals->%s.value = %s_%s;\n",
                                     prefix, indent(nbopen), vl->name,
                                     targetf->fname, vl->name);
         } else {
@@ -7595,10 +7581,10 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
                 nbopen++;
             }
 
-            string_arena_add_string(sa_open, "%s%s  assert(&%s.locals[%d].value == &ncc->locals.%s.value);\n",
+            string_arena_add_string(sa_open, "%s%s  assert(&%s.locals[%d].value == &ncc->locals->%s.value);\n",
                                     prefix, indent(nbopen), var, i, nl->name);
             string_arena_add_string(sa_open,
-                                    "%s%s  ncc->locals.%s.value = %s_%s;\n",
+                                    "%s%s  ncc->locals->%s.value = %s_%s;\n",
                                     prefix, indent(nbopen), nl->name,
                                     targetf->fname, nl->name);
         }
@@ -7623,7 +7609,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
 
     if( NULL != targetf->priority ) {
         string_arena_add_string(sa_open,
-                                "%s%s  %s.priority = __parsec_tp->super.super.priority + priority_of_%s_%s_as_expr_fct(__parsec_tp, &ncc->locals);\n",
+                                "%s%s  %s.priority = __parsec_tp->super.super.priority + priority_of_%s_%s_as_expr_fct(__parsec_tp, ncc->locals);\n",
                                 prefix, indent(nbopen), var, jdf_basename, targetf->fname);
     } else {
         string_arena_add_string(sa_open, "%s%s  %s.priority = __parsec_tp->super.super.priority;\n",
@@ -7634,7 +7620,7 @@ static char *jdf_dump_context_assignment(string_arena_t *sa_open,
         string_arena_add_string(sa_open, "%s%s  successor_repo = %s_repo;\n",
                                 prefix, indent(nbopen), targetf->fname);
         string_arena_add_string(sa_open, "%s%s  successor_repo_key = "
-                                "%s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)&ncc->locals);\n",
+                                "%s((const parsec_taskpool_t*)__parsec_tp, (const parsec_assignment_t*)ncc->locals);\n",
                                 prefix, indent(nbopen),
                                 jdf_property_get_string(targetf->properties, JDF_PROP_UD_MAKE_KEY_FN_NAME, NULL));
     }else{
@@ -7753,9 +7739,9 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             "               uint32_t action_mask, parsec_ontask_function_t *ontask, void *ontask_arg)\n"
             "{\n"
             "  const __parsec_%s_internal_taskpool_t *__parsec_tp = (const __parsec_%s_internal_taskpool_t*)this_task->taskpool;\n"
-            "  parsec_task_t nc;  /* generic placeholder for locals */\n"
+            "  parsec_full_task_t nc_full;  /* generic placeholder for the locals of any successor */\n"
             "  parsec_dep_data_description_t data;\n"
-            "  %s "JDF2C_NAMESPACE"_tmp_locals = *(%s*)&this_task->locals;   /* copy of this_task locals in R/W mode to manage local definitions */\n"
+            "  %s "JDF2C_NAMESPACE"_tmp_locals = *(%s*)this_task->locals;   /* copy of this_task locals in R/W mode to manage local definitions */\n"
             "  int vpid_dst = -1, rank_src = 0, rank_dst = 0;\n"
             "%s"
             "  (void)rank_src; (void)rank_dst; (void)__parsec_tp; (void)vpid_dst;\n",
@@ -7771,10 +7757,10 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
             UTIL_DUMP_LIST_FIELD(sa1, f->locals, next, name,
                                  dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-    coutput("  PARSEC_OBJ_CONSTRUCT(&nc, parsec_task_t);\n"
-            "  nc.taskpool  = this_task->taskpool;\n"
-            "  nc.priority  = this_task->priority;\n"
-            "  nc.chore_mask  = PARSEC_DEV_ALL;\n");
+    coutput("  PARSEC_OBJ_CONSTRUCT(&nc_full, parsec_full_task_t);\n"
+            "  nc_full.super.taskpool  = this_task->taskpool;\n"
+            "  nc_full.super.priority  = this_task->priority;\n"
+            "  nc_full.super.chore_mask  = PARSEC_DEV_ALL;\n");
     coutput("#if defined(DISTRIBUTED)\n"
             "  rank_src = rank_of_%s(%s);\n"
             "#endif\n",
@@ -7792,7 +7778,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
         nb_open_ldef = 0;
 
         string_arena_add_string(sa_coutput,
-                "    data.data   = this_task->data._f_%s.data_out;\n"
+                "    data.data   = this_task->data->_f_%s.data_out;\n"
                 "    data.data_future  = NULL;\n",
                 fl->varname);
 
@@ -7870,7 +7856,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
 
             string_arena_init(sa_ontask);
             string_arena_add_string(sa_ontask,
-                                    "if( PARSEC_ITERATE_STOP == ontask(es, &nc, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
+                                    "if( PARSEC_ITERATE_STOP == ontask(es, &nc_full.super, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
                                     " successor_repo, successor_repo_key, ontask_arg) )\n"
                                     "  return;\n",
                                     JDF_OBJECT_ONAME(dl->guard->calltrue));
@@ -7909,7 +7895,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                             "%s",
                                             jdf_dump_context_assignment(sa1, jdf, f, fl, string_arena_get_string(sa_ontask),
                                                                         dl->guard->calltrue, dl, JDF_OBJECT_LINENO(dl),
-                                                                        "    ", "nc") );
+                                                                        "    ", "nc_full.super") );
                 } else {
                     UTIL_DUMP_LIST(sa_temp, dl->guard->calltrue->parameters, next,
                                    dump_expr, (void*)&info, "", "", ", ", "");
@@ -7931,7 +7917,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                             dump_expr((void**)dl->guard->guard, &info),
                                             jdf_dump_context_assignment(sa1, jdf, f, fl, string_arena_get_string(sa_ontask),
                                                                         dl->guard->calltrue, dl, JDF_OBJECT_LINENO(dl),
-                                                                        "      ", "nc") );
+                                                                        "      ", "nc_full.super") );
                 } else {
                     UTIL_DUMP_LIST(sa_temp, dl->guard->calltrue->parameters, next,
                                    dump_expr, (void*)&info, "", "", ", ", "");
@@ -7953,11 +7939,11 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                             dump_expr((void**)dl->guard->guard, &info),
                                             jdf_dump_context_assignment(sa1, jdf, f, fl, string_arena_get_string(sa_ontask),
                                                                         dl->guard->calltrue, dl, JDF_OBJECT_LINENO(dl),
-                                                                        "      ", "nc"));
+                                                                        "      ", "nc_full.super"));
 
                     string_arena_init(sa_ontask);
                     string_arena_add_string(sa_ontask,
-                                            "if( PARSEC_ITERATE_STOP == ontask(es, &nc, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
+                                            "if( PARSEC_ITERATE_STOP == ontask(es, &nc_full.super, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
                                             " successor_repo, successor_repo_key, ontask_arg) )\n"
                                             "  return;\n",
                                             JDF_OBJECT_ONAME(dl->guard->callfalse));
@@ -7969,7 +7955,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                                 "    }\n",
                                                 jdf_dump_context_assignment(sa1, jdf, f, fl, string_arena_get_string(sa_ontask),
                                                                             dl->guard->callfalse, dl, JDF_OBJECT_LINENO(dl),
-                                                                            "      ", "nc") );
+                                                                            "      ", "nc_full.super") );
                     } else {
                         string_arena_add_string(sa_deps,
                                                 "\n");
@@ -7977,7 +7963,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                 } else {
                     string_arena_init(sa_ontask);
                     string_arena_add_string(sa_ontask,
-                                            "if( PARSEC_ITERATE_STOP == ontask(es, &nc, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
+                                            "if( PARSEC_ITERATE_STOP == ontask(es, &nc_full.super, (const parsec_task_t *)this_task, &%s, &data, rank_src, rank_dst, vpid_dst,"
                                             " successor_repo, successor_repo_key, ontask_arg) )\n"
                                             "  return;\n",
                                             JDF_OBJECT_ONAME(dl->guard->callfalse));
@@ -7991,7 +7977,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                                                 dump_expr((void**)dl->guard->guard, &info),
                                                 jdf_dump_context_assignment(sa1, jdf, f, fl, string_arena_get_string(sa_ontask),
                                                                             dl->guard->callfalse, dl, JDF_OBJECT_LINENO(dl),
-                                                                            "      ", "nc") );
+                                                                            "      ", "nc_full.super") );
                     } else {
                         UTIL_DUMP_LIST(sa_temp, dl->guard->callfalse->parameters, next,
                                        dump_expr, (void*)&info, "", "", ", ", "");
@@ -8026,7 +8012,7 @@ jdf_generate_code_iterate_successors_or_predecessors(const jdf_t *jdf,
                     string_arena_get_string(sa_coutput)/*IFBODY*/);
         }
     }
-    coutput("  (void)data;(void)nc;(void)es;(void)ontask;(void)ontask_arg;(void)rank_dst;(void)action_mask;\n");
+    coutput("  (void)data;(void)nc_full;(void)es;(void)ontask;(void)ontask_arg;(void)rank_dst;(void)action_mask;\n");
     coutput("}\n\n");
 
     string_arena_free(sa_ontask);
@@ -8084,6 +8070,16 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                     expr->jdf_c_code.fname, jdf_basename,
                     parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"),
                     jdf_basename, expr->jdf_c_code.function_context->fname, dep_ctx_param, dep_ctx_void);
+        } else if(expr->jdf_type == PARSEC_RETURN_TYPE_VALUE) {
+            /* A value of the interface the task class implements, computed once
+             * the inputs of the task are known */
+            coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task)\n"
+                    "{\n"
+                    "  (void)__parsec_tp;\n",
+                    expr->jdf_c_code.value_type,
+                    expr->jdf_c_code.fname, jdf_basename,
+                    parsec_get_name(NULL, expr->jdf_c_code.function_context, "parsec_assignment_t"),
+                    jdf_basename, expr->jdf_c_code.function_context->fname);
         } else if(expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) {
             coutput("static inline %s %s(const __parsec_%s_internal_taskpool_t *__parsec_tp, const %s *assignments, const __parsec_%s_%s_task_t *this_task%s)\n"
                     "{\n"
@@ -8096,7 +8092,7 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
         } else if(expr->jdf_type == PARSEC_INLINE_WITH_TASK) {
             coutput("static inline %s %s(const __parsec_%s_%s_task_t *this_task)\n"
                     "{\n"
-                    "  const %s *assignments = &this_task->locals;\n",
+                    "  const %s *assignments = this_task->locals;\n",
                     "parsec_hook_return_t",
                     expr->jdf_c_code.fname,
                     jdf_basename, expr->jdf_c_code.function_context->fname,
@@ -8134,10 +8130,12 @@ static void jdf_generate_inline_c_function(jdf_expr_t *expr)
                 UTIL_DUMP_LIST_FIELD(sa2, expr->jdf_c_code.function_context->locals, next, name,
                                      dump_string, NULL, "", "  (void)", ";", ";\n"));
 
-        if((expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) || (expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE)){
+        if((expr->jdf_type == PARSEC_RETURN_TYPE_ARENA_DATATYPE_T) || (expr->jdf_type == PARSEC_RETURN_TYPE_DEP_SHAPE) ||
+           (expr->jdf_type == PARSEC_RETURN_TYPE_VALUE)) {
             init_from_data_info_t ai2;
             ai2.sa = sa1;
-            ai2.where = "out";
+            /* the values are computed at the end of prepare_input, from the inputs */
+            ai2.where = (expr->jdf_type == PARSEC_RETURN_TYPE_VALUE) ? "in" : "out";
             coutput("  /** Declare the data flow variables for the task */\n"
                     "%s\n",
                     UTIL_DUMP_LIST(sa2, expr->jdf_c_code.function_context->dataflow, next,
@@ -8358,11 +8356,11 @@ jdf_generate_code_find_deps(const jdf_t *jdf,
     l2p = build_l2p(f);
     for(l2p_item = l2p; NULL != l2p_item->next; l2p_item = l2p_item->next) {
         coutput("  assert( (deps->flags & PARSEC_DEPENDENCIES_FLAG_NEXT) != 0 );\n");
-        coutput("  deps = deps->u.next[task->locals.%s.value - deps->min];\n"
+        coutput("  deps = deps->u.next[task->locals->%s.value - deps->min];\n"
                 "  assert( NULL != deps );\n",
                 l2p_item->pl->name);
     }
-    coutput("  return &(deps->u.dependencies[task->locals.%s.value - deps->min]);\n",
+    coutput("  return &(deps->u.dependencies[task->locals->%s.value - deps->min]);\n",
             l2p_item->pl->name);
     free_l2p(l2p);
     coutput("}\n\n");
@@ -8771,6 +8769,103 @@ int jdf2c(const char *output_c, const char *output_h,
     }
 #endif
     return ret;
+}
+
+int jdf2c_interface(const char *output_h, const jdf_t *jdf)
+{
+    const jdf_external_entry_t *code;
+    const jdf_interface_t *iface;
+    const jdf_interface_value_t *value;
+    const jdf_param_list_t *param;
+    const jdf_dataflow_t *flow;
+    const char *base;
+    char *guard, *upper;
+    int index;
+
+    hfile = fopen(output_h, "w");
+    if( NULL == hfile ) {
+        fprintf(stderr, "unable to create %s: %s\n", output_h, strerror(errno));
+        return -1;
+    }
+    hfile_lineno = 1;
+
+    base = strrchr(output_h, '/');
+    guard = strdup((NULL == base) ? output_h : base + 1);
+    for( char *c = guard; '\0' != *c; c++ )
+        if( !isalnum((unsigned char)*c) ) *c = '_';
+    houtput("#ifndef _%s_\n"
+            "#define _%s_\n"
+            "/* Generated by parsec-ptgpp --interface from %s */\n"
+            "#include \"parsec.h\"\n"
+            "#include \"parsec/parsec_internal.h\"\n\n",
+            guard, guard, JDF_COMPILER_GLOBAL_ARGS.input);
+    for( code = jdf->prologue; NULL != code; code = code->next )
+        houtput("%s\n", code->external_code);
+    if( (NULL != jdf->prologue) && !JDF_COMPILER_GLOBAL_ARGS.noline )
+        houtput("#line %d \"%s\"\n", hfile_lineno+1, output_h);
+    houtput("BEGIN_C_DECLS\n\n");
+
+    for( iface = jdf->interfaces; NULL != iface; iface = iface->next ) {
+        houtput("/* Interface %s */\n"
+                "typedef struct parsec_%s_values_s {\n", iface->name, iface->name);
+        for( value = iface->values; NULL != value; value = value->next )
+            houtput("    %s %s;\n", value->type, value->name);
+        if( NULL == iface->values )
+            houtput("    char unused;\n");
+        houtput("} parsec_%s_values_t;\n\n", iface->name);
+
+        houtput("#define PARSEC_%s_NB_FLOWS %d\n", iface->name, iface->nb_flows);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            upper = strdup_upper(flow->varname);
+            houtput("#define PARSEC_%s_FLOW_%s %d\n", iface->name, upper, index);
+            free(upper);
+        }
+
+        houtput("\ntypedef struct parsec_%s_data_s {\n", iface->name);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            houtput("    parsec_data_pair_t _f_%s;\n", flow->varname);
+        }
+        houtput("} parsec_%s_data_t;\n\n", iface->name);
+
+        /* What every task of an implementing class starts with: parsec_task_t,
+         * then the values at the start of its storage */
+        houtput("typedef struct parsec_%s_task_s {\n"
+                "    PARSEC_MINIMAL_EXECUTION_CONTEXT\n"
+                "#if defined(PARSEC_PROF_TRACE)\n"
+                "    parsec_task_prof_info_t prof_info;\n"
+                "#endif /* defined(PARSEC_PROF_TRACE) */\n"
+                "    parsec_assignment_t *locals;\n"
+                "#if defined(PARSEC_SIM)\n"
+                "    int                        sim_exec_date;\n"
+                "#endif\n"
+                "    parsec_%s_data_t *data;\n"
+                "    parsec_%s_values_t values;\n"
+                "} parsec_%s_task_t;\n\n",
+                iface->name, iface->name, iface->name, iface->name);
+
+        houtput("#define PARSEC_%s_ARGS(EXEC) \\\n"
+                "  parsec_%s_task_t *this_task = (parsec_%s_task_t *)(EXEC)->task; \\\n",
+                iface->name, iface->name, iface->name);
+        houtput("  const parsec_%s_values_t *V = &this_task->values; (void)V; \\\n", iface->name);
+        for( param = iface->parameters; NULL != param; param = param->next )
+            houtput("  const int %s = V->%s; (void)%s; \\\n", param->name, param->name, param->name);
+        for( index = 0; index < iface->nb_flows; index++ ) {
+            for( flow = iface->dataflow; flow->flow_index != index; flow = flow->next ) /* nothing */;
+            houtput("  parsec_data_copy_t *_f_%s = this_task->data->_f_%s.data_out; (void)_f_%s; \\\n"
+                    "  void *%s = PARSEC_DATA_COPY_GET_PTR(_f_%s); (void)%s; \\\n",
+                    flow->varname, flow->varname, flow->varname,
+                    flow->varname, flow->varname, flow->varname);
+        }
+        houtput("  (void)this_task\n\n");
+    }
+    houtput("END_C_DECLS\n\n"
+            "#endif  /* _%s_ */\n", guard);
+    free(guard);
+    fclose(hfile);
+    hfile = NULL;
+    return 0;
 }
 
 static char* strdup_upper(const char *str) {

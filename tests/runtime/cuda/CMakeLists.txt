@@ -61,6 +61,18 @@ if(PARSEC_HAVE_CUDA)
     target_ptg_sources(stage PRIVATE "stage_custom.jdf")
     target_link_libraries(stage PRIVATE CUDA::cublas)
 
+    parsec_addtest_executable(C bodyless_batch)
+    target_include_directories(bodyless_batch PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_sources(bodyless_batch PRIVATE "bodyless_batch.jdf")
+    target_link_libraries(bodyless_batch PRIVATE tests_runtime_common CUDA::cublas)
+
+    # two task classes implement the interface DSCAL, with one CUDA kernel for both
+    parsec_addtest_executable(C iface_cuda)
+    target_include_directories(iface_cuda PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+    target_ptg_interfaces(iface_cuda PRIVATE "dscal.jdfi")
+    target_ptg_sources(iface_cuda PRIVATE "iface_cuda.jdf")
+    target_link_libraries(iface_cuda PRIVATE tests_runtime_common CUDA::cublas)
+
   endif( NOT TARGET CUDA::cublas )
 
   # Testing for getting best device
@@ -140,6 +152,12 @@ if(PARSEC_HAVE_CUDA)
   target_include_directories(user_gpu_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
   target_ptg_sources(user_gpu_copy PRIVATE "user_gpu_copy.jdf")
   target_link_libraries(user_gpu_copy PRIVATE CUDA::cudart)
+
+  # GPU tasks on matrices with LAPACK storage, through the default stage in and out
+  parsec_addtest_executable(C lapack_copy)
+  target_include_directories(lapack_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(lapack_copy PRIVATE "lapack_copy.jdf")
+  target_link_libraries(lapack_copy PRIVATE tests_runtime_common CUDA::cudart)
 
   # A reshape of data that sits on an accelerator
   parsec_addtest_executable(C gpu_reshape)

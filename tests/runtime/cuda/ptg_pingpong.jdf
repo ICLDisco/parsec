@@ -121,13 +121,13 @@ RW T <- l == 0 ? T TOKEN_CPU(k)
 
 BODY [type=CUDA]
 {
-    cuda_pong_kernel(T, 2*k+l, (void*)parsec_body.stream);
+    cuda_pong_kernel(T, 2*k+l, (void*)cuda_stream->cuda_stream);
 }
 END
 
 BODY [type=HIP]
 {
-    hip_pong_kernel(T, 2*k+l, (void*)parsec_body.stream);
+    hip_pong_kernel(T, 2*k+l, (void*)hip_stream->hip_stream);
 }
 END
 

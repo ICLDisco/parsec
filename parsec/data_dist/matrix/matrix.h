@@ -123,11 +123,37 @@ typedef struct parsec_tiled_matrix_s {
     int nb_local_tiles; /**< number of tile handled locally */
     int slm;            /**< number of local rows of the submatrix */
     int sln;            /**< number of local columns of the submatrix */
+    parsec_datatype_t packed_dtt; /**< with PARSEC_MATRIX_LAPACK storage, the tile of default_dtt stored
+                                   *   contiguously with a leading dimension of mb, the layout of its device copies */
+    parsec_datatype_t bottom_dtt; /**< with PARSEC_MATRIX_LAPACK storage, the host layout of the tiles of the  */
+    parsec_datatype_t right_dtt;  /**< last tile row, of the last tile column and of the last tile, when they */
+    parsec_datatype_t corner_dtt; /**< have fewer rows or columns than default_dtt. NULL otherwise.           */
+    parsec_datatype_t packed_bottom_dtt; /**< the tiles of bottom_dtt, right_dtt and corner_dtt stored  */
+    parsec_datatype_t packed_right_dtt;  /**< contiguously with a leading dimension of mb, the layout of */
+    parsec_datatype_t packed_corner_dtt; /**< their device copies. NULL with their host datatype.        */
+    struct parsec_tiled_matrix_s *owner; /**< the matrix that owns data_map, which a submatrix shares. Its
+                                          *   data are those of the owner, which outlives the submatrix. */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,
                              int matrix_distribution_type, int nodes, int myrank,
                              int mb, int nb, int lm, int ln, int i,  int j, int m,  int n);
+
+/**
+ * The datatype of the host copy of the tile (m, n), in tile coordinates of
+ * the entire matrix: default_dtt, or with PARSEC_MATRIX_LAPACK storage a
+ * datatype covering only the rows and columns of a tile on the last tile row
+ * or column.
+ */
+parsec_datatype_t parsec_tiled_matrix_tile_datatype( const parsec_tiled_matrix_t *tdesc, int m, int n );
+
+/**
+ * With PARSEC_MATRIX_LAPACK storage, the datatype of the device copies of the
+ * tile (m, n): the same rows and columns as its host copy, stored contiguously
+ * with a leading dimension of mb. A device copy sent to another process carries
+ * as many elements as its host copy.
+ */
+parsec_datatype_t parsec_tiled_matrix_device_datatype( const parsec_tiled_matrix_t *tdesc, int m, int n );
 
 void parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc );
 

@@ -17,7 +17,6 @@ BEGIN_C_DECLS
 extern int parsec_device_cuda_enabled_index, parsec_device_cuda_enabled, parsec_cuda_nvlink_mask;
 extern int parsec_cuda_max_streams;
 extern int parsec_cuda_memory_block_size, parsec_cuda_memory_percentage, parsec_cuda_memory_number_of_blocks;
-extern char* parsec_cuda_lib_path;
 #if defined(PARSEC_HAVE_CUDA_GDRCOPY)
 extern int parsec_cuda_gdrcopy_enabled, parsec_cuda_gdrcopy_h2d_limit, parsec_cuda_gdrcopy_d2h_limit;
 

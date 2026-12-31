@@ -51,7 +51,7 @@ WRITER(k)
   WRITE W -> W READER(k)
 
 BODY
-  check_new_copy("WRITER", k, this_task->data._f_W.data_in);
+  check_new_copy("WRITER", k, this_task->data->_f_W.data_in);
   ((int32_t*)W)[0] = k;
 END
 
@@ -64,7 +64,7 @@ CREATOR(k)
           -> N READER(k)
 
 BODY
-  check_new_copy("CREATOR", k, this_task->data._f_N.data_in);
+  check_new_copy("CREATOR", k, this_task->data->_f_N.data_in);
   ((int32_t*)N)[0] = -k;
 END
 

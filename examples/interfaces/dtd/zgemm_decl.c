@@ -46,8 +46,9 @@ PARSEC_DTD_DECLARE_TASK_CLASS(zgemm, ZGEMM_PARAMS);
 
 /* Terse style: one typed local per parameter, declared by the same list. */
 int
-parsec_core_zgemm_decl(parsec_execution_stream_t *es, parsec_task_t *this_task)
+parsec_core_zgemm_decl(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     PARSEC_DTD_UNPACK_LOCALS(zgemm, ZGEMM_PARAMS, this_task);
 
@@ -63,11 +64,11 @@ parsec_core_zgemm_decl(parsec_execution_stream_t *es, parsec_task_t *this_task)
 #if defined(DPLASMA_HAVE_CUDA)
 
 int
-parsec_core_zgemm_cuda_decl(parsec_device_gpu_module_t* gpu_device,
-                            parsec_gpu_task_t*          gpu_task,
-                            parsec_gpu_exec_stream_t*   gpu_stream)
+parsec_core_zgemm_cuda_decl(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     cublasStatus_t status;
     dplasma_cuda_handles_t* handles;
 
@@ -101,7 +102,6 @@ parsec_core_zgemm_cuda_decl(parsec_device_gpu_module_t* gpu_device,
     DPLASMA_CUBLAS_CHECK_STATUS( "cublasZgemm ", status,
                                  {return PARSEC_HOOK_RETURN_ERROR;} );
 
-    (void)gpu_device;
     return PARSEC_HOOK_RETURN_DONE;
 }
 

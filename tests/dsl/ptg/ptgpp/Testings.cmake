@@ -142,3 +142,33 @@ parsec_addtest_cmd(dsl/ptg/ptgpp/must_fail_too_many_local_vars
                     COMMAND ${CMAKE_COMMAND} --build . --target must_fail_too_many_local_vars ${SHM_TEST_CMD_LIST} dsl/ptg/ptgpp/too_many_local_vars
                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(dsl/ptg/ptgpp/must_fail_too_many_local_vars PROPERTIES WILL_FAIL TRUE)
+
+#
+# Test that a task class that implements an interface wrongly is rejected,
+# with a message that says what to fix
+#
+foreach(_iface_test
+    "iface_missing_value|does not define its value len"
+    "iface_flow_access|Flow A of swap is RW, but READ in SWAP"
+    "iface_flow_name|has no flow A"
+    "iface_bind_count|swap implements SWAP.m, n. with 1 locals instead of 2"
+    "iface_bind_local|swap implements SWAP: it has no local x to bind to parameter n"
+    "iface_bind_names|swap implements SWAP but has no local m: bind the parameters of SWAP"
+    "iface_value_param|swap defines @m, a parameter of SWAP: bind it in implements"
+    "iface_redeclared|Interface SWAP is declared again, differently")
+  string(REPLACE "|" ";" _iface_test "${_iface_test}")
+  list(GET _iface_test 0 _name)
+  list(GET _iface_test 1 _message)
+  parsec_addtest_cmd(dsl/ptg/ptgpp/${_name}
+    COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/${_name}.jdf -o ${_name} -f ${_name})
+  set_tests_properties(dsl/ptg/ptgpp/${_name}
+    PROPERTIES
+    DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+    PASS_REGULAR_EXPRESSION "${_message}")
+endforeach()
+parsec_addtest_cmd(dsl/ptg/ptgpp/iface_missing_value:exit
+  COMMAND ${PARSEC_PTGPP_EXECUTABLE} ${PARSEC_PTGPP_FLAGS} -E -i ${CMAKE_CURRENT_SOURCE_DIR}/dsl/ptg/ptgpp/iface_missing_value.jdf -o iface_missing_value_exit -f iface_missing_value_exit)
+set_tests_properties(dsl/ptg/ptgpp/iface_missing_value:exit
+  PROPERTIES
+  DEPENDS "${PARSEC_PTGPP_EXECUTABLE}"
+  WILL_FAIL TRUE)

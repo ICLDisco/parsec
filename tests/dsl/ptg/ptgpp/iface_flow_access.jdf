@@ -1,0 +1,14 @@
+/* A flow of the interface has another access */
+#include "iface_fail.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+swap(m, n) [implements = SWAP]
+n = 0 .. descA->nt-1
+m = 0 .. descA->mt-1
+: descA(m, n)
+@len = descA->mb
+RW   A <- descA(m, n)
+       -> descA(m, n)
+RW   B <- descA(m, n)
+       -> descA(m, n)

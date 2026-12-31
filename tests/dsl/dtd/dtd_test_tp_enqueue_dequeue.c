@@ -24,8 +24,9 @@
 #endif  /* defined(PARSEC_HAVE_STRING_H) */
 
 int
-task(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int rc;
 
@@ -55,8 +56,9 @@ int parsec_complete_tp_callback(parsec_taskpool_t* tp, void* cb_data)
 }
 
 int
-task_with_callback(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_with_callback(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int rc, i;
 

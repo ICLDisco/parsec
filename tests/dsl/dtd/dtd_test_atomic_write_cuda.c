@@ -74,8 +74,9 @@ report_error(const char *format, ...)
 
 /* INOUT on the host: start from a known state */
 static int
-task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_host_init(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     shared_t *shared;
 
@@ -86,13 +87,16 @@ task_host_init(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 /* INOUT on a GPU: that device owns the data from now on */
 static int
-task_gpu_init(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-              parsec_gpu_exec_stream_t *gpu_stream)
+task_gpu_init(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data);
+    parsec_dtd_unpack_args(this_task, &dev_data);
     init_device = gpu_device->super.device_index;
     dtd_test_atomic_write_cuda_init(dev_data, cuda_stream->cuda_stream);
     cudaStreamSynchronize(cuda_stream->cuda_stream);
@@ -101,14 +105,17 @@ task_gpu_init(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_tas
 
 /* ATOMIC_WRITE on a GPU */
 static int
-task_gpu_atomic_write(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-                      parsec_gpu_exec_stream_t *gpu_stream)
+task_gpu_atomic_write(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int slot, count;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &slot, &count);
+    parsec_dtd_unpack_args(this_task, &dev_data, &slot, &count);
     used_device[slot] = gpu_device->super.device_index;
     dtd_test_atomic_write_cuda_write(dev_data, slot, count, cuda_stream->cuda_stream);
     cudaStreamSynchronize(cuda_stream->cuda_stream);
@@ -129,14 +136,17 @@ check_content(const shared_t *shared, int expected_counter, const char *where)
 /* INOUT on a GPU, once the run is over: it has to see every write of the run, which only
  * holds if they all landed on the copy of this device */
 static int
-task_gpu_verify(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-                parsec_gpu_exec_stream_t *gpu_stream)
+task_gpu_verify(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int expected_counter;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &expected_counter);
+    parsec_dtd_unpack_args(this_task, &dev_data, &expected_counter);
     verify_device = gpu_device->super.device_index;
     dtd_test_atomic_write_cuda_verify(dev_data, expected_counter, NB_TASKS, cuda_stream->cuda_stream);
     cudaStreamSynchronize(cuda_stream->cuda_stream);

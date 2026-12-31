@@ -18,8 +18,8 @@
 static int TILE_FULL;
 
 int recv_data_kernel(
-      parsec_execution_stream_t  *es,
-      parsec_task_t *this_task ) {
+      parsec_execution_stream_t *es, parsec_task_exec_t *exec) {
+    parsec_task_t *this_task = exec->task;
    (void)es;
    int *data_in;
    int rank;

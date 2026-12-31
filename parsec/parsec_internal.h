@@ -194,6 +194,9 @@ struct parsec_taskpool_s {
     struct parsec_device_memory_entry_s** memory_entries; /**< Distinct ranges retained until taskpool destruction,
                                                            *   shared across devices and collection views */
     uint32_t                    nb_memory_entries;
+    int32_t                     nb_task_mempools; /**< One per virtual process of the context, 0 if none */
+    parsec_mempool_t           *task_mempools;    /**< The tasks of the task classes with a task_size, sized
+                                                   *   for the largest of them */
 };
 
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_taskpool_t);
@@ -448,15 +451,42 @@ int parsec_update_deps_with_counter_count_task(parsec_taskpool_t *tp,
                                                const parsec_flow_t* PARSEC_RESTRICT origin_flow,
                                                const parsec_flow_t* PARSEC_RESTRICT dest_flow);
 
+/* Function type to transfer data to the GPU device.
+ * Transfer the flow_span bytes of every flow in flow_mask from the source
+ * copy selected by the device to task->data[i].data_out.
+ *
+ * @param[in] gtask the GPU task, whose ec is the task.
+ * @param[in] flow_mask indicating task flows for which to transfer.
+ * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
+ */
+typedef int (parsec_stage_in_function_t)(parsec_gpu_task_t        *gtask,
+                                         uint32_t                  flow_mask,
+                                         parsec_gpu_exec_stream_t *gpu_stream);
+
+/* Function type to transfer data from the GPU device.
+ * Transfer the flow_span bytes of every flow in flow_mask from
+ * task->data[i].data_out to the copy on device 0.
+ *
+ * @param[in] gtask the GPU task, whose ec is the task.
+ * @param[in] flow_mask indicating task flows for which to transfer.
+ * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
+ */
+typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
+                                          uint32_t                  flow_mask,
+                                          parsec_gpu_exec_stream_t *gpu_stream);
+
 #define PARSEC_CHORE_FLAG_NONE                  0x00
 #define PARSEC_CHORE_FLAG_SHIFT_COMPLETION      0x01
+#define PARSEC_CHORE_FLAG_NO_EXEC_PROFILE       0x02  /**< Do not trace the execution of a task run by an accelerator */
 typedef struct __parsec_internal_incarnation_s {
     int32_t                     type;
     int32_t                     flags;
     parsec_evaluate_function_t *evaluate;
     parsec_hook_t              *hook;
-    char                       *dyld;
-    parsec_hook_t              *dyld_fn;
+    parsec_task_fn_t           *body;     /**< Incarnation given by parsec_taskpool_add_incarnation(), run by the
+                                           *   generic hook of its device type once the flows are managed. */
+    parsec_stage_in_function_t  *stage_in;  /**< How a GPU incarnation brings its data to the device, and */
+    parsec_stage_out_function_t *stage_out; /**< sends it back; NULL for the default transfers. */
 } __parsec_chore_t;
 
 typedef struct parsec_property_s {
@@ -475,6 +505,11 @@ struct parsec_task_class_s {
     uint8_t                      nb_locals;
 
     uint8_t                      task_class_type;
+
+    uint32_t                     task_size;          /**< Size of a task with the storage of this class, or 0 when its
+                                                      *   tasks do not come from parsec_task_allocate() */
+    uint32_t                     task_locals_offset; /**< Offset of the locals in such a task */
+    uint32_t                     task_data_offset;   /**< Offset of the data in such a task */
 
     parsec_dependency_t          dependencies_goal;
     const parsec_symbol_t       *params[MAX_LOCAL_COUNT];
@@ -572,6 +607,78 @@ int parsec_task_class_drop_chores(const parsec_task_class_t *tc, uint8_t drop_ty
  */
 int parsec_taskpool_drop_chores(parsec_taskpool_t *tp, const char *tc_name, uint8_t drop_types);
 
+/**
+ * Give a task class of a taskpool one more incarnation, after the ones it
+ * already has.
+ *
+ * @details
+ *   The DSL describes the dataflow, and the runtime manages the flows of the
+ *   task the same way whatever the incarnation: it sets the output copies,
+ *   hands the ownership of the written data to the device that runs the task,
+ *   and for an accelerator stages the data in and out. The body only computes.
+ *
+ *   The body is a parsec_task_fn_t whatever the device type: it is called
+ *   with the execution stream and a parsec_task_exec_t holding the task and
+ *   what the runtime gives it for this call, and returns what a BODY
+ *   returns. For an accelerator it is called by the thread managing the
+ *   device once the data is on it, and exec->gpu holds the device, the
+ *   stream to submit to, and what parsec_gpu_batch() needs to find the tasks
+ *   to batch with.
+ *
+ *   The incarnations are tried in the order they were given. Like
+ *   parsec_task_class_drop_chores(), this has to be called before the
+ *   taskpool is given to a context.
+ *
+ * @param[in,out] tp
+ *          The taskpool.
+ *
+ * @param[in] tc_name
+ *          The task class, compared without regard to case.
+ *
+ * @param[in] type
+ *          The device type of the incarnation, possibly ored with
+ *          PARSEC_DEV_CHORE_ALLOW_BATCH.
+ *
+ * @param[in] evaluate
+ *          Called before the incarnation is selected for a task, or NULL.
+ *
+ * @param[in] body
+ *          The incarnation.
+ *
+ * @param[in] stage_in, stage_out
+ *          How a GPU incarnation moves its data to and from the device, NULL
+ *          for the default transfers. Must be NULL on other device types.
+ *
+ * @return PARSEC_SUCCESS, or PARSEC_ERR_BAD_PARAM if the taskpool is already
+ *         running, has no such task class, cannot hold one more incarnation
+ *         for it, no generic hook exists for this device type, or stage
+ *         functions are given to an incarnation that is not on a GPU.
+ */
+int parsec_taskpool_add_incarnation(parsec_taskpool_t *tp, const char *tc_name, int32_t type,
+                                    parsec_evaluate_function_t *evaluate, parsec_task_fn_t *body,
+                                    parsec_stage_in_function_t *stage_in,
+                                    parsec_stage_out_function_t *stage_out);
+
+/**
+ * The hook of the incarnations given at runtime for PARSEC_DEV_CPU and
+ * PARSEC_DEV_RECURSIVE: manage the flows of the task, then call the body.
+ */
+parsec_hook_return_t parsec_generic_cpu_hook(struct parsec_execution_stream_s *es, parsec_task_t *task);
+
+/**
+ * Collect the flows of a task class by their index, which is also the index of
+ * their data in the task. A flow appears in the input flows, the output flows,
+ * or both, so neither array alone reaches all of them.
+ *
+ * @param[in] tc
+ *          The task class.
+ *
+ * @param[out] flows
+ *          Set for the tc->nb_flows first indexes.
+ */
+void parsec_task_class_flows_by_index(const parsec_task_class_t *tc,
+                                      const parsec_flow_t *flows[MAX_PARAM_COUNT]);
+
 struct parsec_data_pair_s {
     struct parsec_data_copy_s    *data_in;
     struct parsec_data_copy_s    *data_out;
@@ -660,47 +767,104 @@ PARSEC_DECLSPEC extern int parsec_runtime_keep_highest_priority_task;
                                                 */
 
 
-struct parsec_minimal_execution_context_s {
-    PARSEC_MINIMAL_EXECUTION_CONTEXT
-#if defined(PARSEC_PROF_TRACE)
-    parsec_task_prof_info_t         prof_info;
-#endif /* defined(PARSEC_PROF_TRACE) */
-    /* WARNING: The following locals field must ABSOLUTELY stay contiguous with
-     * prof_info so that the locals are part of the event specific infos */
-    parsec_assignment_t             locals[MAX_LOCAL_COUNT];
-};
-
+/**
+ * The locals and the data of a task live in storage laid out by its task
+ * class, after the task itself: the runtime reaches them through these two
+ * pointers. A task class of a DSL compiler appends its own layout, of exactly
+ * its flows, and allocates its tasks with parsec_task_allocate(). The locals
+ * always have room for MAX_LOCAL_COUNT values.
+ */
 struct parsec_task_s {
     PARSEC_MINIMAL_EXECUTION_CONTEXT
 #if defined(PARSEC_PROF_TRACE)
     parsec_task_prof_info_t    prof_info;
 #endif /* defined(PARSEC_PROF_TRACE) */
-    /* WARNING: The following locals field must ABSOLUTELY stay contiguous with
-     * prof_info so that the locals are part of the event specific infos */
-    parsec_assignment_t        locals[MAX_LOCAL_COUNT];
+    parsec_assignment_t       *locals;
 #if defined(PARSEC_SIM)
     int                        sim_exec_date;
 #endif
-    parsec_data_pair_t         data[MAX_PARAM_COUNT];
+    parsec_data_pair_t        *data;
 };
 PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_task_t);
 
+/**
+ * Storage for the locals and the data of a task of any task class, for the
+ * tasks that do not come from the storage of their task class: placeholders
+ * on the stack, and the tasks of the context mempool.
+ */
+typedef struct parsec_task_storage_s {
+    parsec_assignment_t locals[MAX_LOCAL_COUNT];
+    parsec_data_pair_t  data[MAX_PARAM_COUNT];
+} parsec_task_storage_t;
+
+#define PARSEC_TASK_ATTACH_STORAGE(TASK, STORAGE)  \
+    do {                                           \
+        (TASK)->locals = (STORAGE)->locals;        \
+        (TASK)->data   = (STORAGE)->data;          \
+    } while (0)
+
+/**
+ * A task with the storage of any task class. Its constructor attaches the
+ * storage, so it can be allocated and constructed as a plain task.
+ */
+typedef struct parsec_full_task_s {
+    parsec_task_t         super;
+    parsec_task_storage_t storage;
+} parsec_full_task_t;
+PARSEC_DECLSPEC PARSEC_OBJ_CLASS_DECLARATION(parsec_full_task_t);
+
+/**
+ * Copy the task @p src into @p dest, which comes from a mempool with its
+ * storage attached: dest keeps its own storage and receives the locals of src.
+ */
 #define PARSEC_COPY_EXECUTION_CONTEXT(dest, src) \
     do {                                                                \
         /* this should not be copied over from the old execution context */ \
         parsec_thread_mempool_t *_mpool = (dest)->mempool_owner;        \
+        parsec_assignment_t *_locals = (dest)->locals;                  \
+        parsec_data_pair_t *_data = (dest)->data;                       \
         /* we copy everything but the parsec_list_item_t at the beginning, to \
          * avoid copying uninitialized stuff from the stack             \
          */                                                             \
         memcpy( ((char*)(dest)) + sizeof(parsec_list_item_t),           \
                 ((char*)(src)) + sizeof(parsec_list_item_t),            \
-                sizeof(struct parsec_minimal_execution_context_s) - sizeof(parsec_list_item_t) ); \
+                sizeof(parsec_task_t) - sizeof(parsec_list_item_t) );  \
         (dest)->mempool_owner = _mpool;                                 \
+        (dest)->locals = _locals;                                       \
+        (dest)->data = _data;                                           \
+        memcpy( _locals, (src)->locals, MAX_LOCAL_COUNT * sizeof(parsec_assignment_t) ); \
         (dest)->repo_entry = NULL;                                      \
         /* construct (or reset) dest, to be returned to its mempool */  \
         PARSEC_OBJ_CONSTRUCT(dest, parsec_task_t,                       \
                              (NULL != _mpool) ? &_mpool->super : NULL); \
     } while (0)
+
+/**
+ * Allocate and construct a task of the task class @p tc for the taskpool
+ * @p tp, on behalf of the execution stream @p es, with its locals and data
+ * pointing into the storage of the task class.
+ */
+PARSEC_DECLSPEC parsec_task_t *
+parsec_task_allocate(parsec_execution_stream_t *es,
+                     const parsec_taskpool_t *tp,
+                     const parsec_task_class_t *tc);
+
+/**
+ * Like parsec_task_allocate(), but the task is not constructed: only its
+ * mempool owner and its storage pointers are set (see
+ * PARSEC_COPY_EXECUTION_CONTEXT).
+ */
+PARSEC_DECLSPEC parsec_task_t *
+parsec_task_allocate_raw(parsec_execution_stream_t *es,
+                         const parsec_taskpool_t *tp,
+                         const parsec_task_class_t *tc);
+
+/**
+ * Construct the task mempools of @p tp for the virtual processes of
+ * @p context, once all its task classes are known (no-op when they exist, or
+ * when no task class has a task_size).
+ */
+void parsec_taskpool_task_mempools_construct(parsec_taskpool_t *tp, parsec_context_t *context);
 
 /**
  * Profiling data.

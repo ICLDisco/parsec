@@ -107,8 +107,9 @@ body_leaves_write(int tile)
 }
 
 static int
-body_mixing(parsec_execution_stream_t *es, parsec_task_t *this_task)
+body_mixing(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *written, *first, *second;
     int salt, index;
@@ -126,8 +127,9 @@ body_mixing(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-body_updating(parsec_execution_stream_t *es, parsec_task_t *this_task)
+body_updating(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *written;
     int salt, index;

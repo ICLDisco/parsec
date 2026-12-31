@@ -1,0 +1,13 @@
+/* A flow of the interface is missing, and a data flow is added */
+#include "iface_fail.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+swap(m, n) [implements = SWAP]
+n = 0 .. descA->nt-1
+m = 0 .. descA->mt-1
+: descA(m, n)
+@len = descA->mb
+READ C <- descA(m, n)
+RW   B <- descA(m, n)
+       -> descA(m, n)

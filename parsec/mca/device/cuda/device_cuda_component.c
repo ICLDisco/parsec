@@ -39,7 +39,6 @@ static int device_cuda_component_register(void);
 int parsec_device_cuda_enabled_index, parsec_device_cuda_enabled, parsec_cuda_nvlink_mask;
 int parsec_cuda_max_streams = PARSEC_GPU_MAX_STREAMS;
 int parsec_cuda_memory_block_size, parsec_cuda_memory_percentage, parsec_cuda_memory_number_of_blocks;
-char* parsec_cuda_lib_path = NULL;
 #if defined(PARSEC_HAVE_CUDA_GDRCOPY)
 int parsec_cuda_gdrcopy_enabled = 1, parsec_cuda_gdrcopy_h2d_limit = 16384, parsec_cuda_gdrcopy_d2h_limit = 2048;
 #endif  /* defined(PARSEC_HAVE_CUDA_GDRCOPY) */
@@ -160,9 +159,6 @@ static int device_cuda_component_register(void)
     (void)parsec_mca_param_reg_int_name("device_cuda", "verbose",
                                         "Set the verbosity level of the CUDA device (negative value: use debug verbosity), higher is less verbose)\n",
                                         false, false, -1, &parsec_gpu_verbosity);
-    (void)parsec_mca_param_reg_string_name("device_cuda", "path",
-                                           "Path to the shared library files containing the CUDA version of the hooks. It is a ;-separated list of either directories or .so files.\n",
-                                           false, false, PARSEC_LIB_CUDA_PREFIX, &parsec_cuda_lib_path);
     (void)parsec_mca_param_reg_int_name("device_cuda", "memory_block_size",
                                         "The CUDA memory page for PaRSEC internal management (in bytes).",
                                         false, false, 512*1024, &parsec_cuda_memory_block_size);
@@ -324,10 +320,6 @@ static int device_cuda_component_close(void)
     if( parsec_device_output != parsec_gpu_output_stream )
         parsec_output_close(parsec_gpu_output_stream);
     parsec_gpu_output_stream = parsec_device_output;
-
-    if ( parsec_cuda_lib_path ) {
-        free(parsec_cuda_lib_path);
-    }
 
     return MCA_SUCCESS;
 }

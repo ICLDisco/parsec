@@ -23,9 +23,10 @@
 #endif  /* defined(PARSEC_HAVE_STRING_H) */
 
 int
-task_to_check_dont_track(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_dont_track(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int *data;
 
     parsec_dtd_unpack_args( this_task, &data );

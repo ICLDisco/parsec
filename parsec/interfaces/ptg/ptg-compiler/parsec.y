@@ -48,6 +48,7 @@ extern int yylex(void);
 #include "parsec.y.h"
 
 extern int current_lineno;
+extern char *yyfilename;
 
 static jdf_expr_t *inline_c_functions = NULL;
 static jdf_expr_t *current_locally_bound_variables = NULL;
@@ -291,10 +292,16 @@ process_datatype(jdf_datatransfer_type_t *datatype,
     jdf_call_t           *call;
     jdf_expr_t           *expr;
     jdf_body_t           *body;
+    jdf_interface_t      *interface;
+    jdf_interface_value_t *interface_value;
 };
 
 %glr-parser
 %expect 6
+/* A task class without BODY ends on its flows. A VAR that follows can start
+ * a flow without type or the next declaration, and only the token after it
+ * tells them apart. */
+%expect-rr 2
 
 %type <function>function
 %type <param_list>param_list
@@ -324,6 +331,16 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 %type <external_code>epilogue
 %type <body>body
 %type <body>bodies
+%type <interface>interface
+%type <interface>interface_list
+%type <interface_value>interface_decl
+%type <interface_value>interface_decls
+%type <name_list>interface_names
+%type <number>interface_pointers
+%type <dataflow>interface_flow
+%type <dataflow>interface_flows
+%type <property>value_def
+%type <property>value_defs
 
 %type <string>VAR
 %type <code>EXTERN_DECL
@@ -336,12 +353,16 @@ process_datatype(jdf_datatransfer_type_t *datatype,
 %type <number>DEPENDENCY_TYPE
 %type <number>DATA_NEW
 %type <number>DATA_NULL
+%type <string>INCLUDE_START
+%type <string>VALUE_NAME
+%type <string>VALUE_EXPR
 
 %token VAR ASSIGNMENT EXTERN_DECL COMMA OPEN_PAR CLOSE_PAR BODY_START BODY_END STRING SIMCOST
 %token COLON SEMICOLON DEPENDENCY_TYPE ARROW QUESTION_MARK PROPERTIES_ON PROPERTIES_OFF
 %token DATA_NEW DATA_NULL
 %token EQUAL NOTEQUAL LESS LEQ MORE MEQ AND OR XOR NOT JDF_INT
 %token PLUS MINUS TIMES DIV MODULO SHL SHR RANGE OPTION
+%token INTERFACE INTERFACE_FILE INCLUDE_START INCLUDE_END VALUE_NAME VALUE_EXPR
 
 /* C99 operator precedence: http://en.cppreference.com/w/c/language/operator_precedence */
 %nonassoc RANGE
@@ -373,6 +394,13 @@ jdf_file:       prologue jdf epilogue
                     assert( NULL == current_jdf.epilogue );
                     current_jdf.prologue = $1;
                     current_jdf.epilogue = $3;
+                }
+        |       INTERFACE_FILE prologue interface_list
+                {
+                    /* An interface file: its header is the only output */
+                    assert( NULL == current_jdf.prologue );
+                    current_jdf.prologue = $2;
+                    jdf_append_interfaces(&current_jdf, $3, NULL);
                 }
         ;
 prologue:       EXTERN_DECL prologue
@@ -472,6 +500,13 @@ jdf:            jdf function
                         inline_c_functions = NULL;
                     }
                 }
+        | jdf INCLUDE_START prologue interface_list INCLUDE_END
+                {
+                    /* The prologue of the interface file goes to its own header,
+                     * which the header of this JDF includes */
+                    (void)$3;
+                    jdf_append_interfaces(&current_jdf, $4, $2);
+                }
         | jdf OPTION property
                 {
                     $3->next = current_jdf.global_properties;
@@ -519,6 +554,21 @@ property:     VAR ASSIGNMENT expr_simple
                   JDF_OBJECT_LINENO(assign) = JDF_OBJECT_LINENO($4);
                   $$ = assign;
               }
+       |      VAR ASSIGNMENT VAR OPEN_PAR expr_list CLOSE_PAR
+              {
+                  /* implements = ZGEMM(m, n, k) */
+                  jdf_def_list_t* assign = new(jdf_def_list_t);
+                  jdf_expr_t *e = new(jdf_expr_t);
+                  e->op = JDF_VAR;
+                  e->jdf_var = strdup($3);
+                  JDF_OBJECT_LINENO(e) = current_lineno;
+                  assign->next              = NULL;
+                  assign->name              = strdup($1);
+                  assign->expr              = e;
+                  assign->args              = $5;
+                  JDF_OBJECT_LINENO(assign) = current_lineno;
+                  $$ = assign;
+              }
        ;
 
 properties_list: property properties_list
@@ -557,9 +607,9 @@ body:         BODY_START properties BODY_END
                  $$ = body;
              }
        ;
-bodies: body
+bodies:      /* empty: the incarnations are provided at runtime */
              {
-                 $$ = $1;
+                 $$ = NULL;
              }
        | body bodies
              {
@@ -568,7 +618,7 @@ bodies: body
                  $$ = $1;
              }
        ;
-function:       VAR OPEN_PAR param_list CLOSE_PAR properties local_variables simulation_cost partitioning dataflow_list priority bodies
+function:       VAR OPEN_PAR param_list CLOSE_PAR properties local_variables simulation_cost partitioning value_defs dataflow_list priority bodies
                 {
                     int rc;
                     jdf_function_entry_t *e = new(jdf_function_entry_t);
@@ -578,9 +628,10 @@ function:       VAR OPEN_PAR param_list CLOSE_PAR properties local_variables sim
                     e->locals            = $6;
                     e->simcost           = $7;
                     e->predicate         = $8;
-                    e->dataflow          = $9;
-                    e->priority          = $10;
-                    e->bodies            = $11;
+                    e->values            = $9;
+                    e->dataflow          = $10;
+                    e->priority          = $11;
+                    e->bodies            = $12;
 
                     /* Check if we have both no-type and CPU-type bodies defined */
                     {
@@ -604,6 +655,10 @@ function:       VAR OPEN_PAR param_list CLOSE_PAR properties local_variables sim
                     }
                     jdf_link_params_and_locals(e);  /* link params and locals */
                     jdf_assign_ldef_index(e);       /* find the datatype indexes */
+
+                    /* The interface it implements, if any, decides the order of its flows */
+                    if( jdf_function_bind_interface(&current_jdf, e) < 0 )
+                        YYERROR;
 
                     rc = jdf_flatten_function(e);
                     if( rc < 0 )
@@ -692,6 +747,188 @@ partitioning:   COLON VAR OPEN_PAR expr_list CLOSE_PAR
                   $$ = c;
                   JDF_OBJECT_LINENO($$) = JDF_OBJECT_LINENO($4);
               }
+         ;
+
+value_defs:     value_defs value_def
+                {
+                    jdf_def_list_t *last;
+                    if( NULL == $1 ) {
+                        $$ = $2;
+                    } else {
+                        for(last = $1; NULL != last->next; last = last->next) /* nothing */;
+                        last->next = $2;
+                        $$ = $1;
+                    }
+                }
+         |
+                {
+                    $$ = NULL;
+                }
+         ;
+
+value_def:      VALUE_NAME VALUE_EXPR
+                {
+                    /* @name = C expression, up to the end of the line */
+                    jdf_def_list_t *def = new(jdf_def_list_t);
+                    jdf_expr_t *e = new(jdf_expr_t);
+                    e->op      = JDF_STRING;
+                    e->jdf_var = $2;
+                    e->scope   = -1;
+                    JDF_OBJECT_LINENO(e) = current_lineno;
+                    def->name = $1;
+                    def->expr = e;
+                    JDF_OBJECT_LINENO(def) = current_lineno;
+                    $$ = def;
+                }
+         |      VALUE_NAME EXTERN_DECL
+                {
+                    /* @name = inline_c %{ ... return value; %} */
+                    jdf_def_list_t *def = new(jdf_def_list_t);
+                    jdf_expr_t *e = new(jdf_expr_t);
+                    e->op                          = JDF_C_CODE;
+                    e->jdf_c_code.code             = $2.string;
+                    e->jdf_type                    = PARSEC_RETURN_TYPE_VALUE;
+                    e->local_variables             = NULL;
+                    e->scope                       = -1;
+                    e->alias                       = NULL;
+                    e->jdf_c_code.lineno           = current_lineno;
+                    e->jdf_c_code.function_context = NULL;
+                    e->jdf_c_code.fname            = NULL;
+                    e->next_inline                 = inline_c_functions;
+                    inline_c_functions             = e;
+                    JDF_OBJECT_LINENO(e) = current_lineno;
+                    def->name = $1;
+                    def->expr = e;
+                    JDF_OBJECT_LINENO(def) = current_lineno;
+                    $$ = def;
+                }
+         ;
+
+interface_list: interface_list interface
+                {
+                    jdf_interface_t *last;
+                    for(last = $1; NULL != last->next; last = last->next) /* nothing */;
+                    last->next = $2;
+                    $$ = $1;
+                }
+         |      interface
+                {
+                    $$ = $1;
+                }
+         ;
+
+interface:      INTERFACE VAR OPEN_PAR param_list CLOSE_PAR
+                {
+                    /* the interface file, still read: the rule is only reduced
+                     * once the token after its last flow is known */
+                    $<string>$ = strdup(yyfilename);
+                }
+                interface_decls interface_flows
+                {
+                    jdf_interface_t *iface = new(jdf_interface_t);
+                    char *filename = yyfilename;
+                    int rc;
+
+                    iface->name       = $2;
+                    iface->parameters = $4;
+                    iface->dataflow   = $8;
+                    JDF_OBJECT_LINENO(iface)   = JDF_OBJECT_LINENO($4);
+                    JDF_OBJECT_FILENAME(iface) = $<string>6;
+                    iface->values     = $7;
+                    yyfilename = JDF_OBJECT_FILENAME(iface);
+                    rc = jdf_interface_check(iface);
+                    yyfilename = filename;
+                    if( rc < 0 )
+                        YYERROR;
+                    $$ = iface;
+                }
+         ;
+
+interface_decls: interface_decls interface_decl
+                {
+                    jdf_interface_value_t *last;
+                    if( NULL == $1 ) {
+                        $$ = $2;
+                    } else {
+                        for(last = $1; NULL != last->next; last = last->next) /* nothing */;
+                        last->next = $2;
+                        $$ = $1;
+                    }
+                }
+         |
+                {
+                    $$ = NULL;
+                }
+         ;
+
+interface_decl: VAR interface_pointers interface_names
+                {
+                    /* type [*...] name, name, ...: one value per name */
+                    jdf_interface_value_t *head = NULL, **last = &head;
+                    jdf_name_list_t *nl;
+                    char *type = (char*)malloc(strlen($1) + $2 + 1);
+                    strcpy(type, $1);
+                    for( int i = 0; i < $2; i++ ) strcat(type, "*");
+                    for( nl = $3; NULL != nl; nl = nl->next ) {
+                        jdf_interface_value_t *v = new(jdf_interface_value_t);
+                        v->type = strdup(type);
+                        v->name = nl->name;
+                        JDF_OBJECT_LINENO(v) = current_lineno;
+                        *last = v;
+                        last = &v->next;
+                    }
+                    free(type);
+                    $$ = head;
+                }
+         ;
+
+interface_pointers: interface_pointers TIMES
+                {
+                    $$ = $1 + 1;
+                }
+         |
+                {
+                    $$ = 0;
+                }
+         ;
+
+interface_names: interface_names COMMA VAR
+                {
+                    jdf_name_list_t *nl = new(jdf_name_list_t), *last;
+                    nl->name = $3;
+                    for(last = $1; NULL != last->next; last = last->next) /* nothing */;
+                    last->next = nl;
+                    $$ = $1;
+                }
+         |      VAR
+                {
+                    jdf_name_list_t *nl = new(jdf_name_list_t);
+                    nl->name = $1;
+                    $$ = nl;
+                }
+         ;
+
+interface_flows: interface_flows interface_flow
+                {
+                    jdf_dataflow_t *last;
+                    for(last = $1; NULL != last->next; last = last->next) /* nothing */;
+                    last->next = $2;
+                    $$ = $1;
+                }
+         |      interface_flow
+                {
+                    $$ = $1;
+                }
+         ;
+
+interface_flow: DEPENDENCY_TYPE VAR
+                {
+                    jdf_dataflow_t *flow = new(jdf_dataflow_t);
+                    flow->flow_flags = $1;
+                    flow->varname    = $2;
+                    JDF_OBJECT_LINENO(flow) = current_lineno;
+                    $$ = flow;
+                }
          ;
 
 dataflow_list:  dataflow dataflow_list

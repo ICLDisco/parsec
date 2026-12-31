@@ -18,7 +18,6 @@ BEGIN_C_DECLS
 extern int parsec_device_level_zero_enabled;
 extern int parsec_level_zero_max_streams;
 extern int parsec_level_zero_memory_block_size, parsec_level_zero_memory_percentage, parsec_level_zero_memory_number_of_blocks;
-extern char* parsec_level_zero_lib_path;
 
 PARSEC_DECLSPEC extern const parsec_device_module_t parsec_device_level_zero_module;
 

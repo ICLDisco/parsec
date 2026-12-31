@@ -53,16 +53,17 @@ static double now(void)
 
 /* B's task: start the spinning kernel and return, without waiting for it */
 static int
-spin_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-          parsec_gpu_exec_stream_t *gpu_stream)
+spin_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int32_t *state;
     long long timeout_ns;
-    (void)gpu_device;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &state, &timeout_ns);
+    parsec_dtd_unpack_args(this_task, &dev_data, &state, &timeout_ns);
     spin_stream = cuda_stream->cuda_stream;
     gpu_manager_hold_spin(state, timeout_ns, cuda_stream->cuda_stream);
     return PARSEC_HOOK_RETURN_DONE;
@@ -71,10 +72,10 @@ spin_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
 /* A's task: nothing to run on the device. Behind B's kernel on the same
  * stream, it could not end before B's kernel does: let B's kernel go. */
 static int
-quick_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-           parsec_gpu_exec_stream_t *gpu_stream)
+quick_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)gpu_device; (void)gpu_task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     if( ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream == spin_stream ) {
         same_stream = 1;
         vstate[1] = 1;

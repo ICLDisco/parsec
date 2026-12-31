@@ -30,36 +30,6 @@
 
 #include <level_zero/ze_api.h>
 
-static void* parsec_level_zero_find_incarnation(parsec_device_gpu_module_t* gpu_device,
-                                                const char* fname)
-{
-    char library_name[FILENAME_MAX], *env;
-    void *fn = NULL;
-    char** argv = NULL;
-
-    /**
-     * Prepare the list of PATH or FILE to be searched for a LEVEL_ZERO shared library.
-     * In any case this list might be a list of ; separated possible targets,
-     * where each target can be either a directory or a specific file.
-     */
-    env = getenv("PARSEC_LZCORES_LIB");
-    if( NULL != env ) {
-        argv = parsec_argv_split(env, ';');
-    } else if( NULL != parsec_level_zero_lib_path ) {
-        argv = parsec_argv_split(parsec_level_zero_lib_path, ';');
-    }
-
-    fn = parsec_device_find_function(fname, library_name, (const char**)argv);
-    if( NULL == fn ) {  /* look for the function with lesser capabilities */
-        parsec_warning("No function '%s' found for LEVEL_ZERO device %s", fname, gpu_device->super.name);
-    }
-
-    if( NULL != argv )
-        parsec_argv_free(argv);
-
-    return fn;
-}
-
 static int parsec_level_zero_set_device(parsec_device_gpu_module_t *gpu)
 {
     /* level_zero does not have a default device, all calls pass explicitly which device */
@@ -453,7 +423,6 @@ int parsec_level_zero_module_init( int dev_id, parsec_device_level_zero_driver_t
     gpu_device->memory_info      = parsec_level_zero_memory_info;
     gpu_device->memory_allocate  = parsec_level_zero_memory_allocate;
     gpu_device->memory_free      = parsec_level_zero_memory_free;
-    gpu_device->find_incarnation = parsec_level_zero_find_incarnation;
 
     if( PARSEC_SUCCESS != parsec_device_memory_reserve(gpu_device,
                                                        parsec_level_zero_memory_percentage,

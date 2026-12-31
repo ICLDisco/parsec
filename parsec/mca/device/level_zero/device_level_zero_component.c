@@ -38,7 +38,6 @@ static int device_level_zero_component_register(void);
 int parsec_device_level_zero_index, parsec_device_level_zero_enabled;
 int parsec_level_zero_max_streams = PARSEC_GPU_MAX_STREAMS;
 int parsec_level_zero_memory_block_size, parsec_level_zero_memory_percentage, parsec_level_zero_memory_number_of_blocks;
-char* parsec_level_zero_lib_path = NULL;
 
 static int level_zero_mask, level_zero_nvlink_mask;
 
@@ -435,10 +434,6 @@ static int device_level_zero_component_close(void)
     if( parsec_device_output != parsec_gpu_output_stream )
         parsec_output_close(parsec_gpu_output_stream);
     parsec_gpu_output_stream = parsec_device_output;
-
-    if ( parsec_level_zero_lib_path ) {
-        free(parsec_level_zero_lib_path);
-    }
 
     return PARSEC_SUCCESS;
 }

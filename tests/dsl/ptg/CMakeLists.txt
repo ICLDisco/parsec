@@ -43,6 +43,7 @@ add_subdirectory(user-defined-functions)
 add_subdirectory(local-indices)
 add_subdirectory(multisize_bcast)
 add_subdirectory(partial_bcast)
+add_subdirectory(interface)
 
 # the inline C code of a dependency property sees the dependency (dep_ctx)
 parsec_addtest_executable(C receive_ctx)

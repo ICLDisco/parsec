@@ -52,8 +52,9 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *written;
     int salt;
@@ -63,13 +64,14 @@ cpu_inc(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-gpu_inc(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-        parsec_gpu_exec_stream_t *gpu_stream)
+gpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)gpu_device;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     uint32_t *written;
     int salt;
-    parsec_dtd_unpack_args(gpu_task->ec, &written, &salt);
+    parsec_dtd_unpack_args(this_task, &written, &salt);
     memory_pressure_cuda_inc(written, salt, ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream);
     (void)parsec_atomic_fetch_inc_int32(&gpu_bodies_executed);
     return PARSEC_HOOK_RETURN_DONE;
@@ -77,8 +79,9 @@ gpu_inc(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
 
 /* The writer of T, placed on the rank of U */
 static int
-cpu_inc_at(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_inc_at(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *written, *placement;
     int salt;
@@ -88,8 +91,9 @@ cpu_inc_at(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *read_value;
     parsec_dtd_unpack_args(this_task, &read_value);

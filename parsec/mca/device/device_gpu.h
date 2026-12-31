@@ -39,14 +39,6 @@ BEGIN_C_DECLS
  * and the reader steps back out.
  */
 #define PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL 1024
-struct parsec_gpu_task_s;
-typedef struct parsec_gpu_task_s parsec_gpu_task_t;
-
-struct parsec_gpu_exec_stream_s;
-typedef struct parsec_gpu_exec_stream_s parsec_gpu_exec_stream_t;
-
-struct parsec_device_gpu_module_s;
-typedef struct parsec_device_gpu_module_s parsec_device_gpu_module_t;
 
 struct parsec_gpu_workspace_s;
 typedef struct parsec_gpu_workspace_s parsec_gpu_workspace_t;
@@ -117,45 +109,12 @@ typedef int (*parsec_gpu_task_split_cb_t)(parsec_gpu_task_t *member,
                                           parsec_gpu_task_t *batch_head,
                                           void *callback_data);
 
-/* Function type to transfer data to the GPU device.
- * Transfer transfer the <count> contiguous bytes from
- * task->data[i].data_in to task->data[i].data_out.
- *
- * @param[in] task parsec_task_t containing task->data[i].data_in, task->data[i].data_out.
- * @param[in] flow_mask indicating task flows for which to transfer.
- * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
- *
- */
-typedef int (parsec_stage_in_function_t)(parsec_gpu_task_t        *gtask,
-                                         uint32_t                  flow_mask,
-                                         parsec_gpu_exec_stream_t *gpu_stream);
-
-
-/* Function type to transfer data from the GPU device.
- * Transfer transfer the <count> contiguous bytes from
- * task->data[i].data_out to the copy on device 0.
- *
- * @param[in] task parsec_task_t containing task->data[i].data_in, task->data[i].data_out.
- * @param[in] flow_mask indicating task flows for which to transfer.
- * @param[in] gpu_stream parsec_gpu_exec_stream_t used for the transfer.
- *
- */
-typedef int (parsec_stage_out_function_t)(parsec_gpu_task_t        *gtask,
-                                          uint32_t                  flow_mask,
-                                          parsec_gpu_exec_stream_t *gpu_stream);
-
 typedef struct parsec_gpu_flow_info_s {
     const parsec_flow_t      *flow;         /* Some DSL might not have a task_class, but they still need to provide a flow. */
     size_t                    flow_span;    /* the span of the data on the device. For contiguous layout this is equal to the
                                              * size of the data, for all the other copies this should be the amount of memory
                                              * needed on the device.
                                              */
-    parsec_data_collection_t *flow_dc; /* the data collection from which the data originates. When the data copy is local, the data
-                                        * collection can be accessed via the data_t, but for all copies coming from the network there
-                                        * is no known data collection. Thus, for such cases the DSL need to provide a reference to the
-                                        * local data collection to be used for all transfers. This data collection is needed to get
-                                        * access to the mtype, to get the memory layout of the copy.
-                                        */
     /* The is private to the device code and should not be used outside the device driver */
     parsec_data_copy_t       *source; /* If the driver decides to acquire the data from a different
                                         * source, it will temporary store the best candidate here.
@@ -279,6 +238,47 @@ typedef enum parsec_device_transfer_direction_e {
 } parsec_device_transfer_direction_t;
 
 /**
+ * @brief Schedules the copy of a data between its host copy and a copy on
+ *    @p gpu_device, on @p gpu_stream, in place of the default copy of span
+ *    contiguous bytes.
+ *
+ * @details Provided by whoever knows the layout of the host copies of the data,
+ *    for instance a data collection whose tiles are not contiguous in memory.
+ *    The runtime calls it from the default stage in and stage out of the
+ *    device, for the transfers in @p direction parsec_device_gpu_transfer_direction_h2d
+ *    (@p src is the host copy) and parsec_device_gpu_transfer_direction_d2h
+ *    (@p dst is the host copy). The device copy holds span bytes. The function
+ *    must only enqueue work on @p gpu_stream, on the device current for the
+ *    calling thread: the runtime considers the copy complete once the work
+ *    queued on the stream after it is.
+ *
+ * @return PARSEC_SUCCESS once the copy is enqueued, PARSEC_ERR_NOT_IMPLEMENTED
+ *    to let the runtime use its default copy, or another PARSEC error.
+ */
+typedef int (parsec_data_copy_transfer_function_t)(parsec_device_gpu_module_t        *gpu_device,
+                                                   parsec_gpu_exec_stream_t          *gpu_stream,
+                                                   parsec_data_copy_t                *dst,
+                                                   parsec_data_copy_t                *src,
+                                                   parsec_device_transfer_direction_t direction);
+
+/**
+ * @brief Returns the datatype of the copies of @p data allocated by the runtime
+ *    on the devices, when it differs from the datatype of its host copy.
+ */
+typedef parsec_datatype_t (parsec_data_copy_device_datatype_function_t)(const parsec_data_t *data);
+
+/**
+ * @brief How the devices move the data of a collection, see
+ *    parsec_data_collection_t::copy_ops. A NULL function selects the default
+ *    behavior of the runtime.
+ */
+struct parsec_data_copy_ops_s {
+    parsec_data_copy_transfer_function_t        *transfer;
+    parsec_data_copy_device_datatype_function_t *device_datatype;
+};
+typedef struct parsec_data_copy_ops_s parsec_data_copy_ops_t;
+
+/**
  * @brief Set the device for the calling thread.
  *
  * @details typically maps to cudaSetDevice or equivalent
@@ -386,15 +386,6 @@ typedef int (*parsec_device_memory_allocate_fn_t)(struct parsec_device_gpu_modul
  */
 typedef int (*parsec_device_memory_free_fn_t)(struct parsec_device_gpu_module_s *gpu, void *addr);
 
-/**
- * @brief Find a function incarnation for the given function name
- *
- * @param gpu_device the target GPU
- * @param fname the function name to look for
- * @return address of the symbol that implements this function
- */
-typedef void* (*parsec_device_find_incarnation_fn_t)(parsec_device_gpu_module_t* gpu_device, const char* fname);
-
 struct parsec_device_gpu_module_s {
     parsec_device_module_t     super;
 
@@ -407,7 +398,6 @@ struct parsec_device_gpu_module_s {
     parsec_device_memory_info_fn_t      memory_info;
     parsec_device_memory_allocate_fn_t  memory_allocate;
     parsec_device_memory_free_fn_t      memory_free;
-    parsec_device_find_incarnation_fn_t find_incarnation;
 
     uint8_t                    max_exec_streams;
     uint8_t                    num_exec_streams;
@@ -772,6 +762,54 @@ int
 parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
                              uint32_t                  flow_mask,
                              parsec_gpu_exec_stream_t *gpu_stream);
+
+/**
+ * The hook of the incarnations given at runtime for an accelerator (see
+ * parsec_taskpool_add_incarnation): describe the flows of the task to the
+ * device, which calls the body once the data is in place.
+ *
+ * A written flow is pushed out to the host when one of the successors it
+ * goes to for this task is the memory, or a task class without an
+ * incarnation for this type of device.
+ */
+parsec_hook_return_t
+parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task);
+
+/**
+ * Decide whether a pending task joins the batch of head, with the same return
+ * values and restrictions as a parsec_gpu_task_batch_cb_t.
+ */
+typedef int (*parsec_gpu_batch_match_t)(const parsec_task_t *candidate,
+                                        const parsec_task_t *head,
+                                        void *data);
+
+/**
+ * Batch other pending tasks with the task a body called by the device code is
+ * running, for an incarnation given with PARSEC_DEV_CHORE_ALLOW_BATCH. The
+ * body then computes all of them, and the runtime completes each one.
+ *
+ * Collection stops at PARSEC_DEVICE_MAX_BATCH_SIZE tasks. A body that returns
+ * AGAIN gets the same batch back when it is called again, without collecting.
+ *
+ * @param[in] exec
+ *          What the body was called with, which has the stream and the GPU
+ *          task set. Its task heads the batch.
+ *
+ * @param[in] match
+ *          Decides which pending tasks join, see parsec_gpu_batch_match_t.
+ *
+ * @param[in] data
+ *          Given to match.
+ *
+ * @param[out] tasks
+ *          The tasks of the batch, head first.
+ *
+ * @return The number of tasks in tasks, or a negative PARSEC_HOOK_RETURN_*
+ *         if match returned an invalid action.
+ */
+int parsec_gpu_batch(parsec_task_exec_t *exec,
+                     parsec_gpu_batch_match_t match, void *data,
+                     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE]);
 
 END_C_DECLS
 

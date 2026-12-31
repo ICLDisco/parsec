@@ -24,10 +24,9 @@ double time_elapsed;
 double sync_time_elapsed;
 
 int
-real_task( parsec_execution_stream_t *es,
-           parsec_task_t *this_task )
+real_task( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)exec;
 
     parsec_output( 0, "I am %d and I am executing a real task\n", es->th_id );
     usleep(10);
@@ -36,9 +35,9 @@ real_task( parsec_execution_stream_t *es,
 }
 
 int
-task_to_insert_task( parsec_execution_stream_t *es,
-                     parsec_task_t *this_task )
+task_to_insert_task( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
 
     parsec_taskpool_t* dtd_tp = this_task->taskpool;

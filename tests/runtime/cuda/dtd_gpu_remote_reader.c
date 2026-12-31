@@ -57,8 +57,9 @@
 static int ints_per_tile = DEFAULT_INTS_PER_TILE;
 static int32_t count_read, count_after_second, count_before_first;
 
-static int read_kernel(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int read_kernel(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int where, *data, after = 0, before = 0;
     (void)es;
 
@@ -73,15 +74,14 @@ static int read_kernel(parsec_execution_stream_t *es, parsec_task_t *this_task)
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int gpu_write_kernel(parsec_device_gpu_module_t *gpu_device,
-                            parsec_gpu_task_t *gpu_task,
-                            parsec_gpu_exec_stream_t *gpu_stream)
+static int gpu_write_kernel(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    parsec_task_t *this_task = gpu_task->ec;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     cudaStream_t stream = ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream;
     size_t bytes = (size_t)ints_per_tile * sizeof(int);
     int tile, *dev, *host, rc = PARSEC_HOOK_RETURN_DONE;
-    (void)gpu_device;
 
     /* The flow unpacks as the memory on the device */
     parsec_dtd_unpack_args(this_task, &tile, &dev);

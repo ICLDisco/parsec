@@ -25,9 +25,9 @@ double time_elapsed;
 double sync_time_elapsed;
 
 int
-task_to_check_generation(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_generation(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)exec;
 
     return PARSEC_HOOK_RETURN_DONE;
 }

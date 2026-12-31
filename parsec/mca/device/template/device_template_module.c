@@ -40,54 +40,27 @@ parsec_template_memory_is_registered(parsec_device_module_t* device,
 }
 
 /**
- * Register a taskpool with a device by checking that the device
- * supports the dynamic function required by the different incarnations.
- * If multiple devices of the same type exists we assume they all have
- * the same capabilities.
+ * Register a taskpool with a device, which the taskpool keeps only if some of
+ * its task classes have an incarnation for this type of device.
  */
 static int
 parsec_template_taskpool_register(parsec_device_module_t* device,
                                   parsec_taskpool_t* tp)
 {
-    parsec_device_template_module_t* dev = (parsec_device_template_module_t*)device;
-    const char* paths[] = { ".", NULL};
     int32_t rc = PARSEC_ERR_NOT_FOUND;
-    uint32_t i, j;
 
-    /**
-     * Detect if a particular chore has a dynamic load dependency and if yes
-     * load the corresponding module and find the function.
-     */
     assert(tp->devices_index_mask & (1 << device->device_index));
 
-    for( i = 0; i < tp->nb_task_classes; i++ ) {
+    for( uint32_t i = 0; (i < tp->nb_task_classes) && (PARSEC_SUCCESS != rc); i++ ) {
         const parsec_task_class_t* tc = tp->task_classes_array[i];
-        __parsec_chore_t* chores = (__parsec_chore_t*)tc->incarnations;
-        for( j = 0; NULL != chores[j].hook; j++ ) {
-            if( !(chores[j].type & device->type) )
-                continue;
-            if( NULL != chores[j].dyld_fn ) {
-                /* the function has been set for another device of the same type */
-                return PARSEC_SUCCESS;
-            }
-            if ( NULL == chores[j].dyld ) {
-                chores[j].dyld_fn = NULL;  /* No dynamic support required for this kernel */
-                rc = PARSEC_SUCCESS;
-            } else {
-                void* devf = parsec_device_find_function(chores[j].dyld, ".", paths);
-                if( NULL != devf ) {
-                    chores[j].dyld_fn = devf;
-                    rc = PARSEC_SUCCESS;
-                }
-            }
-        }
+        if( NULL == tc ) continue;
+        if( parsec_task_class_device_types(tc) & device->type ) rc = PARSEC_SUCCESS;
     }
     if( PARSEC_SUCCESS != rc ) {
         tp->devices_index_mask &= ~(1 << device->device_index);  /* drop support for this device */
         parsec_debug_verbose(10, parsec_template_output_stream,
                              "Device %d (%s) disabled for taskpool %p", device->device_index, device->name, tp);
     }
-    (void)dev;
     return rc;
 }
 

@@ -24,14 +24,6 @@ extern "C" %{
  *
  */
 
-typedef cublasStatus_t (*cublas_dgemm_v2_t) ( cublasHandle_t handle,
-                                              cublasOperation_t transa, cublasOperation_t transb,
-                                              int m, int n, int k,
-                                              const double *alpha,
-                                              const double *A, int lda,
-                                              const double *B, int ldb,
-                                              const double *beta,
-                                              double       *C, int ldc);
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
 /* Pre-declare function used as a property of some parameterized task */
@@ -137,8 +129,7 @@ RW   C <- (m == 0) ? C MAKE_C(g, r) : C GEMM1(m-1, g, r)
        -> ((m + 1) < (descA->super.mt)) ? C GEMM1(m+1, g, r)
                                     : C DISCARD_C(g, r)
 
-BODY [type=CUDA
-      dyld=cublasDgemm_v2 dyldtype=cublas_dgemm_v2_t]
+BODY [type=CUDA]
 {
     cublasStatus_t status;
     cublasHandle_t handle;
@@ -146,12 +137,12 @@ BODY [type=CUDA
     double beta=1.0;
     handle = parsec_info_get(&gpu_stream->infos, CuHI);
     assert(NULL != handle);
-    status = parsec_body.dyld_fn( handle,
-                                  CUBLAS_OP_N, CUBLAS_OP_N, 
-                                  descA->super.mb, descA->super.nb, descA->super.mb,
-                                  &alpha, (double*)A, descA->super.mb,
-                                  (double*)A, descA->super.mb,
-                                  &beta, (double*)C, descA->super.mb );
+    status = cublasDgemm_v2( handle,
+                             CUBLAS_OP_N, CUBLAS_OP_N, 
+                             descA->super.mb, descA->super.nb, descA->super.mb,
+                             &alpha, (double*)A, descA->super.mb,
+                             (double*)A, descA->super.mb,
+                             &beta, (double*)C, descA->super.mb );
     PARSEC_CUDA_CHECK_ERROR( "cublasDgemm_v2", status,
                             {return -1;} );
 }
@@ -219,8 +210,7 @@ READ A <- (g == 0) ? A READ_A(m, r) : A GEMM2(m, g-1, r)
 RW   C <- (m == 0) ? userM(g, r)    : C GEMM2(m-1, g, r)
        -> ((m + 1) < (descA->super.mt)) ? C GEMM2(m+1, g, r)
 
-BODY [type=CUDA
-      dyld=cublasDgemm_v2 dyldtype=cublas_dgemm_v2_t]
+BODY [type=CUDA]
 {
     cublasStatus_t status;
     cublasHandle_t handle;
@@ -228,12 +218,12 @@ BODY [type=CUDA
     double beta=1.0;
     handle = parsec_info_get(&gpu_stream->infos, CuHI);
     assert(NULL != handle);
-    status = parsec_body.dyld_fn( handle,
-                                  CUBLAS_OP_N, CUBLAS_OP_N, 
-                                  descA->super.mb, descA->super.nb, descA->super.mb,
-                                  &alpha, (double*)A, descA->super.mb,
-                                  (double*)A, descA->super.mb,
-                                  &beta, (double*)C, descA->super.mb );
+    status = cublasDgemm_v2( handle,
+                             CUBLAS_OP_N, CUBLAS_OP_N, 
+                             descA->super.mb, descA->super.nb, descA->super.mb,
+                             &alpha, (double*)A, descA->super.mb,
+                             (double*)A, descA->super.mb,
+                             &beta, (double*)C, descA->super.mb );
     PARSEC_CUDA_CHECK_ERROR( "cublasDgemm_v2", status,
                             {return -1;} );
 }

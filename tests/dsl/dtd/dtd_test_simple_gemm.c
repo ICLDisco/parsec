@@ -166,8 +166,9 @@ static unsigned long long int Rnd64_jump(unsigned long long int n, unsigned long
     return ran;
 }
 
-int initialize_tile(parsec_execution_stream_t *es, parsec_task_t *this_task)
+int initialize_tile(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     double *data;
     int i, j, mb, nb, m, n, M, ld;
@@ -539,10 +540,12 @@ gemm_kernel_cuda_submit_cublas_batched(parsec_gpu_task_t *gpu_task,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-int gemm_kernel_cuda(parsec_device_gpu_module_t *gpu_device,
-                     parsec_gpu_task_t *gpu_task,
-                     parsec_gpu_exec_stream_t *gpu_stream)
+int gemm_kernel_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    parsec_gpu_task_t *gpu_task = exec->gpu.gpu_task;
+    (void)es;
     gemm_cuda_stream_state_t *stream_state;
     cublasHandle_t handle;
     double *one_device = NULL;
@@ -595,9 +598,9 @@ int gemm_kernel_cuda(parsec_device_gpu_module_t *gpu_device,
 }
 
 #if defined(HAVE_BLAS)
-int gemm_kernel_cpu(parsec_execution_stream_t *es,
-                    parsec_task_t *this_task)
+int gemm_kernel_cpu(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     double *A, *B, *C;
     int m, n, k, mb, nb, kb;
     double alpha = 1.0;

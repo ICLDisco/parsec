@@ -79,16 +79,17 @@ static double now(void)
 }
 
 static int
-spin_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-          parsec_gpu_exec_stream_t *gpu_stream)
+spin_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)gpu_stream;
     void *dev_data;
     int32_t *state;
     long long timeout_ns;
-    (void)gpu_device;
 
-    parsec_dtd_unpack_args(gpu_task->ec, &dev_data, &state, &timeout_ns);
+    parsec_dtd_unpack_args(this_task, &dev_data, &state, &timeout_ns);
     prefetch_advice_spin(state, timeout_ns, cuda_stream->cuda_stream);
     return PARSEC_HOOK_RETURN_DONE;
 }
@@ -219,10 +220,9 @@ static volatile int ran_on_device = 0;
 static volatile int ran_on_host = 0;
 
 static int
-too_big_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-             parsec_gpu_exec_stream_t *gpu_stream)
+too_big_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)gpu_device; (void)gpu_task; (void)gpu_stream;
+    (void)es; (void)exec;
     ran_on_device = 1;
     fprintf(stderr, "a task that needs more memory than the device has was run on it\n");
     return PARSEC_HOOK_RETURN_DONE;
@@ -232,8 +232,9 @@ too_big_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task
 
 /* The other incarnation of the task: it works on the host copies */
 static int
-too_big_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+too_big_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int32_t *flow[NB_FLOWS];
     (void)es;
     parsec_dtd_unpack_args(this_task, &flow[0], &flow[1], &flow[2]);

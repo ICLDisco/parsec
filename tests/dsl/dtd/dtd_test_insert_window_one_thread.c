@@ -30,9 +30,9 @@
 static volatile int32_t ran = 0;
 
 static int
-count_task( parsec_execution_stream_t *es, parsec_task_t *this_task )
+count_task( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)exec;
     (void)parsec_atomic_fetch_inc_int32(&ran);
     return PARSEC_HOOK_RETURN_DONE;
 }

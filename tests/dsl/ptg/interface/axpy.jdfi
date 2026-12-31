@@ -1,0 +1,15 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Y += alpha * X, on tiles of n elements: m is the row of the tiles, k the
+ * step.
+ */
+%}
+
+INTERFACE AXPY(m, k)
+  int     n, nb_steps
+  double  alpha
+  int    *ncalls
+READ X
+RW   Y

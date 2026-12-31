@@ -1,0 +1,14 @@
+/* Two different declarations of an interface */
+#include "iface_fail.jdfi"
+#include "iface_redeclared.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+swap(m, n) [implements = SWAP]
+m = 0 .. descA->mt-1
+n = 0 .. descA->nt-1
+: descA(m, n)
+@len = descA->mb
+READ A <- descA(m, n)
+RW   B <- descA(m, n)
+       -> descA(m, n)

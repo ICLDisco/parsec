@@ -68,8 +68,9 @@ static void counting_free(void *ptr)
 }
 
 /* A new tile that a task writes: data[i] = scale * i */
-static int cpu_fill(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_fill(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int rank, nb, scale;
     int *data;
     (void)es;
@@ -83,8 +84,9 @@ static int cpu_fill(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 /* A new tile that a task writes from the content of another one */
-static int cpu_derive(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_derive(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int rank, nb, scale;
     int *src, *dst;
     (void)es;
@@ -98,12 +100,13 @@ static int cpu_derive(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && defined(PARSEC_HAVE_CU_COMPILER)
-static int cuda_fill(parsec_device_gpu_module_t *gpu_device,
-                     parsec_gpu_task_t *gpu_task,
-                     parsec_gpu_exec_stream_t *gpu_stream)
+static int cuda_fill(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
-    parsec_task_t *this_task = gpu_task->ec;
     int rank, nb, scale;
     int *dev_data;
     (void)gpu_device;
@@ -116,12 +119,13 @@ static int cuda_fill(parsec_device_gpu_module_t *gpu_device,
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static int cuda_derive(parsec_device_gpu_module_t *gpu_device,
-                       parsec_gpu_task_t *gpu_task,
-                       parsec_gpu_exec_stream_t *gpu_stream)
+static int cuda_derive(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    parsec_device_gpu_module_t *gpu_device = exec->gpu.device;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t*)gpu_stream;
-    parsec_task_t *this_task = gpu_task->ec;
     int rank, nb, scale;
     int *dev_src, *dev_dst;
     (void)gpu_device;
@@ -136,8 +140,9 @@ static int cuda_derive(parsec_device_gpu_module_t *gpu_device,
 #endif
 
 /* Reads both tiles, on a process that did not write them */
-static int cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+static int cpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int rank, nb, idx;
     int *written, *derived;
     (void)es;

@@ -27,27 +27,9 @@ double sync_time_elapsed;
 static int TILE_FULL;
 
 int
-task_for_timing_0( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
+task_rank_0( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
-
-    return PARSEC_HOOK_RETURN_DONE;
-}
-
-int
-task_for_timing_1( parsec_execution_stream_t *es,
-                   parsec_task_t *this_task )
-{
-    (void)es; (void)this_task;
-
-    return PARSEC_HOOK_RETURN_DONE;
-}
-
-int
-task_rank_0( parsec_execution_stream_t  *es,
-             parsec_task_t *this_task )
-{
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data;
 
@@ -58,9 +40,9 @@ task_rank_0( parsec_execution_stream_t  *es,
 }
 
 int
-task_rank_1( parsec_execution_stream_t  *es,
-             parsec_task_t *this_task )
+task_rank_1( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int *data;
     int *second_data;

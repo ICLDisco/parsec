@@ -71,7 +71,7 @@ RW A <- descA(0, k)
 BODY [type=CUDA]
 {
     cudaError_t status = cudaMemsetAsync(A, tile_byte, (size_t)descA->bsiz * sizeof(double),
-                                         parsec_body.stream);
+                                         cuda_stream->cuda_stream);
     if(cudaSuccess != status) {
         return PARSEC_HOOK_RETURN_ERROR;
     }
@@ -82,7 +82,7 @@ END
 BODY [type=HIP]
 {
     hipError_t status = hipMemsetAsync(A, tile_byte, (size_t)descA->bsiz * sizeof(double),
-                                       parsec_body.stream);
+                                       hip_stream->hip_stream);
     if(hipSuccess != status) {
         return PARSEC_HOOK_RETURN_ERROR;
     }

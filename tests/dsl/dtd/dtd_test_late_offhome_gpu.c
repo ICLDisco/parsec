@@ -58,13 +58,14 @@ apply_inc(uint32_t old_value, int salt)
 }
 
 static int
-gpu_inc(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-        parsec_gpu_exec_stream_t *gpu_stream)
+gpu_inc(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)gpu_device;
+    parsec_task_t *this_task = exec->task;
+    parsec_gpu_exec_stream_t *gpu_stream = exec->gpu.stream;
+    (void)es;
     uint32_t *written;
     int exec_rank, salt;
-    parsec_dtd_unpack_args(gpu_task->ec, &exec_rank, &written, &salt);
+    parsec_dtd_unpack_args(this_task, &exec_rank, &written, &salt);
     (void)exec_rank;
     memory_pressure_cuda_inc(written, salt, ((parsec_cuda_exec_stream_t *)gpu_stream)->cuda_stream);
     if( SALT_WRITER == salt ) {
@@ -76,8 +77,9 @@ gpu_inc(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
 }
 
 static int
-cpu_check(parsec_execution_stream_t *es, parsec_task_t *this_task)
+cpu_check(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     uint32_t *read_value;
     int exec_rank;

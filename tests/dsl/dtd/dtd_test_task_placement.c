@@ -26,9 +26,9 @@
 static int TILE_FULL;
 
 int
-task_task_placement(parsec_execution_stream_t *es,
-                    parsec_task_t *this_task)
+task_task_placement(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int intended_rank;
 
@@ -46,9 +46,9 @@ task_task_placement(parsec_execution_stream_t *es,
 }
 
 int
-task_precedence(parsec_execution_stream_t *es,
-               parsec_task_t *this_task)
+task_precedence(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int intended_rank_1, intended_rank_2;
     int *data;
@@ -63,9 +63,9 @@ task_precedence(parsec_execution_stream_t *es,
 }
 
 int
-task_moving_data(parsec_execution_stream_t *es,
-                 parsec_task_t *this_task)
+task_moving_data(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int intended_rank;
     int *data;

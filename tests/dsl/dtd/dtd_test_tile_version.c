@@ -65,8 +65,9 @@ check_value(const double *data, double expected)
 }
 
 static int
-check_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+check_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int exec_rank;
     double *data, expected;
     (void)es;
@@ -76,8 +77,9 @@ check_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
 }
 
 static int
-add_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+add_on_host(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int exec_rank;
     double *data, expected;
     (void)es;
@@ -89,30 +91,30 @@ add_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
 
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
 static int
-check_on_cuda(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-              parsec_gpu_exec_stream_t *gpu_stream)
+check_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int exec_rank;
     double *data, expected, staging[TILE_LEN];
-    (void)gpu_device; (void)gpu_stream;
-    parsec_dtd_unpack_args(gpu_task->ec, &exec_rank, &data, &expected);
-    cudaMemcpy(staging, parsec_dtd_get_dev_ptr(gpu_task->ec, 0), TILE_BYTES, cudaMemcpyDeviceToHost);
+    parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);
+    cudaMemcpy(staging, parsec_dtd_get_dev_ptr(this_task, 0), TILE_BYTES, cudaMemcpyDeviceToHost);
     check_value(staging, expected);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 static int
-add_on_cuda(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-            parsec_gpu_exec_stream_t *gpu_stream)
+add_on_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
+    (void)es;
     int exec_rank;
     double *data, expected, staging[TILE_LEN];
-    (void)gpu_device; (void)gpu_stream;
-    parsec_dtd_unpack_args(gpu_task->ec, &exec_rank, &data, &expected);
-    cudaMemcpy(staging, parsec_dtd_get_dev_ptr(gpu_task->ec, 0), TILE_BYTES, cudaMemcpyDeviceToHost);
+    parsec_dtd_unpack_args(this_task, &exec_rank, &data, &expected);
+    cudaMemcpy(staging, parsec_dtd_get_dev_ptr(this_task, 0), TILE_BYTES, cudaMemcpyDeviceToHost);
     check_value(staging, expected);
     for( int i = 0; i < TILE_LEN; i++ ) staging[i] += 1.0;
-    cudaMemcpy(parsec_dtd_get_dev_ptr(gpu_task->ec, 0), staging, TILE_BYTES, cudaMemcpyHostToDevice);
+    cudaMemcpy(parsec_dtd_get_dev_ptr(this_task, 0), staging, TILE_BYTES, cudaMemcpyHostToDevice);
     return PARSEC_HOOK_RETURN_DONE;
 }
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */

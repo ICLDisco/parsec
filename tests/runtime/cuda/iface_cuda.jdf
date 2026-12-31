@@ -1,0 +1,133 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Two task classes without BODY implement the interface DSCAL: one CUDA
+ * kernel, written against the interface, serves both. Each tile is scaled
+ * by 2, then by 3.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec/parsec_internal.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "parsec/mca/device/device_gpu.h"
+#include "parsec/mca/device/cuda/device_cuda.h"
+#include "tests/tests_runtime.h"
+#include "tests/tests_data.h"
+
+#include <cublas.h>
+#include <stdio.h>
+#include <stdlib.h>
+%}
+
+#include "dscal.jdfi"
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+twice(m, k) [implements = DSCAL]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+@n     = descA->mb * descA->nb
+@alpha = 2.0
+
+RW A <- descA(m, k)
+     -> A thrice(m, k)
+
+thrice(m, k) [implements = DSCAL]
+
+m = 0 .. descA->mt-1
+k = 0 .. descA->nt-1
+
+: descA(m, k)
+
+@n     = descA->mb * descA->nb
+@alpha = inline_c %{ return 3.0; %}
+
+RW A <- A twice(m, k)
+     -> descA(m, k)
+
+extern "C" %{
+
+static parsec_hook_return_t dscal_cuda(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
+{
+    parsec_cuda_exec_stream_t *cuda_stream = (parsec_cuda_exec_stream_t *)exec->gpu.stream;
+    PARSEC_DSCAL_ARGS(exec);
+
+    (void)es;
+    cublasSetKernelStream(cuda_stream->cuda_stream);
+    cublasDscal(V->n, V->alpha, (double *)A, 1);
+    return (CUBLAS_STATUS_SUCCESS == cublasGetError()) ? PARSEC_HOOK_RETURN_DONE : PARSEC_HOOK_RETURN_ERROR;
+}
+
+static int run(parsec_context_t *parsec, int M, int MB)
+{
+    parsec_matrix_block_cyclic_t descA;
+    parsec_iface_cuda_taskpool_t *tp;
+    int errors = 0, rc;
+    size_t nb_elems, mat_bytes;
+
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_TILE,
+                                    parsec->my_rank, MB, MB, M, M, 0, 0,
+                                    M, M, 1, 1, 1, 1, 0, 0);
+    mat_bytes = test_tile_storage_bytes(&descA);
+    nb_elems = mat_bytes / sizeof(double);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    for( size_t i = 0; i < nb_elems; i++ )
+        ((double *)descA.mat)[i] = (double)(i % 101);
+    parsec_data_collection_set_key((parsec_data_collection_t *)&descA, "descA");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "register descA");
+
+    tp = parsec_iface_cuda_new((parsec_tiled_matrix_t *)&descA);
+    rc = parsec_taskpool_add_incarnation(&tp->super, "twice", PARSEC_DEV_CUDA, NULL, dscal_cuda, NULL, NULL);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_add_incarnation");
+    rc = parsec_taskpool_add_incarnation(&tp->super, "thrice", PARSEC_DEV_CUDA, NULL, dscal_cuda, NULL, NULL);
+    PARSEC_CHECK_ERROR(rc, "parsec_taskpool_add_incarnation");
+    rc = parsec_context_add_taskpool(parsec, &tp->super);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_taskpool_free(&tp->super);
+
+    for( size_t i = 0; i < nb_elems; i++ ) {
+        if( ((double *)descA.mat)[i] != 6.0 * (double)(i % 101) ) errors++;
+    }
+    printf("M %d MB %d: %d wrong elements\n", M, MB, errors);
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "unregister descA");
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t *)&descA);
+    return errors;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec = NULL;
+    int size = 1, errors = 0, rc;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED,
+                                   &argc, &argv, &parsec, NULL, &size);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+    if( 0 == parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) ) {
+        printf("TEST SKIPPED: no CUDA device\n");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    errors += run(parsec, 40, 40);
+    errors += run(parsec, 1600, 40);
+
+    printf("%s\n", (0 == errors) ? "TEST PASSED" : "TEST FAILED");
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return (0 == errors) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+%}

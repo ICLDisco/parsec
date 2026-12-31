@@ -28,11 +28,6 @@ extern "C" %{
  */
 
 
-typedef void (*cublas_dgemm_t) ( char TRANSA, char TRANSB, int m, int n, int k,
-                                 double alpha, double *d_A, int lda,
-                                 double *d_B, int ldb,
-                                 double beta,  double *d_C, int ldc );
-
 static int64_t time_estimate_gemm(const parsec_task_t *task, parsec_device_module_t *dev);
 
 %}
@@ -127,16 +122,15 @@ RW   C <- (m == 0) ? C MAKE_C(g, r) : C GEMM(m-1, g, r)
        -> ((m + 1) < (descA->super.mt)) ? C GEMM(m+1, g, r)
                                     : C DISCARD_C(g, r)
 
-BODY [type=CUDA
-      dyld=cublasDgemm dyldtype=cublas_dgemm_t]
+BODY [type=CUDA]
 {
     cublasStatus_t status;
-    cublasSetKernelStream( parsec_body.stream );
-    parsec_body.dyld_fn( 'N', 'N', 
-                         descA->super.mb, descA->super.nb, descA->super.mb,
-                         0.0, (double*)A, descA->super.mb,
-                         (double*)B, descA->super.mb,
-                         1.0, (double*)C, descA->super.mb );
+    cublasSetKernelStream( cuda_stream->cuda_stream );
+    cublasDgemm( 'N', 'N',
+                 descA->super.mb, descA->super.nb, descA->super.mb,
+                 0.0, (double*)A, descA->super.mb,
+                 (double*)B, descA->super.mb,
+                 1.0, (double*)C, descA->super.mb );
     status = cublasGetError();
     PARSEC_CUDA_CHECK_ERROR( "cublasZgemm", status,
                             {return -1;} );

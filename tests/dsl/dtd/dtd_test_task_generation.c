@@ -27,9 +27,9 @@ double sync_time_elapsed;
 int32_t global_counter;
 
 int
-task_to_check_generation(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_generation(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)es; (void)this_task;
+    (void)es; (void)exec;
 
     (void)parsec_atomic_fetch_inc_int32(&global_counter);
 
@@ -37,8 +37,9 @@ task_to_check_generation(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;
@@ -49,8 +50,9 @@ task_to_check_overhead_1(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_2(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_2(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;
@@ -61,8 +63,9 @@ task_to_check_overhead_2(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_3(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_3(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;
@@ -73,8 +76,9 @@ task_to_check_overhead_3(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_5(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_5(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;
@@ -86,8 +90,9 @@ task_to_check_overhead_5(parsec_execution_stream_t *es, parsec_task_t *this_task
 }
 
 int
-task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;
@@ -99,8 +104,9 @@ task_to_check_overhead_10(parsec_execution_stream_t *es, parsec_task_t *this_tas
 }
 
 int
-task_to_check_overhead_15(parsec_execution_stream_t *es, parsec_task_t *this_task)
+task_to_check_overhead_15(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     (void)es;
     int flows;
     int *data;

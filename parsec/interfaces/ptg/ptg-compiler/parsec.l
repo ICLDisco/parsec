@@ -20,6 +20,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
+#include <ctype.h>
 
 #include "parsec/parsec_config.h"
 #include "jdf.h"
@@ -63,6 +64,77 @@ static char *extern_code(char *base, int len, int line)
 char string_buf[MAX_STR_CONST];
 char *string_buf_ptr;
 
+/* The files of the include directives being read, innermost last */
+#define MAX_INCLUDE_DEPTH 8
+static struct {
+    void *buffer;     /* YY_BUFFER_STATE of the including file */
+    FILE *file;
+    char *filename;
+    int   lineno;
+} include_stack[MAX_INCLUDE_DEPTH];
+static int include_depth = 0;
+static int interface_file_announced = 0;
+
+/* The header generated from an interface file: dir/zgemm.jdfi -> zgemm_iface.h */
+static char *interface_header_name(const char *path)
+{
+    const char *base = strrchr(path, '/');
+    const char *dot;
+    char *header;
+
+    base = (NULL == base) ? path : base + 1;
+    dot = strrchr(base, '.');
+    if( NULL == dot ) dot = base + strlen(base);
+    header = (char*)malloc((dot - base) + strlen("_iface.h") + 1);
+    memcpy(header, base, dot - base);
+    strcpy(header + (dot - base), "_iface.h");
+    return header;
+}
+
+/* Open the file of an include directive: next to the including file first,
+ * then in the --include-dir directories, in order. */
+static FILE *open_included_file(const char *name, char **path)
+{
+    const char *slash = strrchr(yyfilename, '/');
+    jdf_name_list_t *dir;
+    FILE *file;
+
+    if( '/' == name[0] ) {
+        *path = strdup(name);
+        return fopen(name, "r");
+    }
+    if( NULL != slash ) {
+        int len = (int)(slash - yyfilename);
+        if( -1 == asprintf(path, "%.*s/%s", len, yyfilename, name) ) return NULL;
+    } else {
+        *path = strdup(name);
+    }
+    if( NULL != (file = fopen(*path, "r")) ) return file;
+    free(*path);
+    for( dir = JDF_COMPILER_GLOBAL_ARGS.include_dirs; NULL != dir; dir = dir->next ) {
+        if( -1 == asprintf(path, "%s/%s", dir->name, name) ) return NULL;
+        if( NULL != (file = fopen(*path, "r")) ) return file;
+        free(*path);
+    }
+    *path = NULL;
+    return NULL;
+}
+
+/* The C expression of a value definition, @name = expr, ends with the line:
+ * drop a trailing // comment and the trailing white spaces. */
+static char *value_expression(const char *text)
+{
+    const char *end = strstr(text, "//");
+    char *expr;
+
+    if( NULL == end ) end = text + strlen(text);
+    while( (end > text) && ((' ' == end[-1]) || ('\t' == end[-1])) ) end--;
+    expr = (char*)malloc(end - text + 1);
+    memcpy(expr, text, end - text);
+    expr[end - text] = '\0';
+    return expr;
+}
+
 #if defined(PARSEC_HAVE_RECENT_LEX)
 #define YY_USER_ACTION yylloc->first_line = yylloc->last_line = yylineno; \
     yylloc->first_column = yycolumn; yylloc->last_column = yycolumn + yyleng - 1; \
@@ -97,8 +169,77 @@ WHITE         [\f\t\v ]
 %x dstr
 %x body
 %x body_init
+%x value_def
+%x value_def_code
 
 %%
+                      if( JDF_COMPILER_GLOBAL_ARGS.interface && !interface_file_announced ) {
+                          /* the whole input is an interface file */
+                          interface_file_announced = 1;
+                          return INTERFACE_FILE;
+                      }
+<INITIAL>^{WHITE}*"#"{WHITE}*include{WHITE}+\"[^\"\n\r]+\" {
+                          char *name = strchr(yytext, '"') + 1, *path = NULL;
+                          FILE *file;
+
+                          name[strlen(name)-1] = '\0';
+                          if( MAX_INCLUDE_DEPTH == include_depth ) {
+                              jdf_fatal(current_lineno, "#include \"%s\": too many nested include directives\n", name);
+                              exit(1);
+                          }
+                          if( NULL == (file = open_included_file(name, &path)) ) {
+                              jdf_fatal(current_lineno, "#include \"%s\": file not found next to %s or in the --include-dir directories\n",
+                                        name, yyfilename);
+                              exit(1);
+                          }
+                          include_stack[include_depth].buffer   = YY_CURRENT_BUFFER;
+                          include_stack[include_depth].file     = file;
+                          include_stack[include_depth].filename = yyfilename;
+                          include_stack[include_depth].lineno   = current_lineno;
+                          include_depth++;
+                          YYLVAL(string) = interface_header_name(path);
+                          yyfilename     = path;
+                          current_lineno = 1;
+                          yy_switch_to_buffer(yy_create_buffer(file, YY_BUF_SIZE));
+                          ECHO; return INCLUDE_START;
+                      }
+<<EOF>>               {
+                          if( 0 == include_depth ) {
+                              yyterminate();
+                          }
+                          include_depth--;
+                          yy_delete_buffer(YY_CURRENT_BUFFER);
+                          fclose(include_stack[include_depth].file);
+                          yy_switch_to_buffer((YY_BUFFER_STATE)include_stack[include_depth].buffer);
+                          free(yyfilename);
+                          yyfilename     = include_stack[include_depth].filename;
+                          current_lineno = include_stack[include_depth].lineno;
+                          ECHO; return INCLUDE_END;
+                      }
+<INITIAL>"@"[a-zA-Z_][a-zA-Z0-9_]*{WHITE}*"=" {
+                          int len = 1;
+                          char *name;
+                          while( ('_' == yytext[len]) || isalnum((unsigned char)yytext[len]) ) len++;
+                          name = (char*)malloc(len);
+                          memcpy(name, yytext + 1, len - 1);
+                          name[len - 1] = '\0';
+                          YYLVAL(string) = name;
+                          YY_PUSH_STATE(value_def);
+                          ECHO; return VALUE_NAME;
+                      }
+<value_def>[^\n\r]+       {
+                          int start = 0;
+                          while( (' ' == yytext[start]) || ('\t' == yytext[start]) ) start++;
+                          YY_POP_STATE();
+                          if( (0 == strncmp(yytext + start, "inline_c", 8)) || ('%' == yytext[start]) ) {
+                              /* a block of C code, maybe over several lines */
+                              yyless(start);
+                              YY_PUSH_STATE(value_def_code);
+                          } else {
+                              YYLVAL(string) = value_expression(yytext + start);
+                              ECHO; return VALUE_EXPR;
+                          }
+                      }
 extern{WHITE}+\"[^\"]+\"{WHITE}+\%\{{WHITE}*[\r\n]+([^\%]|(\%[^\}]))*\%\}                          {
                           int lstart, lend, bstart, skip_line = 0;
                           /* This assumes that no extern language rightfully has a "
@@ -124,8 +265,9 @@ extern{WHITE}+\"[^\"]+\"{WHITE}+\%\{{WHITE}*[\r\n]+([^\%]|(\%[^\}]))*\%\}       
                           YYLVAL(code).string = extern_code( yytext + bstart, strlen(yytext)-bstart-2, 1 );
                           ECHO; return EXTERN_DECL;
                       }
-<INITIAL,properties>(inline_c)?{WHITE}*\%c?\{([^\%]|(\%[^\}]))+\%\}        {
+<INITIAL,properties,value_def_code>(inline_c)?{WHITE}*\%c?\{([^\%]|(\%[^\}]))+\%\}        {
                           int start;
+                          if( value_def_code == YY_START ) YY_POP_STATE();
                           for(start = 0; yytext[start] != '{'; start++) /* nothing */ ;
                           start++;
                           YYLVAL(code).string = extern_code( yytext + start, strlen(yytext)-start-2, 0 );
@@ -133,6 +275,14 @@ extern{WHITE}+\"[^\"]+\"{WHITE}+\%\{{WHITE}*[\r\n]+([^\%]|(\%[^\}]))*\%\}       
                           ECHO; return EXTERN_DECL;
                       }
 SIMCOST               { ECHO; return SIMCOST; }
+<INITIAL>INTERFACE    {
+                          /* a keyword in an interface file only */
+                          if( (0 < include_depth) || JDF_COMPILER_GLOBAL_ARGS.interface ) {
+                              ECHO; return INTERFACE;
+                          }
+                          YYLVAL(string) = strdup(yytext);
+                          ECHO; return VAR;
+                      }
 <*>"/*"               { YY_PUSH_STATE(comment);                            }
 <comment>[^*\n\r]*    {  /* Eat up non '*'s */                             }
 <comment>"*"+[^*/\n\r]* {  /* Eat '*'s not followed by a '/' */            }

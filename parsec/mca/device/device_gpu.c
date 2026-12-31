@@ -18,6 +18,7 @@
 #include "parsec/profiling_internal.h"
 #include "parsec/remote_dep.h"
 #include "parsec/scheduling.h"
+#include "parsec/interfaces/interface.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -809,8 +810,8 @@ parsec_device_new_prefetch(parsec_data_copy_t *source, parsec_taskpool_t *taskpo
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_PREFETCH;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_data_prefetch_tc;
     gpu_task->ec->taskpool = taskpool;
     /* Advice bypasses the scheduler, which normally inherits this priority. */
@@ -960,47 +961,22 @@ parsec_device_data_advise(parsec_device_module_t *dev, parsec_data_t *data, int 
 }
 
 /**
- * Register a taskpool with a device by checking that the device
- * supports the dynamic function required by the different incarnations.
- * If multiple devices of the same type exists we assume that all have
- * the same capabilities.
+ * Register a taskpool with a device, which the taskpool keeps only if some of
+ * its task classes have an incarnation for this type of device.
  */
 int
 parsec_device_taskpool_register(parsec_device_module_t* device,
                                 parsec_taskpool_t* tp)
 {
-    parsec_device_gpu_module_t* gpu_device = (parsec_device_gpu_module_t*)device;
     int32_t rc = PARSEC_ERR_NOT_FOUND;
-    uint32_t i, j;
 
-    /**
-     * Detect if a particular chore has a dynamic load dependency and if yes
-     * load the corresponding module and find the function.
-     */
     assert(PARSEC_DEV_IS_GPU(device->type));
     assert(tp->devices_index_mask & (1 << device->device_index));
 
-    for( i = 0; i < tp->nb_task_classes; i++ ) {
+    for( uint32_t i = 0; (i < tp->nb_task_classes) && (PARSEC_SUCCESS != rc); i++ ) {
         const parsec_task_class_t* tc = tp->task_classes_array[i];
-        __parsec_chore_t* chores = (__parsec_chore_t*)tc->incarnations;
-        for( j = 0; NULL != chores[j].hook; j++ ) {
-            if( !(chores[j].type & device->type) )
-                continue;
-            if( NULL != chores[j].dyld_fn ) {
-                /* the function has been set for another device of the same type */
-                return PARSEC_SUCCESS;
-            }
-            if ( NULL == chores[j].dyld ) {
-                chores[j].dyld_fn = NULL;  /* No dynamic support required for this kernel */
-                rc = PARSEC_SUCCESS;
-            } else {
-                void* devf = gpu_device->find_incarnation(gpu_device, chores[j].dyld);
-                if( NULL != devf ) {
-                    chores[j].dyld_fn = devf;
-                    rc = PARSEC_SUCCESS;
-                }
-            }
-        }
+        if( NULL == tc ) continue;
+        if( parsec_task_class_device_types(tc) & device->type ) rc = PARSEC_SUCCESS;
     }
     if( PARSEC_SUCCESS != rc ) {
         tp->devices_index_mask &= ~(1 << device->device_index);  /* drop support for this device */
@@ -1522,6 +1498,19 @@ parsec_device_flow_release_data_out(parsec_device_gpu_module_t *gpu_device,
         return -1;
     gpu_task->data_out_readers &= ~(1U << flow_index);
     return parsec_gpu_data_copy_release_reader(gpu_device, copy, make_available);
+}
+
+/* The datatype of a copy of @p data the device allocates, to receive the value
+ * of @p source: the one the collection of the data gives its device copies, or
+ * else the one of @p source.
+ */
+static inline parsec_datatype_t
+parsec_device_copy_datatype(const parsec_data_t *data, const parsec_data_copy_t *source)
+{
+    const parsec_data_collection_t *dc = data->dc;
+    if( (NULL != dc) && (NULL != dc->copy_ops) && (NULL != dc->copy_ops->device_datatype) )
+        return dc->copy_ops->device_datatype(data);
+    return source->dtt;
 }
 
 /**
@@ -2117,7 +2106,7 @@ parsec_device_data_reserve_space( parsec_device_gpu_module_t* gpu_device,
         this_task->data[i].data_out = gpu_elem;
         parsec_device_flow_acquire_data_out(gpu_task, i);
         /* set the new datacopy type to the correct one */
-        this_task->data[i].data_out->dtt = this_task->data[i].data_in->dtt;
+        this_task->data[i].data_out->dtt = parsec_device_copy_datatype(master, this_task->data[i].data_in);
         temp_loc[i] = gpu_elem;
         PARSEC_DEBUG_VERBOSE(20, parsec_gpu_output_stream,
                              "GPU[%d:%s]:%s: Retain and insert GPU copy %p [ref_count %d] in LRU",
@@ -2195,15 +2184,54 @@ parsec_device_generic_memcpy_multi_async(parsec_device_gpu_module_t *gpu, parsec
     return PARSEC_SUCCESS;
 }
 
+/* The function provided by the collection of the data to move it between
+ * @p host_copy and a device, NULL if the default contiguous copy applies.
+ */
+static inline parsec_data_copy_transfer_function_t *
+parsec_device_copy_transfer_function(const parsec_data_copy_t *host_copy)
+{
+    const parsec_data_collection_t *dc = host_copy->original->dc;
+    if( (NULL == dc) || (NULL == dc->copy_ops) ) return NULL;
+    return dc->copy_ops->transfer;
+}
+
+/* Issue the copy of a flow through the transfer function of its collection, if
+ * it has one. Returns PARSEC_SUCCESS if the copy is issued,
+ * PARSEC_ERR_NOT_IMPLEMENTED if the default copy has to move it, or the error
+ * of the transfer function.
+ */
+static int
+parsec_device_copy_transfer(parsec_device_gpu_module_t        *gpu_device,
+                            parsec_gpu_exec_stream_t          *gpu_stream,
+                            parsec_data_copy_t                *dst_copy,
+                            parsec_data_copy_t                *src_copy,
+                            parsec_device_transfer_direction_t dir)
+{
+    parsec_data_copy_t *host_copy = (parsec_device_gpu_transfer_direction_h2d == dir) ? src_copy : dst_copy;
+    parsec_data_copy_transfer_function_t *transfer;
+
+    if( (parsec_device_gpu_transfer_direction_d2d == dir) || (0 != host_copy->device_index) )
+        return PARSEC_ERR_NOT_IMPLEMENTED;
+    transfer = parsec_device_copy_transfer_function(host_copy);
+    if( NULL == transfer )
+        return PARSEC_ERR_NOT_IMPLEMENTED;
+    return transfer(gpu_device, gpu_stream, dst_copy, src_copy, dir);
+}
+
 /* Append the copies staging in every flow set in flow_mask of gtask to the
  * parallel arrays dsts/srcs/sizes/directions, starting at index *nb_items. The
  * arrays must have room for MAX_PARAM_COUNT more entries. Upon return *nb_items
  * accounts for the new entries and, if any was added, *dev is the device that
- * must issue them.
+ * must issue them. The flows whose collection provides a transfer function are
+ * issued on gpu_stream right away instead.
+ * Returns PARSEC_HOOK_RETURN_DONE, or PARSEC_HOOK_RETURN_ERROR if a transfer
+ * function failed, in which case the entries collected for the flows before it
+ * are kept.
  */
-static void
+static int
 parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
                                     uint32_t                            flow_mask,
+                                    parsec_gpu_exec_stream_t           *gpu_stream,
                                     void                              **dsts,
                                     void                              **srcs,
                                     size_t                             *sizes,
@@ -2218,7 +2246,7 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
     parsec_task_t *task = gtask->ec;
     size_t count;
     parsec_device_transfer_direction_t dir;
-    int n = *nb_items;
+    int rc, n = *nb_items;
 
     for(uint32_t i = 0; i < gtask->nb_flows  /* not task->task_class->nb_flows */; i++) {
         if( !(flow_mask & (1U << i)) ) continue;
@@ -2244,6 +2272,13 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
             dir = parsec_device_gpu_transfer_direction_h2d;
         }
 
+        rc = parsec_device_copy_transfer(dst_dev, gpu_stream, dst_copy, src_copy, dir);
+        if( PARSEC_SUCCESS == rc ) continue;
+        if( PARSEC_ERR_NOT_IMPLEMENTED != rc ) {
+            *nb_items = n;
+            return PARSEC_HOOK_RETURN_ERROR;
+        }
+
         dsts[n]       = dst_copy->device_private;
         srcs[n]       = src_copy->device_private;
         sizes[n]      = count;
@@ -2251,6 +2286,7 @@ parsec_default_gpu_stage_in_collect(parsec_gpu_task_t                  *gtask,
         n++;
     }
     *nb_items = n;
+    return PARSEC_HOOK_RETURN_DONE;
 }
 
 /* Default stage_in function to transfer data to the GPU device.
@@ -2274,8 +2310,10 @@ parsec_default_gpu_stage_in(parsec_gpu_task_t        *gtask,
     size_t sizes[MAX_PARAM_COUNT];
     parsec_device_transfer_direction_t directions[MAX_PARAM_COUNT];
 
-    parsec_default_gpu_stage_in_collect(gtask, flow_mask, dsts, srcs, sizes, directions,
-                                        &nb_items, &dst_dev);
+    ret = parsec_default_gpu_stage_in_collect(gtask, flow_mask, gpu_stream, dsts, srcs, sizes, directions,
+                                              &nb_items, &dst_dev);
+    if( PARSEC_HOOK_RETURN_DONE != ret )
+        return ret;
     if( 0 == nb_items )
         return PARSEC_HOOK_RETURN_DONE;
     ret = dst_dev->memcpy_multi_async( dst_dev, gpu_stream, dsts, srcs, sizes, directions, nb_items );
@@ -2288,14 +2326,16 @@ parsec_default_gpu_stage_in(parsec_gpu_task_t        *gtask,
  * parallel arrays dsts/srcs/sizes/directions, starting at index *nb_items. The
  * arrays must have room for MAX_PARAM_COUNT more entries. Upon return *nb_items
  * accounts for the new entries and, if any was added, *dev is the device that
- * must issue them.
+ * must issue them. The flows whose collection provides a transfer function are
+ * issued on gpu_stream right away instead.
  * Returns PARSEC_HOOK_RETURN_DONE, or PARSEC_HOOK_RETURN_ERROR if a flow has no
- * host buffer to receive its data, in which case the entries collected for the
- * flows before it are kept.
+ * host buffer to receive its data or a transfer function failed, in which case
+ * the entries collected for the flows before it are kept.
  */
 static int
 parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
                                      uint32_t                            flow_mask,
+                                     parsec_gpu_exec_stream_t           *gpu_stream,
                                      void                              **dsts,
                                      void                              **srcs,
                                      size_t                             *sizes,
@@ -2309,7 +2349,7 @@ parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
     parsec_task_t *task = gtask->ec;
     size_t count;
     parsec_device_transfer_direction_t dir;
-    int n = *nb_items;
+    int rc, n = *nb_items;
 
     for(uint32_t i = 0; i < gtask->nb_flows  /* not task->task_class->nb_flows */; i++){
         if(flow_mask & (1U << i)){
@@ -2346,6 +2386,12 @@ parsec_default_gpu_stage_out_collect(parsec_gpu_task_t                  *gtask,
                     return PARSEC_HOOK_RETURN_ERROR;
                 }
             }
+            rc = parsec_device_copy_transfer(src_dev, gpu_stream, dst_copy, src_copy, dir);
+            if( PARSEC_SUCCESS == rc ) continue;
+            if( PARSEC_ERR_NOT_IMPLEMENTED != rc ) {
+                *nb_items = n;
+                return PARSEC_HOOK_RETURN_ERROR;
+            }
             dsts[n]       = dst_copy->device_private;
             srcs[n]       = src_copy->device_private;
             sizes[n]      = count;
@@ -2378,7 +2424,7 @@ parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
     size_t sizes[MAX_PARAM_COUNT];
     parsec_device_transfer_direction_t directions[MAX_PARAM_COUNT];
 
-    ret = parsec_default_gpu_stage_out_collect(gtask, flow_mask, dsts, srcs, sizes, directions,
+    ret = parsec_default_gpu_stage_out_collect(gtask, flow_mask, gpu_stream, dsts, srcs, sizes, directions,
                                                &nb_items, &src_dev);
     if( PARSEC_HOOK_RETURN_DONE != ret )
         return ret;
@@ -2389,6 +2435,69 @@ parsec_default_gpu_stage_out(parsec_gpu_task_t        *gtask,
         return PARSEC_HOOK_RETURN_ERROR;
     }
     return PARSEC_HOOK_RETURN_DONE;
+}
+
+static int
+parsec_generic_gpu_flow_pushout(const parsec_task_t *task, const parsec_flow_t *flow, uint8_t dev_type)
+{
+    const parsec_taskpool_t *tp = task->taskpool;
+
+    for( int i = 0; (i < MAX_DEP_OUT_COUNT) && (NULL != flow->dep_out[i]); i++ ) {
+        const parsec_dep_t *dep = flow->dep_out[i];
+
+        if( NULL != dep->cond ) {
+            assert(PARSEC_EXPR_OP_INLINE == dep->cond->op);
+            if( 0 == dep->cond->u_expr.v_func.func.inline_func_int32(tp, task->locals) ) continue;
+        }
+        if( PARSEC_LOCAL_DATA_TASK_CLASS_ID == dep->task_class_id ) return 1;
+        if( !(parsec_task_class_device_types(tp->task_classes_array[dep->task_class_id]) & dev_type) ) return 1;
+    }
+    return 0;
+}
+
+parsec_hook_return_t
+parsec_generic_gpu_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+{
+    const parsec_task_class_t *tc = task->task_class;
+    const __parsec_chore_t *chore = &tc->incarnations[task->selected_chore];
+    parsec_device_module_t *dev = task->selected_device;
+    const parsec_flow_t *flows[MAX_PARAM_COUNT];
+    parsec_gpu_task_t *gpu_task;
+
+    assert(NULL != dev);
+    assert(PARSEC_DEV_IS_GPU(dev->type));
+
+    gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
+    gpu_task->ec = task;
+    gpu_task->submit = NULL;  /* parsec_device_kernel_exec() calls the body of the incarnation */
+    gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;
+#if defined(PARSEC_PROF_TRACE)
+    gpu_task->prof_exec_state = (chore->flags & PARSEC_CHORE_FLAG_NO_EXEC_PROFILE) ? PARSEC_GPU_TASK_PROF_EXEC_DISABLED
+                                                                                 : PARSEC_GPU_TASK_PROF_EXEC_PENDING;
+#endif
+    gpu_task->stage_in  = (NULL != chore->stage_in)  ? chore->stage_in  : parsec_default_gpu_stage_in;
+    gpu_task->stage_out = (NULL != chore->stage_out) ? chore->stage_out : parsec_default_gpu_stage_out;
+    gpu_task->pushout = 0;
+
+    parsec_task_class_flows_by_index(tc, flows);
+    for( int i = 0; i < tc->nb_flows; i++ ) {
+        const parsec_flow_t *flow = flows[i];
+        uint8_t access;
+
+        assert(NULL != flow);
+        access = flow->flow_flags & PARSEC_FLOW_ACCESS_MASK;
+        gpu_task->flow_info[i].flow = flow;
+        gpu_task->flow_info[i].flow_span = 0;
+        if( PARSEC_FLOW_ACCESS_NONE == access ) continue;  /* control flow */
+        if( NULL != task->data[i].data_in )
+            gpu_task->flow_info[i].flow_span = task->data[i].data_in->original->span;
+        if( (access & PARSEC_FLOW_ACCESS_WRITE) &&
+            parsec_generic_gpu_flow_pushout(task, flow, dev->type & PARSEC_DEV_ANY_TYPE) )
+            gpu_task->pushout |= (1U << i);
+    }
+    gpu_task->nb_flows = tc->nb_flows;
+
+    return dev->kernel_scheduler(dev, es, gpu_task);
 }
 
 static inline int
@@ -3960,6 +4069,53 @@ parsec_gpu_task_collect_batch(parsec_gpu_exec_stream_t *gpu_stream,
     return nb_tasks;
 }
 
+typedef struct parsec_gpu_batch_match_data_s {
+    parsec_gpu_batch_match_t match;
+    void                    *data;
+    int                      nb_tasks;
+} parsec_gpu_batch_match_data_t;
+
+static int
+parsec_gpu_batch_match(parsec_gpu_task_t *candidate, parsec_gpu_task_t *batch_head, void *data)
+{
+    parsec_gpu_batch_match_data_t *batch = (parsec_gpu_batch_match_data_t *)data;
+    int rc;
+
+    if( batch->nb_tasks >= PARSEC_DEVICE_MAX_BATCH_SIZE ) {
+        return PARSEC_GPU_TASK_BATCH_STOP;
+    }
+    rc = batch->match(candidate->ec, batch_head->ec, batch->data);
+    if( PARSEC_GPU_TASK_BATCH_ACCEPT == rc ) {
+        batch->nb_tasks++;
+    }
+    return rc;
+}
+
+int parsec_gpu_batch(parsec_task_exec_t *exec,
+                     parsec_gpu_batch_match_t match, void *data,
+                     parsec_task_t *tasks[PARSEC_DEVICE_MAX_BATCH_SIZE])
+{
+    parsec_gpu_batch_match_data_t batch = { .match = match, .data = data, .nb_tasks = 1 };
+    parsec_gpu_task_t *head, *member;
+    int rc, nb_tasks = 0;
+
+    assert((exec->flags & (PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK)) ==
+           (PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK));
+    head = exec->gpu.gpu_task;
+    rc = parsec_gpu_task_collect_batch(exec->gpu.stream, head,
+                                       parsec_gpu_batch_match, &batch);
+    if( rc < 0 ) {
+        return rc;
+    }
+    member = head;
+    do {
+        assert(nb_tasks < PARSEC_DEVICE_MAX_BATCH_SIZE);
+        tasks[nb_tasks++] = member->ec;
+        member = (parsec_gpu_task_t *)member->list_item.list_next;
+    } while( member != head );
+    return nb_tasks;
+}
+
 int
 parsec_gpu_task_split_batch(parsec_gpu_exec_stream_t *gpu_stream,
                             parsec_gpu_task_t *batch_head,
@@ -4067,8 +4223,8 @@ parsec_device_send_transfercomplete_cmd_to_device(parsec_data_copy_t *copy,
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_D2D_COMPLETE;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_d2d_complete_tc;
     gpu_task->ec->priority = INT32_MAX; /* This task should be executed as soon as possible */
     /* The pending heap compares gpu_task->priority, not gpu_task->ec->priority: priority
@@ -4128,8 +4284,8 @@ parsec_device_send_release_copy_cmd_to_device(parsec_data_copy_t *copy,
 {
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_RELEASE_COPY;
-    gpu_task->ec = calloc(1, sizeof(parsec_task_t));
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = calloc(1, sizeof(parsec_full_task_t));
+    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_d2d_complete_tc;
     gpu_task->ec->priority = INT32_MAX;
     /* The pending heap orders on gpu_task->priority, which this direct-enqueue
@@ -4228,7 +4384,7 @@ static parsec_task_class_t parsec_device_writeback_request_tc = {
 /* What a request for a write-back is made of. The task comes first, because it
  * is what the command carries around and what is freed with the command. */
 typedef struct {
-    parsec_task_t                 task;
+    parsec_full_task_t            task;
     parsec_taskpool_t            *asker_taskpool;   /* of the running task that asked; the request has none */
     int                           has_host_layout;  /* @p host_layout tells how to make the host copy */
     parsec_dep_data_description_t host_layout;
@@ -4295,8 +4451,8 @@ parsec_device_request_writeback( parsec_execution_stream_t *es, parsec_data_copy
     gpu_task = (parsec_gpu_task_t *)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_WRITEBACK;
     request = (parsec_device_writeback_request_t*)calloc(1, sizeof(parsec_device_writeback_request_t));
-    gpu_task->ec = &request->task;
-    PARSEC_OBJ_CONSTRUCT(gpu_task->ec, parsec_task_t);
+    gpu_task->ec = &request->task.super;
+    PARSEC_OBJ_CONSTRUCT(&request->task, parsec_full_task_t);
     gpu_task->ec->task_class = &parsec_device_writeback_request_tc;
     gpu_task->ec->priority = INT32_MAX;
     gpu_task->priority = INT32_MAX;
@@ -4666,10 +4822,10 @@ parsec_gpu_task_again_exceeded(parsec_device_gpu_module_t *gpu_device,
     if( (parsec_gpu_again_warn_threshold > 0) &&
         (ring->again_count == parsec_gpu_again_warn_threshold) &&
         parsec_atomic_cas_int32(&warned, 0, 1) ) {
-        parsec_warning("GPU[%d:%s]: the hook %p (%s) of task class %s returned AGAIN %d times in a row for %s. "
+        parsec_warning("GPU[%d:%s]: the hook %p of task class %s returned AGAIN %d times in a row for %s. "
                        "A hook must not return AGAIN to wait for tasks to join its batch, it must bound its wait.",
                        gpu_device->super.device_index, gpu_device->super.name,
-                       (void*)chore->hook, (NULL != chore->dyld) ? chore->dyld : "no symbol",
+                       (NULL != chore->body) ? (void*)chore->body : (void*)chore->hook,
                        ec->task_class->name, ring->again_count,
                        parsec_task_snprintf(tmp, MAX_TASK_STRLEN, ec));
     }
@@ -5441,22 +5597,26 @@ parsec_device_issue_transfers(parsec_device_gpu_module_t  *gpu_device,
             }
             nb_items = batch.nb_items;
             if( stage_in ) {
-                parsec_default_gpu_stage_in_collect(gpu_task, masks[t], batch.dsts, batch.srcs,
-                                                    batch.sizes, batch.directions, &batch.nb_items, &dev);
-                rc = PARSEC_HOOK_RETURN_DONE;
+                rc = parsec_default_gpu_stage_in_collect(gpu_task, masks[t], gpu_stream, batch.dsts, batch.srcs,
+                                                         batch.sizes, batch.directions, &batch.nb_items, &dev);
             } else {
-                rc = parsec_default_gpu_stage_out_collect(gpu_task, masks[t], batch.dsts, batch.srcs,
+                rc = parsec_default_gpu_stage_out_collect(gpu_task, masks[t], gpu_stream, batch.dsts, batch.srcs,
                                                           batch.sizes, batch.directions, &batch.nb_items, &dev);
             }
             /* all copies are issued by the device managing the tasks */
             assert(dev == gpu_device);
             if( PARSEC_HOOK_RETURN_DONE != rc ) {
-                /* don't copy anything for a task that fails */
+                /* don't copy anything more for a task that fails */
                 batch.nb_items = nb_items;
-                parsec_warning("GPU[%d:%s]: no host memory to stage out data of task %s transfer_mask=0x%x @%s:%d",
+                parsec_warning("GPU[%d:%s]: cannot %s data of task %s transfer_mask=0x%x @%s:%d",
                                gpu_device->super.device_index, gpu_device->super.name,
+                               stage_in ? "stage in" : "stage out",
                                gpu_task->ec->task_class->name, masks[t], __func__, __LINE__);
-                gpu_task->last_status = error_rc;
+                if( stage_in ) {
+                    parsec_device_stage_in_failed(gpu_device, gpu_task, masks[t]);
+                } else {
+                    gpu_task->last_status = error_rc;
+                }
                 continue;
             }
             assert(batch.nb_tasks < PARSEC_DEVICE_MAX_BATCH_SIZE);
@@ -5883,8 +6043,23 @@ parsec_device_kernel_exec( parsec_device_gpu_module_t      *gpu_device,
         PARSEC_LIST_ITEM_SINGLETON(&gpu_task->list_item);
     }
 
-    (void)this_task;
-    rc = progress_fct( gpu_device, gpu_task, gpu_stream );
+    if( NULL != progress_fct ) {
+        rc = progress_fct( gpu_device, gpu_task, gpu_stream );
+    } else {
+#if defined(PARSEC_PROF_DRY_BODY)
+        rc = PARSEC_HOOK_RETURN_DONE;
+#else
+        parsec_task_exec_t exec = { .task    = this_task,
+                                    .flags   = PARSEC_TASK_EXEC_HAS_PUSHOUT | PARSEC_TASK_EXEC_HAS_DEVICE |
+                                               PARSEC_TASK_EXEC_HAS_STREAM | PARSEC_TASK_EXEC_HAS_GPU_TASK,
+                                    .pushout = gpu_task->pushout,
+                                    .gpu     = { .device   = gpu_device,
+                                                 .stream   = gpu_stream,
+                                                 .gpu_task = gpu_task } };
+        rc = this_task->task_class->incarnations[this_task->selected_chore].body(es, &exec);
+        gpu_task->pushout = exec.pushout;
+#endif
+    }
 #if defined(PARSEC_PROF_TRACE)
     if( !continuing_batch &&
         ((rc >= 0) || (PARSEC_HOOK_RETURN_AGAIN == rc)) ) {

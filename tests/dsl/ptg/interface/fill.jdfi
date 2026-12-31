@@ -1,0 +1,14 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ *
+ * Fill the tile Y with value. Its parameter m, the row of the tile, is a
+ * value as well, bound to a local of each implementing class.
+ */
+%}
+
+INTERFACE FILL(m)
+  int     n
+  double  value
+  int    *ncalls
+RW Y

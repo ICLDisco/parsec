@@ -49,14 +49,6 @@ extern "C" %{
 #include "parsec/mca/device/cuda/device_cuda_internal.h"
 #include <cublas_v2.h>
 
-typedef cublasStatus_t (*cublas_dgemm_v2_t)( cublasHandle_t handle,
-                                             cublasOperation_t transa, cublasOperation_t transb,
-                                             int m, int n, int k,
-                                             const double *alpha,
-                                             const double *A, int lda,
-                                             const double *B, int ldb,
-                                             const double *beta,
-                                             double       *C, int ldc);
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
 #if defined(PARSEC_HAVE_MPI)
@@ -100,7 +92,7 @@ CTL   ctla <- (k >= lookQ) ? ctla GEMM(m, 0 .. descC->nt-1, k-lookQ)
 BODY [type=CUDA evaluate=stage_on_gpu]
 {
     cudaError_t err = cudaMemcpyAsync(AP, A, (size_t)descA->mb * descA->nb * sizeof(double),
-                                      cudaMemcpyDeviceToDevice, parsec_body.stream);
+                                      cudaMemcpyDeviceToDevice, cuda_stream->cuda_stream);
     PARSEC_CUDA_CHECK_ERROR( "cudaMemcpyAsync", err, {return PARSEC_HOOK_RETURN_ERROR;} );
 }
 END
@@ -131,7 +123,7 @@ CTL   ctlb <- (k >= lookP) ? ctlb GEMM(0 .. descC->mt-1, n, k-lookP)
 BODY [type=CUDA evaluate=stage_on_gpu]
 {
     cudaError_t err = cudaMemcpyAsync(BP, B, (size_t)descB->mb * descB->nb * sizeof(double),
-                                      cudaMemcpyDeviceToDevice, parsec_body.stream);
+                                      cudaMemcpyDeviceToDevice, cuda_stream->cuda_stream);
     PARSEC_CUDA_CHECK_ERROR( "cudaMemcpyAsync", err, {return PARSEC_HOOK_RETURN_ERROR;} );
 }
 END
@@ -161,8 +153,7 @@ RW   C  <- (k == 0)           ? descC(m, n) : C GEMM(m, n, k-1)
 CTL  ctla -> (k < descA->mt-lookQ) ? ctla READ_A(k+lookQ, m)
 CTL  ctlb -> (k < descA->mt-lookP) ? ctlb READ_B(k+lookP, n)
 
-BODY [type=CUDA
-      dyld=cublasDgemm_v2 dyldtype=cublas_dgemm_v2_t]
+BODY [type=CUDA]
 {
     cublasStatus_t status;
     cublasHandle_t handle;
@@ -171,12 +162,12 @@ BODY [type=CUDA
 
     handle = parsec_info_get(&gpu_stream->infos, CuHI);
     assert(NULL != handle);
-    status = parsec_body.dyld_fn( handle,
-                                  CUBLAS_OP_T, CUBLAS_OP_N,
-                                  descC->mb, descC->nb, descA->mb,
-                                  &alpha, (double*)AP, descA->mb,
-                                          (double*)BP, descB->mb,
-                                  &beta,  (double*)C,  descC->mb );
+    status = cublasDgemm_v2( handle,
+                             CUBLAS_OP_T, CUBLAS_OP_N,
+                             descC->mb, descC->nb, descA->mb,
+                             &alpha, (double*)AP, descA->mb,
+                                     (double*)BP, descB->mb,
+                             &beta,  (double*)C,  descC->mb );
     PARSEC_CUDA_CHECK_ERROR( "cublasDgemm_v2", status, {return PARSEC_HOOK_RETURN_ERROR;} );
 }
 END

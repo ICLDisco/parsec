@@ -33,8 +33,9 @@ static volatile int32_t order_errors = 0;
 static volatile int32_t children_done = 0;
 
 static int
-child( parsec_execution_stream_t *es, parsec_task_t *this_task )
+child( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int *data, idx;
     (void)es;
 
@@ -48,8 +49,9 @@ child( parsec_execution_stream_t *es, parsec_task_t *this_task )
 }
 
 static int
-root( parsec_execution_stream_t *es, parsec_task_t *this_task )
+root( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     parsec_taskpool_t *tp = this_task->taskpool;
     parsec_dtd_tile_t *tile;
     int i;

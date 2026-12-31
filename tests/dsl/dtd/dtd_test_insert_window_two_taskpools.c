@@ -27,8 +27,9 @@
 static volatile int32_t ran[2] = { 0, 0 };
 
 static int
-count_task( parsec_execution_stream_t *es, parsec_task_t *this_task )
+count_task( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int which;
     (void)es;
 

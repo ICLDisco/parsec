@@ -194,7 +194,7 @@ static int try_writeback(parsec_execution_stream_t *es, const parsec_writeback_t
 }
 
 typedef struct {
-    parsec_task_t super;
+    parsec_full_task_t super;
     parsec_writeback_t writeback;
     parsec_data_copy_t *refresh;
 } deferred_writeback_t;
@@ -256,16 +256,16 @@ static void defer_writeback(parsec_execution_stream_t *es, const parsec_writebac
                             parsec_data_copy_t *refresh)
 {
     deferred_writeback_t *deferred = calloc(1, sizeof(*deferred));
-    PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
-    deferred->super.task_class = &deferred_writeback_class;
-    deferred->super.taskpool = writeback->taskpool;
-    deferred->super.chore_mask = 1;
-    deferred->super.status = PARSEC_TASK_STATUS_HOOK;
+    PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_full_task_t);
+    deferred->super.super.task_class = &deferred_writeback_class;
+    deferred->super.super.taskpool = writeback->taskpool;
+    deferred->super.super.chore_mask = 1;
+    deferred->super.super.status = PARSEC_TASK_STATUS_HOOK;
     deferred->writeback = *writeback;
     deferred->refresh = refresh;
     PARSEC_DATA_COPY_RETAIN(writeback->source);
     parsec_taskpool_update_runtime_nbtask(writeback->taskpool, 1);
-    __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super, 0);
+    __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super.super, 0);
 }
 
 int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback)

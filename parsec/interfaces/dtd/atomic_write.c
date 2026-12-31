@@ -42,30 +42,27 @@
 
 /* Two bodies, so that the two fences are two task classes with their own names in the traces */
 int
-parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+parsec_dtd_atomic_write_prologue_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
     (void)es;
-    (void)this_task;
+    (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 int
-parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_t *this_task)
+parsec_dtd_atomic_write_epilogue_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
     (void)es;
-    (void)this_task;
+    (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 /* The tasks of a run write concurrently and cannot push the data out, so the epilogue has a GPU chore
  * for that: it computes nothing, the pushout is what the runtime does after the body. */
 static int
-parsec_dtd_atomic_write_epilogue_gpu_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
-                                          parsec_gpu_exec_stream_t *gpu_stream)
+parsec_dtd_atomic_write_epilogue_gpu_body(parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
-    (void)gpu_device;
-    (void)gpu_task;
-    (void)gpu_stream;
+    (void)es; (void)exec;
     return PARSEC_HOOK_RETURN_DONE;
 }
 
@@ -81,7 +78,7 @@ static parsec_task_class_t *
 parsec_dtd_atomic_write_fence_class(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_atomic_fence_t fence)
 {
     const int is_epilogue = (PARSEC_DTD_ATOMIC_FENCE_EPILOGUE == fence);
-    parsec_hook_t *body = is_epilogue ? parsec_dtd_atomic_write_epilogue_body
+    parsec_task_fn_t *body = is_epilogue ? parsec_dtd_atomic_write_epilogue_body
                                       : parsec_dtd_atomic_write_prologue_body;
     uint64_t fkey = parsec_dtd_task_class_cache_key((uintptr_t)body, 1);
     parsec_task_class_t *tc = (parsec_task_class_t *)parsec_dtd_find_task_class(dtd_tp, fkey);

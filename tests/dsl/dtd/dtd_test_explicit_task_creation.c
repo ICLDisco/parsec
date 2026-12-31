@@ -33,9 +33,9 @@ struct my_datatype {
 void *ref_check;
 
 int
-call_to_kernel_type_write( parsec_execution_stream_t    *es,
-                           parsec_task_t *this_task )
+call_to_kernel_type_write( parsec_execution_stream_t *es, parsec_task_exec_t *exec)
 {
+    parsec_task_t *this_task = exec->task;
     int data1, data2;
     double data3;
     struct my_datatype data4;
