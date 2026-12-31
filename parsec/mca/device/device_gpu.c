@@ -2952,6 +2952,11 @@ parsec_device_inplace_source(parsec_data_copy_t *copy, int32_t access)
     if( !needs_value && !newer_host ) return copy;
     if( !valid_host || NULL == host->device_private ||
         host->filling ) return NULL;
+    /* The task was handed the value of this version: an older one must not stand in for it */
+    if( needs_value && (PARSEC_DATA_COPY_NO_VERSION != copy->version) && (host->version < copy->version) ) {
+        parsec_fatal("GPU: the value of version %u of data %p is gone, the host copy is at version %u",
+                     copy->version, copy->original, host->version);
+    }
     return host;
 }
 

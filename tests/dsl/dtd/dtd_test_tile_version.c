@@ -15,10 +15,11 @@
  *   read:         a reader on the owner, several times;
  *   read_after:   a writer on the last rank, then (next epoch) a reader on the owner;
  *   atomic_after: a reader on the owner, and an ATOMIC_WRITE task behind it;
+ *   atomic_run:   several ATOMIC_WRITE tasks, each on its own elements, alone and with a reader behind;
  *   remote chain: three writers on the last rank, all before one flush;
  *   write_after:  a writer on the last rank, then (next epoch) a writer on the owner.
  * After each of them the version of the tile in the memory of the matrix has to have moved by the number
- * of writers, and the value has to be the one they made.
+ * of writers, and the value has to be the one they made. A run of ATOMIC_WRITE tasks is one writer.
  *
  * With --gpu the tasks of the owner run on a CUDA device, and the data has to have been loaded on it once
  * per value written elsewhere, and no more. This mode is registered for one rank: with more, what a task
@@ -49,6 +50,7 @@
 #define TILE_BYTES    (TILE_LEN * sizeof(double))
 #define OWNER         0
 #define NB_READS      3
+#define NB_SLICES     8      /* tasks of an ATOMIC_WRITE run */
 #define INITIAL_VALUE 5.0
 
 static int TILE_FULL;
@@ -87,7 +89,36 @@ add_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
     return PARSEC_HOOK_RETURN_DONE;
 }
 
+/* One task of an ATOMIC_WRITE run: the run adds 1 to the tile, each of its tasks to its own elements */
+static int
+add_slice_on_host(parsec_execution_stream_t *es, parsec_task_t *this_task)
+{
+    int exec_rank, slice;
+    double *data;
+    (void)es;
+    parsec_dtd_unpack_args(this_task, &exec_rank, &data, &slice);
+    for( int i = slice; i < TILE_LEN; i += NB_SLICES ) data[i] += 1.0;
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+static int
+add_slice_on_cuda(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
+                  parsec_gpu_exec_stream_t *gpu_stream)
+{
+    int exec_rank, slice;
+    double *data, element, *on_device;
+    (void)gpu_device; (void)gpu_stream;
+    parsec_dtd_unpack_args(gpu_task->ec, &exec_rank, &data, &slice);
+    on_device = (double *)parsec_dtd_get_dev_ptr(gpu_task->ec, 0);
+    for( int i = slice; i < TILE_LEN; i += NB_SLICES ) {
+        cudaMemcpy(&element, on_device + i, sizeof(double), cudaMemcpyDeviceToHost);
+        element += 1.0;
+        cudaMemcpy(on_device + i, &element, sizeof(double), cudaMemcpyHostToDevice);
+    }
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
 static int
 check_on_cuda(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
               parsec_gpu_exec_stream_t *gpu_stream)
@@ -188,6 +219,11 @@ int main(int argc, char **argv)
             sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
             PASSED_BY_REF, PARSEC_ATOMIC_WRITE | TILE_FULL,
             sizeof(double), PARSEC_VALUE, PARSEC_DTD_ARG_END);
+    parsec_task_class_t *atomic_slice = parsec_dtd_create_task_class(tp, "atomic_slice",
+            sizeof(int), PARSEC_VALUE | PARSEC_AFFINITY,
+            PASSED_BY_REF, PARSEC_ATOMIC_WRITE | TILE_FULL,
+            sizeof(int), PARSEC_VALUE, PARSEC_DTD_ARG_END);
+    parsec_dtd_task_class_add_chore(tp, atomic_slice, PARSEC_DEV_CPU, add_slice_on_host);
     parsec_dtd_task_class_add_chore(tp, check, PARSEC_DEV_CPU, check_on_host);
     parsec_dtd_task_class_add_chore(tp, add, PARSEC_DEV_CPU, add_on_host);
     parsec_dtd_task_class_add_chore(tp, atomic_add, PARSEC_DEV_CPU, add_on_host);
@@ -196,6 +232,7 @@ int main(int argc, char **argv)
         parsec_dtd_task_class_add_chore(tp, check, PARSEC_DEV_CUDA, check_on_cuda);
         parsec_dtd_task_class_add_chore(tp, add, PARSEC_DEV_CUDA, add_on_cuda);
         parsec_dtd_task_class_add_chore(tp, atomic_add, PARSEC_DEV_CUDA, add_on_cuda);
+        parsec_dtd_task_class_add_chore(tp, atomic_slice, PARSEC_DEV_CUDA, add_slice_on_cuda);
     }
 #endif  /* defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) */
 
@@ -211,6 +248,14 @@ int main(int argc, char **argv)
                                            PARSEC_DTD_EMPTY_FLAG, &(EXPECTED),                 \
                                            PARSEC_DTD_ARG_END)
 #define INSERT(TC, DEVICE, WHERE) INSERT_EXPECTING(TC, DEVICE, WHERE, value)
+#define INSERT_ATOMIC_RUN(DEVICE, WHERE)                                                       \
+    for( int slice = 0; slice < NB_SLICES; slice++ ) {                                         \
+        parsec_dtd_insert_task_with_task_class(tp, atomic_slice, 0, DEVICE,                    \
+                                               PARSEC_DTD_EMPTY_FLAG, &(WHERE),                \
+                                               PARSEC_DTD_EMPTY_FLAG, parsec_dtd_tile_of(A, key), \
+                                               PARSEC_DTD_EMPTY_FLAG, &slice,                  \
+                                               PARSEC_DTD_ARG_END);                            \
+    }
 /* Flush, wait, and check what the epoch left on the owner. */
 #define END_EPOCH(NAME, NB_WRITERS, NB_LOADS)                                                  \
     do {                                                                                       \
@@ -252,6 +297,22 @@ int main(int argc, char **argv)
         INSERT(check, owner_device, owner);
         INSERT(atomic_add, owner_device, owner);
         END_EPOCH("atomic_after", 1, 0);
+
+        INSERT_ATOMIC_RUN(owner_device, owner);
+        END_EPOCH("atomic_run", 1, 0);
+
+        /* The reader behind the run closes it with an epilogue */
+        {
+            double expected = value + 1;
+            INSERT_ATOMIC_RUN(owner_device, owner);
+            INSERT_EXPECTING(check, owner_device, owner, expected);
+            END_EPOCH("atomic_run_read", 1, 0);
+        }
+
+        if( world > 1 ) {
+            INSERT_ATOMIC_RUN(PARSEC_DEV_CPU, last);
+            END_EPOCH("atomic_run (remote)", 1, 0);
+        }
 
         if( world > 1 ) {
             /* One write-back must preserve all three writes to the same tile. */
