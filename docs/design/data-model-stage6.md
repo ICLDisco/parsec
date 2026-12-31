@@ -6,7 +6,7 @@ Goal: in every DSL, a dependency hands the consumer the copy it has to read, at 
 it has to read, so that no consumer searches for it. No `parsec_data_version_t` in this
 stage: a version is a copy and its `version` number. PTG comes first.
 
-## 1. Where each DSL stands
+## 1. Where each DSL stood before this stage
 
 | Path | What is handed over today | Gap |
 |---|---|---|
@@ -50,37 +50,46 @@ Each step is its own commit, passes the three builds, and meets the gate.
 
 ### 6.0 Measure and clear the way
 
-- Done: the measurements of section 1.
-- Add the benchmark pattern that is missing, a consumer that converts.
-- Delete the code under `PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE`. Nothing defines it, and it
-  is a second reader of the repository slots.
+Done:
 
-### 6.1 PTG: repository slots hold copies
+- The measurements of section 1.
+- The benchmark pattern that was missing, `convert`: a consumer that converts.
+- The code under `PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE` is deleted. Nothing defined it, and
+  it was a second reader of the repository slots.
+
+### 6.1 PTG: repository slots hold copies (done)
 
 A copy that needs no conversion goes into the slot itself. The producer takes one reference
 per consumer, in one atomic add after the first pass over the successors. A consumer takes
-over its reference. A value that has to be converted stays a promise. The low bit of the
+over its reference. A value that may have to be converted stays a promise. The low bit of the
 pointer tells which: a shared mask in the entry would be written by several producers at once.
+
+The producer cannot see at run time whether a consumer asks for another shape (`[type]` on
+its input). `ptgpp` decides it per output flow: `PARSEC_FLOW_HANDS_OVER_COPY` is set when no
+successor of the flow has a typed input. If one does, every successor of that flow gets a
+promise. Task classes not written by `ptgpp` do not set the flag and are unchanged.
 
 | Site | Change |
 |---|---|
-| `parsec_set_up_reshape_promise` | without conversion, store the copy and count the consumer |
-| `parsec_create_reshape_promise` | tag the pointer; "slot holds another copy" compares copies directly |
-| `parsec_release_dep_fct` | pass on the slot, copy or promise |
-| generated `data_lookup` (`jdf2c.c`) | a copy: use it, the reference is already ours; a promise: as today |
-| `parsec_get_copy_reshape_from_desc`, `_inline` | unchanged apart from the tag |
-| release of the producer's successors | one atomic add of the consumer count |
+| `jdf2c.c` | set the flag; a consumer of such a flow takes a copy from the slot as it is |
+| `parsec_set_up_reshape_promise` | flagged flow, no remote conversion: store the copy, count the consumer |
+| `parsec_create_reshape_promise`, `_inline` | tag promises; a slot holding a copy leaves no promise to share |
+| generated `release_deps` | one atomic add of the consumer count |
 
-One consumer then costs two locked instructions instead of five, and no allocation.
+Until `data_lookup` runs, `data_in` holds what the slot holds. Only the task printer of debug
+builds read it that early; it now prints `*` for a promise.
 
-Risks: a missing or extra reference (count them per entry in debug builds); `data_lookup`
-running again after `PARSEC_HOOK_RETURN_AGAIN`; code that reads `data_in` before
-`data_lookup`, which would now see a copy where it saw a promise.
+Results (Release, per task, against the same build without 6.1):
 
-Tests: one output consumed by several successors of which some convert; the same after a
-receive; temporaries consumed on an accelerator.
+| Pattern | Instructions | Branches | Locked |
+|---|---|---|---|
+| chain | 4996.7 to 4592.7 | 592.7 to 545.7 | 60.02 to 57.02 |
+| pipe | 4820.7 to 4618.7 | 598.7 to 575.2 | 65.52 to 64.02 |
+| fan | 5438.5 to 5185.5 | 644.7 to 618.5 | 65.42 to 62.42 |
+| convert | 6262.7 to 6272.2 | 796.2 to 799.2 | 82.52 to 82.52 |
 
-Exit: PTG chain below 60.02 locked instructions and 4996.7 instructions per task.
+The converting path pays 9.5 instructions and 3 branches for the added tests. DTD is
+unchanged.
 
 ### 6.2 DTD: the copy handed over is the one to read
 

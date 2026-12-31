@@ -2146,7 +2146,9 @@ parsec_task_snprintf( char* str, size_t size,
     if( index >= size ) return str;
     for( i = 0; i < tc->nb_flows; i++ ) {
         char *prefix = (i == 0) ? "" : ", ";
-        if ((NULL == task->data[i].data_in) || (NULL == task->data[i].data_in->original))
+        /* Until data_lookup, data_in is what the repository slot holds: maybe a promise */
+        if ((NULL == task->data[i].data_in) || parsec_repo_slot_is_promise(task->data[i].data_in) ||
+            (NULL == task->data[i].data_in->original))
             index += snprintf(str + index, size - index, "%s*", prefix);
         else
             index += snprintf(str + index, size - index, "%s%"PRIx64, prefix, task->data[i].data_in->original->key);

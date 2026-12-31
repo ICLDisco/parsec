@@ -611,6 +611,42 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
 
 
 /**
+ * Hand the copy itself to a successor that will read it as it is: the slot of
+ * the predecessor's entry holds it, or the successor's entry when the
+ * predecessor's slot is taken by something else.
+ */
+static void
+parsec_hand_over_copy(parsec_execution_stream_t *es,
+                      parsec_data_copy_t *copy,
+                      parsec_release_dep_fct_arg_t *arg,
+                      uint8_t predecessor_dep_flow_index,
+                      uint8_t successor_dep_flow_index,
+                      data_repo_t *successor_repo,
+                      parsec_key_t successor_repo_key)
+{
+    data_repo_entry_t *entry = arg->output_entry;
+
+    if( NULL == entry->data[predecessor_dep_flow_index] ) {
+        entry->data[predecessor_dep_flow_index] = copy;
+    }
+    if( entry->data[predecessor_dep_flow_index] == copy ) {
+        /* Count now, take the references once for all the successors */
+        if( arg->handed_copy != copy ) {
+            parsec_release_dep_fct_take_refs(arg);
+            arg->handed_copy = copy;
+        }
+        arg->handed_refs++;
+        arg->output_usage++;
+        return;
+    }
+    entry = data_repo_lookup_entry_and_create(es, successor_repo, successor_repo_key);
+    entry->data[successor_dep_flow_index] = copy;
+    PARSEC_DATA_COPY_RETAIN(copy);
+    parsec_repo_entry_refs_handed(entry, 1);
+    data_repo_entry_addto_usage_limit(successor_repo, successor_repo_key, 1);
+}
+
+/**
  *
  * Auxiliary routine to create a fulfilled/unfulfilled reshape promise if one was not
  * already created for this data description.
@@ -684,7 +720,9 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
             setup_repo_entry = data_repo_lookup_entry_and_create(es, successor_repo,
                                                                successor_repo_key);
         } else {
-            data->data_future = (parsec_datacopy_future_t*)predecessor_repo_entry->data[predecessor_dep_flow_index];
+            /* A copy handed over as it is leaves no promise to share */
+            const parsec_data_copy_t *slot = predecessor_repo_entry->data[predecessor_dep_flow_index];
+            data->data_future = parsec_repo_slot_is_promise(slot) ? parsec_repo_slot_promise(slot) : NULL;
             /* New fulfilled promises are set up on the successor repo in case
              * they track a data different to the one tracked by the predecessor repo.
              * The predecessor repo may hold an unfulfilled promise instead: after a
@@ -692,7 +730,8 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
              * another one with the datatype of its successor. The unfulfilled promise
              * does not track this data either, and must not be triggered from here,
              * with no execution stream and no task to run the reshape for. */
-            if( !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
+            if( (NULL == data->data_future) ||
+                !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
                 (data->data != parsec_future_get_or_trigger(data->data_future, NULL, NULL, NULL, NULL)) ) {
                 /* This case happens when a predecessor sends multiple copies with
                  * different shapes (type_remote) on the same output flow to a set
@@ -732,7 +771,7 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
     if ( !new_future ) PARSEC_OBJ_RETAIN(data->data_future);
 
     /* Set up the reshape promise. */
-    setup_repo_entry->data[setup_flow_index] = (parsec_data_copy_t *)data->data_future;
+    setup_repo_entry->data[setup_flow_index] = parsec_repo_slot_of_promise(data->data_future);
     /* Increase the usage count of the repo where the reshape has been set up. */
     if ( (*setup_repo == successor_repo) && (( *setup_repo_key == successor_repo_key )) ) {
         /* If the reshape promise is set up on the successor repo, usage limit
@@ -934,6 +973,14 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     }else{
         promise_type = PARSEC_UNFULFILLED_RESHAPE_PROMISE;
     }
+    if( (PARSEC_FULFILLED_RESHAPE_PROMISE == promise_type) &&
+        (dep->belongs_to->flow_flags & PARSEC_FLOW_HANDS_OVER_COPY) ) {
+        parsec_hand_over_copy(es, data->data, arg,
+                              dep->belongs_to->flow_index, dep->flow->flow_index,
+                              successor_repo, successor_repo_key);
+        return PARSEC_ITERATE_CONTINUE;
+    }
+
     parsec_create_reshape_promise(es,
                                   data,
                                   dep->belongs_to->flow_index, arg->output_repo, arg->output_entry,  /*Current task*/
@@ -1030,7 +1077,9 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
     reshape_repo_entry = data_repo_lookup_entry(reshape_repo, reshape_entry_key);
     assert( reshape_repo_entry != NULL ); /* repo has been created at the beginning of data_lookup*/
     if (reshape_repo_entry != NULL){ /* reshape promise already set up on the repo */
-        data->data_future = (parsec_datacopy_future_t*)reshape_repo_entry->data[dep_flow_index];
+        /* The input was read from memory: only this routine fills the slot */
+        const parsec_data_copy_t *slot = reshape_repo_entry->data[dep_flow_index];
+        data->data_future = (NULL != slot) ? parsec_repo_slot_promise(slot) : NULL;
     }
 
     if(data->data_future == NULL) {

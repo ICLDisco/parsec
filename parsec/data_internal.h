@@ -454,6 +454,9 @@ static inline int32_t __parsec_data_copy_retain(parsec_data_copy_t* copy)
 }
 #define PARSEC_DATA_COPY_RETAIN(COPY) \
     __parsec_data_copy_retain((COPY))
+/** Take REFS references on a copy at once. */
+#define PARSEC_DATA_COPY_RETAIN_N(COPY, REFS) \
+    ((void)parsec_obj_update((parsec_object_t*)(COPY), (REFS)))
 
 /**
  * Return the device private pointer for a datacopy.

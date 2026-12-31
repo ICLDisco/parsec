@@ -1256,6 +1256,50 @@ jdf_data_output_flow(const jdf_t *jdf, const char *fname, const char *varname)
     return NULL;
 }
 
+/* Whether an input dependency asks for its data in a shape of its own. */
+static int jdf_input_dep_is_typed(const jdf_dep_t *dep)
+{
+    return (NULL != dep->shape) || (NULL != dep->datatype_local.layout) ||
+           (DEP_UNDEFINED_DATATYPE != jdf_dep_undefined_type(dep->datatype_local));
+}
+
+/* Whether the task class named by CALL may convert what it reads through it. */
+static int jdf_call_may_convert(const jdf_t *jdf, const jdf_call_t *call)
+{
+    const jdf_function_entry_t *target;
+    const jdf_dataflow_t *flow;
+    const jdf_dep_t *dep;
+
+    if( (NULL == call) || (NULL == call->var) ) return 0;  /* to a data collection */
+    target = find_target_function(jdf, call->func_or_mem);
+    if( NULL == target ) return 1;
+    for( flow = target->dataflow; NULL != flow; flow = flow->next ) {
+        if( strcmp(flow->varname, call->var) ) continue;
+        for( dep = flow->deps; NULL != dep; dep = dep->next ) {
+            if( !(dep->dep_flags & JDF_DEP_FLOW_IN) ) continue;
+            if( ((NULL != dep->guard->calltrue->var) ||
+                 ((NULL != dep->guard->callfalse) && (NULL != dep->guard->callfalse->var))) &&
+                jdf_input_dep_is_typed(dep) ) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether the copy of an output flow can be handed to its successors as it is:
+ * none of them asks for another shape, which would take a promise they share. */
+static int jdf_flow_hands_over_copy(const jdf_t *jdf, const jdf_dataflow_t *flow)
+{
+    const jdf_dep_t *dep;
+
+    if( flow->flow_flags & JDF_FLOW_TYPE_CTL ) return 0;
+    for( dep = flow->deps; NULL != dep; dep = dep->next ) {
+        if( !(dep->dep_flags & JDF_DEP_FLOW_OUT) ) continue;
+        if( jdf_call_may_convert(jdf, dep->guard->calltrue) ||
+            jdf_call_may_convert(jdf, dep->guard->callfalse) ) return 0;
+    }
+    return 1;
+}
+
 /**
  * Finds the index of the input flow that corresponds to a particular output flow.
  */
@@ -2773,6 +2817,8 @@ static int jdf_generate_dataflow( const jdf_t *jdf, const jdf_function_entry_t* 
                                                 ((flow->flow_flags & JDF_FLOW_TYPE_WRITE) ? "PARSEC_FLOW_ACCESS_RW" : "PARSEC_FLOW_ACCESS_READ") : "PARSEC_FLOW_ACCESS_WRITE")));
     if(flow->flow_flags & JDF_FLOW_HAS_IN_DEPS)
         string_arena_add_string(flow_flags, "|PARSEC_FLOW_HAS_IN_DEPS");
+    if(jdf_flow_hands_over_copy(jdf, flow))
+        string_arena_add_string(flow_flags, "|PARSEC_FLOW_HANDS_OVER_COPY");
 
     if(strlen(string_arena_get_string(sa_dep_in)) == 0) {
         string_arena_add_string(sa_dep_in, "NULL");
@@ -5405,9 +5451,10 @@ jdf_generate_code_reshape_input_from_desc(const jdf_t *jdf,
 static void
 jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
                                          const jdf_function_entry_t* f, const jdf_dataflow_t *flow,
-                                         const jdf_dep_t *dl, const char *spaces)
+                                         const jdf_dep_t *dl, const char *spaces,
+                                         const jdf_dataflow_t *pred_flow)
 {
-    (void)jdf; (void)f;
+    (void)f;
     string_arena_t *sa, *sa2;
     expr_info_t info = EMPTY_EXPR_INFO;
     string_arena_t *sa_datatype;
@@ -5429,8 +5476,17 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
     /* Reshaping input dependency from another task
      * Format: type = XX   type_remote = ... -> pack XX unpack XX
      * */
+    const int hands_over = jdf_flow_hands_over_copy(jdf, pred_flow);
+    if( hands_over ) {
+        coutput("%s    if( !parsec_repo_slot_is_promise(consumed_entry->data[consumed_flow_index]) ) {\n"
+                "%s        /* The producer already took our reference */\n"
+                "%s        chunk = consumed_entry->data[consumed_flow_index];\n"
+                "%s        parsec_repo_entry_ref_taken(consumed_entry);\n"
+                "%s    } else {\n",
+                spaces, spaces, spaces, spaces, spaces);
+    }
     coutput("%s    data.data   = NULL;\n", spaces);
-    coutput("%s    data.data_future   = (parsec_datacopy_future_t*)consumed_entry->data[consumed_flow_index];\n",
+    coutput("%s    data.data_future   = parsec_repo_slot_promise(consumed_entry->data[consumed_flow_index]);\n",
             spaces);
 
     /* Source and dst datatypes are [type] */
@@ -5460,6 +5516,9 @@ jdf_generate_code_reshape_input_from_dep(const jdf_t *jdf,
             spaces, flow->flow_index,
             spaces,
             spaces);
+    if( hands_over ) {
+        coutput("%s    }\n", spaces);
+    }
 
     string_arena_free(sa);
     string_arena_free(sa2);
@@ -5615,7 +5674,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                                                     targetf, tflow);
 
         /* Code to create & fulfill a reshape promise locally in case this input dependency is typed */
-        jdf_generate_code_reshape_input_from_dep(jdf, f, flow, dl, spaces);
+        jdf_generate_code_reshape_input_from_dep(jdf, f, flow, dl, spaces, tflow);
 
         coutput("%s    ACQUIRE_FLOW(this_task, \"%s\", &%s_%s, \"%s\", target_locals, chunk);\n"
                 "%s    this_task->data._f_%s.data_out = chunk;\n",
@@ -5706,7 +5765,7 @@ jdf_generate_code_call_initialization(const jdf_t *jdf, const jdf_call_t *call,
                                                     targetf, tflow);
 
         /* Code to create & fulfill a reshape promise locally in case this input dependency is typed */
-        jdf_generate_code_reshape_input_from_dep(jdf, f, flow, dl, spaces);
+        jdf_generate_code_reshape_input_from_dep(jdf, f, flow, dl, spaces, tflow);
         /* TODO: Setting the data_out here is kind of random, especially as some copy of the input flow. The only thing
          *       that would make sense here is to set the data_out to the dep outputs back into the user memory (output
          *       dep with a target into a data collection), to give the opportunity to the accelerator components to
@@ -7289,7 +7348,9 @@ static void jdf_generate_code_release_deps(const jdf_t *jdf, const jdf_function_
                 "  }\n"
                 "  arg.output_repo = %s_repo;\n"
                 "  arg.output_entry = this_task->repo_entry;\n"
-                "  arg.output_usage = 0;\n",
+                "  arg.output_usage = 0;\n"
+                "  arg.handed_copy = NULL;\n"
+                "  arg.handed_refs = 0;\n",
                 f->fname);
 
         if( function_has_data_flow(f) ) {
@@ -7310,6 +7371,7 @@ static void jdf_generate_code_release_deps(const jdf_t *jdf, const jdf_function_
         coutput("  if(action_mask & ( PARSEC_ACTION_RESHAPE_ON_RELEASE | PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE ) ){\n");
         coutput("    /* Generate the reshape promise for the outputs that need it */\n");
         coutput("    iterate_successors_of_%s_%s(es, this_task, action_mask, parsec_set_up_reshape_promise, &arg);\n"
+                "    parsec_release_dep_fct_take_refs(&arg);\n"
                 "   }\n",
                 jdf_basename, f->fname);
 
