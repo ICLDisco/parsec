@@ -153,6 +153,12 @@ if( MPI_C_FOUND )
   parsec_addtest_cmd(dsl/ptg/receive_packed_exact:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact)
   parsec_addtest_cmd(dsl/ptg/receive_packed_exact:eager:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact -b=256)
   parsec_addtest_cmd(dsl/ptg/receive_packed_exact:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_packed_exact -- --mca runtime_comm_short_limit 0)
+  # one payload read by successors that declare it differently, one of which
+  # writes; eager, rendezvous, and forwarded along a chain
+  parsec_addtest_cmd(dsl/ptg/receive_mixed:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_mixed)
+  parsec_addtest_cmd(dsl/ptg/receive_mixed:rdv:mp ${MPI_TEST_CMD_LIST} 2 dsl/ptg/receive_mixed -d=4096 -- --mca runtime_comm_short_limit 0)
+  parsec_addtest_cmd(dsl/ptg/receive_mixed:chain:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_mixed -- --mca runtime_comm_coll_bcast 1)
+  parsec_addtest_cmd(dsl/ptg/receive_mixed:chain:rdv:mp ${MPI_TEST_CMD_LIST} 4 dsl/ptg/receive_mixed -d=4096 -- --mca runtime_comm_coll_bcast 1 --mca runtime_comm_short_limit 0)
   # tlr_bench is a benchmark; a short run of each mode keeps it working: every
   # mode checks the payloads it receives and the span of their copies
   foreach(mode auto ctx ctxtile padded fixed)

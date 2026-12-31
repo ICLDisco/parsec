@@ -159,6 +159,10 @@ struct parsec_dep_data_description_s {
      */
     size_t incoming_bytes;
 
+    /* Set while the receive of a payload is being chosen, when its local
+     * successors declare it differently (remote_dep_wire_join). */
+    uint8_t wire_mixed;
+
     /* Keeping the datacopy future on the parsec description enables
      * the reusing the same future to all successor instances that are
      * doing the same reshape.

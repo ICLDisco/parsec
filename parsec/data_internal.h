@@ -67,6 +67,10 @@ struct parsec_data_s {
                                                   * collection: its packed bytes do not line up with
                                                   * the columns of a larger layout. */
     int32_t                    nb_copies;        /* How many valid copies are attached to this data */
+    uint32_t                   mixed_receive_bytes; /* For a payload received for successors that declare
+                                                     * it differently: its size, in bytes that lie in order
+                                                     * in the buffer. Successors may then need a converted
+                                                     * copy of their own. 0 for any other data. */
     parsec_data_key_t          key;
     struct parsec_data_collection_s*     dc;
     size_t                     span;          /* size in bytes of the memory layout */

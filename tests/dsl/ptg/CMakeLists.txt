@@ -121,6 +121,11 @@ parsec_addtest_executable(C receive_displ)
 target_link_libraries(receive_displ PRIVATE tests_runtime_common)
 target_ptg_sources(receive_displ PRIVATE "receive_displ.jdf")
 
+# one payload read by successors that declare it differently
+parsec_addtest_executable(C receive_mixed)
+target_link_libraries(receive_mixed PRIVATE tests_runtime_common)
+target_ptg_sources(receive_mixed PRIVATE "receive_mixed.jdf")
+
 # a packed payload and an exact one from the same flow, on the same process
 parsec_addtest_executable(C receive_packed_exact)
 target_link_libraries(receive_packed_exact PRIVATE tests_runtime_common)

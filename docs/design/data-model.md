@@ -1,7 +1,7 @@
 # PaRSEC data model: datums, versions, replicas, layouts
 
 Status: agreed design, being implemented in the stages of section 10.
-Stages 0 and 1 are in [#980]; this tree also has stage 2 and the first step of stage 3.
+Stages 0 and 1 are in [#980]; this tree also has stages 2 and 3.
 What this document calls "today" is `master` at `ae1ef34a4`.
 
 ## 1. Goals and constraints
@@ -241,18 +241,39 @@ changes with that stage.
 ## 7. Receives
 
 Several local consumers of one payload see the same stream of elements. A receive layout
-says where those elements go, in order.
+says where those elements go, in order. The receive is chosen once, after all the local
+consumers have been seen ([#898]):
 
-1. Among the consumers' layouts that take the whole message, receive into a
-   contiguous-in-order one if there is one (`parsec_type_contiguous_in_order`; size equal
-   to extent is not enough), otherwise into any of them.
-2. A consumer shares that buffer if its layout is identical, or if both are contiguous in
-   order. The others convert from it.
+1. Consumers with the same layout (datatype, AUTO or arena-sized, displacement) share one
+   receive, of the longest count.
+2. When layouts differ, the payload is received into one of them that holds the message in
+   order: contiguous in order (`parsec_type_contiguous_in_order`; size equal to extent is
+   not enough) and exactly the size of the message.
+3. A consumer with that layout that only reads shares the buffer. Every writer, and every
+   other layout, gets a converted copy of its own. The received buffer is therefore never
+   written, and each conversion runs whenever its consumer does.
+4. If no layout holds the message in order, or its size is unknown (DTD), or the consumers
+   want it at different displacements, it is received as bytes and every consumer converts.
 
 One layout containing another's positions is not enough to share: received as "lower", a
 stream does not land where the lower part of a full receive would be.
 
-This replaces the cases of `remote_dep_wire_join` (datatype, AUTO, displacement) and [#898].
+Sharing is deliberately narrow. A copy has one datatype, which forwards and local reshapes
+read, so two contiguous layouts of different datatypes each get a copy. A non-contiguous
+layout is never chosen for a mixed receive: the others would have to gather from it.
+
+Consumers that convert to the same datatype, count and arena share the converted copy,
+writers included, as PTG tasks of one type share a copy. Copy-on-write (section 4) removes
+this.
+
+Behavior changes of a mixed receive, compared to receiving it as bytes:
+
+- The consumer whose layout was chosen reads the received buffer, not a copy unpacked
+  from it. Its copy has the same datatype as before.
+- A shorter consumer of the chosen layout shares that receive instead of getting a copy of
+  its own count, as consumers of equal layouts already do.
+- The message is received with a datatype whose type signature may not be the sender's.
+  MPI allows that for packed bytes only. Receives with one datatype already rely on it.
 
 ### Copies made for a successor
 
@@ -400,7 +421,7 @@ Stage 3 lands in four steps:
 1. Write-backs and reshapes are one asynchronous move (`parsec_data_move`). A source the
    communication engine cannot read is first written back by the device that has it ([#920]).
 2. LAPACK-storage matrices give boundary tiles their own datatype ([#919]).
-3. The receive rule of section 7 ([#898]).
+3. The receive rule of section 7 ([#898]). Done.
 4. The devices convert between layouts. Done for the stage in and out of LAPACK-storage
    tiles, and for the reshape of a value an accelerator holds (both above).
 

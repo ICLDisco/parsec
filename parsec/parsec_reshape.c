@@ -10,6 +10,7 @@
 
 #include "parsec/utils/output.h"
 #include "parsec/data_internal.h"
+#include "parsec/arena.h"
 #include "parsec/class/list.h"
 #include "parsec/remote_dep.h"
 #include "parsec/datarepo.h"
@@ -837,6 +838,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     data_repo_t *setup_repo;
     parsec_key_t setup_repo_key;
     int promise_type;
+    int copy_needed = 0;
 
     parsec_release_dep_fct_arg_t *arg = (parsec_release_dep_fct_arg_t *)param;
 
@@ -866,39 +868,59 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             return PARSEC_ITERATE_CONTINUE;
         }
         src_rank = es->virtual_process->parsec_context->my_rank;
-        if( parsec_type_match(data->data->layout.datatype, PARSEC_DATATYPE_PACKED) != PARSEC_SUCCESS){
+        const size_t mixed_bytes = data->data->original->mixed_receive_bytes;
+        const int packed =
+            PARSEC_SUCCESS == parsec_type_match(data->data->layout.datatype, PARSEC_DATATYPE_PACKED);
+        if( !packed && (0 == mixed_bytes) ) {
             /* Data has been received with the expected remote type of the
              * successor contained on data->data->layout.datatype. */
             data->local.to.datatype = data->local.from.datatype = data->data->layout.datatype;
         } else {
-            /* Packed data because multiple unpacking alternatives at reception. */
+            /* The successors declare the payload differently: it was received
+             * as bytes, or with the description of one of them. */
             const parsec_task_class_t* fct = newcontext->task_class;
             uint32_t flow_mask = (1U << dep->flow->flow_index) | 0x80000000;  /* in flow */
             int dsize;
             parsec_dep_data_description_t aux_data;
 
             memset(&aux_data, 0, sizeof(aux_data));
-            /* The packed copy spans exactly the payload (remote_dep_copy_allocate):
-             * that is the size the properties of the dependency see. */
-            aux_data.incoming_bytes = data->data->original->span;
+            /* The size of the payload, which the properties of the dependency
+             * see. A packed copy spans exactly it (remote_dep_copy_allocate). */
+            const size_t held = packed ? data->data->original->span : mixed_bytes;
+            aux_data.incoming_bytes = held;
             if ( PARSEC_HOOK_RETURN_DONE == fct->get_datatype(es, newcontext, oldcontext, &flow_mask, &aux_data)){
                 parsec_fatal("Unable to find unpacking datatype.");
             }
-            data->local.arena = aux_data.wire.arena;
-            data->local.to    = aux_data.wire.layout;
-            data->local.from  = aux_data.wire.forward;
-            data->local.from.datatype = PARSEC_DATATYPE_PACKED;
-            data->local.from.displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
             dsize = parsec_reshape_packed_size(aux_data.wire.layout.count, aux_data.wire.layout.datatype);
-            /* A successor may declare more than the producer sent (a padded
-             * receive). Its buffer keeps the declared size, but only what the
-             * packed copy holds can be unpacked into it: all the bytes held,
-             * which fill the first bytes of the receive whether or not they
-             * end on an element boundary. */
-            if( (dsize > 0) && ((size_t)dsize > data->data->original->span) ) {
-                dsize = (int)data->data->original->span;
+            /* A successor shares the buffer when it declares what the payload
+             * was received with, and does not write: the other successors
+             * convert from these bytes whenever they run. */
+            if( !packed &&
+                (aux_data.wire.layout.datatype == data->data->layout.datatype) &&
+                ((PARSEC_ARENA_AUTO == aux_data.wire.arena) ==
+                 (PARSEC_ARENA_AUTO == data->data->arena_chunk->origin)) &&
+                ((size_t)dsize <= held) &&
+                !(dep->flow->flow_flags & PARSEC_FLOW_ACCESS_WRITE) ) {
+                data->local.to.datatype = data->local.from.datatype = data->data->layout.datatype;
+            } else {
+                copy_needed = 1;
+                data->local.arena = aux_data.wire.arena;
+                data->local.to    = aux_data.wire.layout;
+                data->local.from  = aux_data.wire.forward;
+                data->local.from.datatype = PARSEC_DATATYPE_PACKED;
+                /* Packed bytes start the copy (remote_dep_wire_pack); otherwise
+                 * they were received at the displacement every successor gives. */
+                if( packed ) data->local.from.displ = 0;
+                /* A successor may declare more than the producer sent (a padded
+                 * receive). Its buffer keeps the declared size, but only what was
+                 * received can be unpacked into it: all the bytes held, which
+                 * fill the first bytes of the receive whether or not they end on
+                 * an element boundary. */
+                if( (dsize > 0) && ((size_t)dsize > held) ) {
+                    dsize = (int)held;
+                }
+                data->local.from.count = dsize;
             }
-            data->local.from.count = dsize;
 
             /* Check if the previous future set up on iterate successor is tracking the same
              * data with the same reshaping. This can not be the case when after a reception,
@@ -925,8 +947,9 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     }
 
 
-    if(    ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
-        || ( parsec_type_match(data->local.to.datatype, data->data->layout.datatype) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
+    if( !copy_needed &&
+        (  ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
+        || ( parsec_type_match(data->local.to.datatype, data->data->layout.datatype) == PARSEC_SUCCESS) ) )   /* Same dtt: fulfilled reshape promise*/
     {
         promise_type = PARSEC_FULFILLED_RESHAPE_PROMISE;
     }else{
