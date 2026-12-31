@@ -2,9 +2,10 @@
 
 Refines stage 6 of [data-model.md](data-model.md).
 
-Goal: in every DSL, a dependency hands the consumer the copy it has to read, at the version
+Goal: in PTG and DTD, a dependency hands the consumer the copy it has to read, at the version
 it has to read, so that no consumer searches for it. No `parsec_data_version_t` in this
-stage: a version is a copy and its `version` number. PTG comes first.
+stage: a version is a copy and its `version` number. PTG comes first. TTG is not part of this
+plan; it is left to its maintainers.
 
 ## 1. Where each DSL stood before this stage
 
@@ -15,7 +16,7 @@ stage: a version is a copy and its `version` number. PTG comes first.
 | DTD, same rank | The predecessor's copy, stored in the successor's `data_in` at release | It can be stale, so every writer searches for a newer one |
 | DTD, after a receive | The received copy | None found |
 | Hand-written task classes (`map_operator.c`) | The copy | None |
-| TTG | Its own tracking, outside this repository | Not examined |
+| TTG | Its own tracking, outside this repository | Not examined, not covered here |
 
 ### Measured (stage 5 Release, locked instructions per task)
 
@@ -91,26 +92,32 @@ Results (Release, per task, against the same build without 6.1):
 The converting path pays 9.5 instructions and 3 branches for the added tests. DTD is
 unchanged.
 
-### 6.2 DTD: the copy handed over is the one to read
+### 6.2 DTD: the value handed over is the one to work on (done)
 
-A writer replaces the copy it was handed when `parsec_dtd_data_retain_latest_copy` finds a
-newer one, under the datum lock. The code names one cause: `PARSEC_ATOMIC_WRITE` tasks, or
-CPU tasks handed a device copy, wrote another copy of the datum after the handover.
+Every writer used to search its datum for a newer copy, under the datum lock. Logging the
+overrides across the DTD tests gave two causes: a task with no parent (the first to use the
+data, or the first after a flush), and the task behind a `PARSEC_ATOMIC_WRITE` run, whose
+tasks are readers to the dependencies and hand nothing on.
 
-- First list every way the handed copy can be stale, with a debug check that reports it.
-- Then record it where it happens, on the tile, and search only in those cases.
+- A task with a parent works on the version it was handed, with no search. Debug builds with
+  reference checks (`PARSEC_DEBUG_PARANOID`) assert nothing newer exists.
+- A task with no parent looks up the current version; a late successor is handed it at
+  insertion. Nothing but the parent could have changed it.
+- A run makes one version, however many tasks it has: the version it started from is latched
+  in the tile, and each task, and the epilogue on a device, gives its copy that plus one. The
+  epilogue and the flush look the value up.
+- A GPU task reloading its copy fails instead of taking a host copy older than the version it
+  was handed.
 
-Exit: DTD chain below 36.02. If the cases cannot be listed with confidence, the search stays.
+Result: DTD chain from 36.02 to 32.02 locked instructions and 3230.5 to 3190.5 instructions
+per task; fan from 33.40 to 32.60 and 3117.5 to 3109.5.
 
-### 6.3 Accelerators and communication
+### 6.3 Accelerators and communication (checked)
 
 They use the copies of `data_in` and compare versions among the copies of one datum, which is
-choosing a replica, not finding the value. No change expected. Verify that nothing there
-depends on a promise being in a slot.
-
-### 6.4 TTG
-
-Read how TTG hands data to successors once PTG and DTD are done.
+choosing a replica, not finding the value. Neither reads a repository slot: the only readers
+are `parsec.c`, `parsec_reshape.c` and the code `ptgpp` generates for `data_lookup`, so no
+change was needed for 6.1.
 
 ## 4. Not in stage 6: self-contained release
 

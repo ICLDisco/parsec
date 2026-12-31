@@ -190,8 +190,16 @@ Invariants, all assertable in a debug build:
 A datum changes only by explicit publication (`-> desc(...)` in PTG, a write access in
 DTD). Today a read-write flow fed from a collection changes user memory even without one.
 
-PTG gets no concurrent write mode: tasks that fill parts of one tile are chained. DTD
-`ATOMIC_WRITE` stays, as several writers on one version that is ready when the last ends.
+At most one writer starts from a version, so a datum's versions form one chain and
+"version of a datum" names one value. Two writers from one version are illegal in every DSL,
+converting consumers included, although nothing enforces it for PTG today. A program that
+wants them detaches copies into data of their own and reconciles the results itself; the
+runtime never does.
+
+The exception is a write group: several writers that together make one new version, ready
+when the last ends. DTD has it (`ATOMIC_WRITE`). PTG has no way to say it, and tasks that
+fill parts of one tile are chained. A future language hint could add it, so nothing may
+assume a version has a single writer; nothing is built for that now.
 
 ### Replacing the coherency states
 
@@ -422,7 +430,7 @@ and is mergeable.
 | 3 | One asynchronous `move`; reshape and staging use it; collection hooks; receive rule | [#920], [#919], [#898] closed |
 | 4 | Coherency states replaced by `valid` and `dirty`. Done. | `coherency_state` deleted |
 | 5 | Replica states and pins. Transfer status done | sentinel, transfer status and most flags deleted |
-| 6 | Dependencies hand consumers the copy to read, in every DSL, PTG first ([plan](data-model-stage6.md)) | promises for data that needs no conversion |
+| 6 | Dependencies hand consumers the copy to read, in PTG and DTD ([plan](data-model-stage6.md)) | promises for data that needs no conversion |
 | 7 | Taskpool version chains on one rank; datum sources | |
 | 8 | Distributed version chains | |
 | 9 | Policies: copy-on-write, peer-device reads | each behind an MCA parameter |
@@ -438,15 +446,14 @@ Stage 3 lands in four steps:
 
 Two parts of the first stage 4 moved later:
 
-- Version objects go to stage 6. Until dependencies name them nothing reads them, the
-  counter stays the only identity a replica can be compared by, and allocating one per
-  write would break the performance gate.
+- Version objects are not part of stage 6. The counter stays the only identity a replica
+  can be compared by, and allocating an object per write would break the performance gate.
 - Datum sources go to stage 7. "The source is updated only on an explicit flush and at
   context wait" needs a flush ordered after the earlier taskpools.
 
 Of stage 5, the transfer status is now a `filling` bit and the flag that marked a message
 in flight, written and never read, is gone. The readers sentinel and the other flags wait
-for stage 6: what tells a device it may reclaim a buffer is the consumer count of its
+for version objects: what tells a device it may reclaim a buffer is the consumer count of its
 version, and until that exists `readers` and its claim remain the mechanism.
 
 Stage 6 is the largest and hardest to split.
