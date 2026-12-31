@@ -471,12 +471,9 @@ edge. DTD tests and production code declare their accesses correctly in what was
 ## 12. Open items
 
 1. Views and subtiles ([#720]): a later design. This one must not prohibit them.
-2. Stage 6, where a version lives. A repository entry already holds the copies a task
-   produced and counts their consumers, with one count for all its flows. A separate version
-   object per written flow adds an allocation and an atomic per task, against the gate.
-   Versions embedded in the entry avoid that, but each then needs its own count for a
-   writer to wait for its own readers only.
-   A proposed answer, and a plan for the stage, are in [data-model-stage6.md](data-model-stage6.md).
+2. Stage 6, where a version lives. A repository slot holds a promise, not a copy, and every
+   PTG data dependency already allocates one, even with nothing to convert. Replacing it
+   removes allocations and atomics. [data-model-stage6.md](data-model-stage6.md) proposes how.
 
 [#720]: https://github.com/ICLDisco/parsec/pull/720
 [#858]: https://github.com/ICLDisco/parsec/pull/858
