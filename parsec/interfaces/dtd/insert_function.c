@@ -228,7 +228,7 @@ static inline int
 parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
 {
     return (NULL != copy) &&
-           (PARSEC_DATA_COHERENCY_INVALID != copy->coherency_state) &&
+           copy->valid &&
            (PARSEC_DATA_STATUS_UNDER_TRANSFER != copy->data_transfer_status);
 }
 

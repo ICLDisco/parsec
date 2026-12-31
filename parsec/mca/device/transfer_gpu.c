@@ -290,9 +290,9 @@ parsec_gpu_w2r_claim_copy(parsec_device_gpu_module_t *gpu_device,
      * pushed out, and then superseded by a write on the host, while it waited
      * on this list. It holds nothing the host lacks, so it goes back to the
      * list of the copies that can simply be reclaimed. */
-    if( (PARSEC_DATA_COHERENCY_INVALID != gpu_copy->original->device_copies[0]->coherency_state) &&
+    if( gpu_copy->original->device_copies[0]->valid &&
         (gpu_copy->version <= gpu_copy->original->device_copies[0]->version) ) {
-        parsec_data_copy_demote(gpu_copy);
+        parsec_data_copy_clean(gpu_copy);
         if( on_lru ) {
             parsec_list_item_ring_chop((parsec_list_item_t*)gpu_copy);
             PARSEC_LIST_ITEM_SINGLETON(gpu_copy);
@@ -445,7 +445,7 @@ parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_t *gpu_device,
     *retry = 0;
     parsec_atomic_lock( &original->lock );
     if( (original->device_copies[gpu_device->super.device_index] != gpu_copy) ||
-        (PARSEC_DATA_COHERENCY_OWNED != gpu_copy->coherency_state) ) {
+        !parsec_data_copy_owns_value(gpu_copy) ) {
         /* The device no longer holds the value, or the host already does. */
         parsec_atomic_unlock( &original->lock );
         return NULL;
@@ -778,7 +778,7 @@ int parsec_device_reshape(parsec_execution_stream_t *es, const parsec_data_move_
     parsec_atomic_lock(&data->lock);
     holds_value = (data->device_copies[source->device_index] == source) &&
                   !parsec_data_copy_is_placeholder(source) &&
-                  (PARSEC_DATA_COHERENCY_INVALID != source->coherency_state);
+                  source->valid;
     parsec_atomic_unlock(&data->lock);
     if( !holds_value ) return PARSEC_ERR_NOT_SUPPORTED;
     pool = gpu_device->memory;
@@ -836,7 +836,7 @@ void parsec_device_reshape_complete(parsec_device_gpu_module_t *gpu_device, pars
     /* The value of the source in another layout, held by this device only */
     parsec_data_copy_take_version(result, source, 0);
     result->layout = host->layout;
-    host->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+    parsec_data_copy_invalidate(host);
     data->short_columns = source->original->short_columns;
     parsec_atomic_unlock(&data->lock);
 

@@ -90,8 +90,12 @@ struct parsec_data_copy_s {
 
     int8_t                       device_index;         /**< Index in the original->device_copies array */
     parsec_data_flag_t           flags;
-    parsec_data_coherency_t      coherency_state;
-    /* int8_t */
+    uint8_t                      valid;                /**< Whether the bytes can be read. Which value they
+                                                      *   are is the version's business. */
+    uint8_t                      dirty;                /**< Set when the copy is written, cleared once the
+                                                      *   value has reached the host. Of the dirty copies
+                                                      *   only the one of the owner device is written back,
+                                                      *   see parsec_data_copy_owns_value(). */
 
     int32_t                      readers;
 
@@ -109,8 +113,8 @@ struct parsec_data_copy_s {
     parsec_data_status_t         data_transfer_status;  /**< Have we scheduled a communication to update this data yet?
                                                       *   Possible values are NOT_TRANSFER, UNDER_TRANSFER, TRANSFER_COMPLETE.
                                                       *   NB: this closely follows, but is not equivalent, to
-                                                      *   the coherency_flag INVALID. A data copy that is 'under transfer'
-                                                      *   is always INVALID. However, a data copy that is INVALID could be
+                                                      *   an invalid copy. A data copy that is 'under transfer' is
+                                                      *   always invalid. However, a data copy that is invalid could be
                                                       *   so for many reasons, not necessarily because a transfer is ongoing.
                                                       *   We use this transfer_status to guard scheduling multiple transfers
                                                       *   on the same data. */
@@ -154,7 +158,7 @@ void parsec_data_mark_written_back(parsec_data_copy_t *destination, uint32_t min
  * but the bytes it used to hold are needed by another data.
  *
  * A placeholder stays attached to its original, keeps the version its content
- * had when the memory was taken, and is INVALID with nothing in flight. That is
+ * had when the memory was taken, and is invalid with nothing in flight. That is
  * enough for every consumer to recover: the device it belongs to gives it memory
  * again and stages the value back in from the host mirror, a transfer looking
  * for a source passes it over because it holds no memory, and a host task reads
@@ -167,7 +171,7 @@ static inline int parsec_data_copy_is_placeholder(const parsec_data_copy_t *copy
 }
 
 /*
- * The state of a data copy (version, coherency, transfer status, readers,
+ * The state of a data copy (version, validity, transfer status, readers,
  * writers) and the owner of a data change only through data.c and the
  * functions below. They are inline: each is the field update it names, with
  * no test or atomic of its own beyond what the name says.
@@ -250,29 +254,32 @@ static inline void parsec_data_copy_begin_receive(parsec_data_copy_t *copy)
 
 static inline void parsec_data_copy_end_receive(parsec_data_copy_t *copy)
 {
-    copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    copy->valid = 1;
+    copy->dirty = 1;
     copy->flags &= ~PARSEC_DATA_FLAG_TRANSIT;
     parsec_data_copy_end_transfer(copy);
 }
 
-/* Coherency. */
-static inline void parsec_data_copy_share(parsec_data_copy_t *copy)
+/* Validity. */
+
+/** The copy can be read, and holds nothing that would be lost with it. */
+static inline void parsec_data_copy_validate(parsec_data_copy_t *copy)
 {
-    copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+    copy->valid = 1;
+    copy->dirty = 0;
 }
 
-/** An owner becomes one of the sharers; other states stay. */
-static inline void parsec_data_copy_demote(parsec_data_copy_t *copy)
+/** The host has the value of the copy, or does not want it anymore. */
+static inline void parsec_data_copy_clean(parsec_data_copy_t *copy)
 {
-    if( PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state ) {
-        parsec_data_copy_share(copy);
-    }
+    copy->dirty = 0;
 }
 
 /** The copy cannot be read; it keeps the version it last held. */
 static inline void parsec_data_copy_invalidate(parsec_data_copy_t *copy)
 {
-    copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+    copy->valid = 0;
+    copy->dirty = 0;
 }
 
 /* Versions. */
@@ -316,13 +323,22 @@ static inline void parsec_data_copy_revert_version(parsec_data_copy_t *copy)
     copy->version--;
 }
 
-/** The value of SOURCE reached DESTINATION: both now share it. */
+/** The value of SOURCE reached DESTINATION: both now hold it. */
 static inline void parsec_data_copy_share_value(parsec_data_copy_t *destination,
                                                 parsec_data_copy_t *source)
 {
     parsec_data_copy_take_version(destination, source, 0);
-    parsec_data_copy_share(destination);
-    parsec_data_copy_share(source);
+    parsec_data_copy_validate(destination);
+    parsec_data_copy_validate(source);
+}
+
+/** Whether an accelerator copy holds the only instance of a value that has to
+ *  survive it: it was written on the device that owns the data, and has not been
+ *  written back since. A replica of it on another device is not the owner. */
+static inline int parsec_data_copy_owns_value(const parsec_data_copy_t *copy)
+{
+    return copy->dirty && (NULL != copy->original) &&
+           (copy->original->owner_device == copy->device_index);
 }
 
 /* Ownership. */

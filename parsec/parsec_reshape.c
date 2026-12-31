@@ -122,7 +122,8 @@ static bool writeback_covers_tile(const parsec_dep_type_description_t *layout, s
 }
 
 /* Retain the device copy only while it owns a value missing from the host.
- * After a pushout the device can still be named as owner but is SHARED. */
+ * After a pushout the device can still be named as owner, with nothing the
+ * host lacks, and a later write on the host supersedes what a device holds. */
 static parsec_data_copy_t *retain_newer_owner(parsec_data_copy_t *host)
 {
     parsec_data_t *tile = host->original;
@@ -130,9 +131,8 @@ static parsec_data_copy_t *retain_newer_owner(parsec_data_copy_t *host)
 
     parsec_atomic_lock(&tile->lock);
     parsec_data_copy_t *owner = tile->owner_device > 0 ? tile->device_copies[tile->owner_device] : NULL;
-    if( NULL != owner && tile->device_copies[0] == host &&
-        PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
-        (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state || host->version < owner->version) ) {
+    if( NULL != owner && tile->device_copies[0] == host && parsec_data_copy_owns_value(owner) &&
+        (!host->valid || host->version < owner->version) ) {
         PARSEC_DATA_COPY_RETAIN(owner);
     } else {
         owner = NULL;
@@ -1169,7 +1169,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         if( original->owner_device > 0 ) {
             parsec_data_copy_t *owner = original->device_copies[original->owner_device];
             if( NULL != owner && !(owner->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) &&
-                PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
+                parsec_data_copy_owns_value(owner) &&
                 owner->version > data->data->version ) source = owner;
         }
         parsec_atomic_unlock(&original->lock);

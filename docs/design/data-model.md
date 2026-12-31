@@ -1,7 +1,7 @@
 # PaRSEC data model: datums, versions, replicas, layouts
 
 Status: agreed design, being implemented in the stages of section 10.
-Stages 0 and 1 are in [#980]; this tree also has stages 2 and 3.
+Stages 0 and 1 are in [#980]; this tree also has stages 2 to 4.
 What this document calls "today" is `master` at `ae1ef34a4`.
 
 ## 1. Goals and constraints
@@ -36,7 +36,9 @@ Baseline per task, in libparsec and the generated code (`ae1ef34a4`, Release):
 | DTD 4 readers then a writer | 3118 | 481 | 33.4 |
 
 After stage 2, PTG tasks run 3 to 8 fewer instructions and 2 to 4 fewer branches, DTD is
-unchanged, and the locked instructions are those of the baseline.
+unchanged, and the locked instructions are those of the baseline. After stage 4, PTG tasks
+run 10 to 33 fewer instructions and 2 to 7 fewer branches than the baseline, with DTD and
+the locked instructions unchanged.
 
 In the PTG chain, 24 of the 60 locked instructions are hash-table bucket locks and unlocks,
 taken for dependency tracking and data repositories. Most of the reduction therefore has to
@@ -223,9 +225,18 @@ reclaimed when that version has no consumer.
 | Is it the value wanted? | version comparisons, `owner_device` | the version the dependency names |
 | Must it be saved before the memory is reused? | `OWNED`, or `SHARED` and newer than the host | last replica of a version that has consumers or must be flushed |
 
-The states go in stage 4, once versions exist to tell copies apart. TTG
-(`parsec/buffer.h`) writes `coherency_state`, `version` and `owner_device` directly, so it
-changes with that stage.
+Stage 4 deletes the states. A copy now has two bits:
+
+- `valid`: the bytes can be read. Which value they are is the version's business.
+- `dirty`: set when the copy is written, cleared when the value reaches the host.
+
+A device copy holds a value that must be saved, what `OWNED` meant, when it is `dirty` and
+its device is the `owner_device` of the data. The owner check replaces the demotions: a
+write no longer walks the other copies to change their state. `dirty` cannot be derived
+from the versions, because the host copy of a temporary can be released after it received
+the value, and nothing is left to compare with.
+
+TTG (`parsec/buffer.h`) writes `coherency_state` directly and has to set `valid` instead.
 
 ### Design rules for performance
 
@@ -409,10 +420,10 @@ and is mergeable.
 | 1 | All state changes behind data-layer functions | no behavior change; no direct field writes outside the data layer |
 | 2 | Layout on every copy | `dtt` and `auto_*` read from it |
 | 3 | One asynchronous `move`; reshape and staging use it; collection hooks; receive rule | [#920], [#919], [#898] closed |
-| 4 | Versions inside a datum, linked by `older`; datum sources | `version` counter and `coherency_state` deleted |
+| 4 | Coherency states replaced by `valid` and `dirty`. Done. | `coherency_state` deleted |
 | 5 | Replica states and pins | sentinel, transfer status and most flags deleted |
-| 6 | Dependencies carry versions (PTG repositories, DTD tiles, device, communication) | self-contained release deleted |
-| 7 | Taskpool version chains on one rank | |
+| 6 | Versions inside a datum, linked by `older`; dependencies carry versions (PTG repositories, DTD tiles, device, communication) | `version` counter and self-contained release deleted |
+| 7 | Taskpool version chains on one rank; datum sources | |
 | 8 | Distributed version chains | |
 | 9 | Policies: copy-on-write, peer-device reads | each behind an MCA parameter |
 
@@ -425,8 +436,15 @@ Stage 3 lands in four steps:
 4. The devices convert between layouts. Done for the stage in and out of LAPACK-storage
    tiles, and for the reshape of a value an accelerator holds (both above).
 
-Stage 6 is the largest and hardest to split. Between stages 4 and 6 dependencies still
-carry replica pointers, so an in-place write needs a generation check to catch stale ones.
+Two parts of the first stage 4 moved later:
+
+- Version objects go to stage 6. Until dependencies name them nothing reads them, the
+  counter stays the only identity a replica can be compared by, and allocating one per
+  write would break the performance gate.
+- Datum sources go to stage 7. "The source is updated only on an explicit flush and at
+  context wait" needs a flush ordered after the earlier taskpools.
+
+Stage 6 is the largest and hardest to split.
 If taskpool ordering is needed before stage 7, [#858] provides it for PTG, through
 collection memory.
 

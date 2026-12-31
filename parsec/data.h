@@ -25,12 +25,6 @@ BEGIN_C_DECLS
 typedef uint64_t parsec_data_key_t;
 struct parsec_context_s;
 
-typedef uint8_t parsec_data_coherency_t;
-#define    PARSEC_DATA_COHERENCY_INVALID   ((parsec_data_coherency_t)0x0)
-#define    PARSEC_DATA_COHERENCY_OWNED     ((parsec_data_coherency_t)0x1)
-#define    PARSEC_DATA_COHERENCY_EXCLUSIVE ((parsec_data_coherency_t)0x2)
-#define    PARSEC_DATA_COHERENCY_SHARED    ((parsec_data_coherency_t)0x4)
-
 typedef uint8_t parsec_data_status_t;
 #define    PARSEC_DATA_STATUS_NOT_TRANSFER          ((parsec_data_status_t)0x0)
 #define    PARSEC_DATA_STATUS_UNDER_TRANSFER        ((parsec_data_status_t)0x1)

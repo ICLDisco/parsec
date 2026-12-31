@@ -22,7 +22,8 @@ static void parsec_data_copy_construct(parsec_data_copy_t* obj)
 {
     obj->device_index         = 0;
     obj->flags                = 0;
-    obj->coherency_state      = PARSEC_DATA_COHERENCY_INVALID;
+    obj->valid                = 0;
+    obj->dirty                = 0;
     obj->readers              = 0;
     obj->version              = 0;
     obj->older                = NULL;
@@ -368,7 +369,7 @@ static void parsec_data_mark_modified_locked(parsec_data_t *data, uint32_t devic
     uint32_t version = minimum_version;
     for( uint32_t index = 0; index < parsec_nb_devices; index++ ) {
         const parsec_data_copy_t *copy = data->device_copies[index];
-        if( (NULL == copy) || (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ) continue;
+        if( (NULL == copy) || !copy->valid ) continue;
         if( copy->version >= version ) version = copy->version + 1;
     }
     data->device_copies[device]->version = version;
@@ -426,16 +427,9 @@ void parsec_data_end_transfer_ownership_to_copy(parsec_data_t* data,
                          device, data, copy, access_mode);
     assert( NULL != copy );
     assert(copy->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER /* this must be set by the caller */);
-    /* A copy that already holds the latest, not yet written back, value stays
-     * owned when it is only read: nothing is shared with another copy, so
-     * demoting it would let the device reclaim it as if the host had its value. */
-    if( (PARSEC_FLOW_ACCESS_READ & access_mode)
-     && ((PARSEC_DATA_COHERENCY_OWNED != copy->coherency_state)
-         || (PARSEC_FLOW_ACCESS_WRITE & access_mode)) ) {
-        copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-    }
-    if( PARSEC_FLOW_ACCESS_WRITE & access_mode ) {
-        copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    if( PARSEC_FLOW_ACCESS_RW & access_mode ) {
+        copy->valid = 1;
+        copy->dirty |= (0 != (PARSEC_FLOW_ACCESS_WRITE & access_mode));
     }
 }
 
@@ -463,29 +457,25 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
                          "DEV[%d]: start transfer ownership of data %p to copy %p in mode %d",
                          device, data, copy, access_mode);
 
-    switch( copy->coherency_state ) {
-    case PARSEC_DATA_COHERENCY_INVALID:
+    /* The value wanted is the newest one. A replica of an older version stays
+     * readable: versions, not states, tell them apart. */
+    if( !copy->valid ) {
         transfer_required = 1;
         if( -1 == valid_copy ) {
             for( i = 0; i < parsec_nb_devices; i++ ) {
-                if( NULL == data->device_copies[i] ) continue;
-                if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-                assert( PARSEC_DATA_COHERENCY_EXCLUSIVE == data->device_copies[i]->coherency_state
-                     || PARSEC_DATA_COHERENCY_SHARED == data->device_copies[i]->coherency_state );
-                valid_copy = i;
+                if( (NULL == data->device_copies[i]) || !data->device_copies[i]->valid ) continue;
+                if( (-1 == valid_copy) ||
+                    (data->device_copies[i]->version > data->device_copies[valid_copy]->version) ) {
+                    valid_copy = i;
+                }
             }
         }
-        break;
-
-    case PARSEC_DATA_COHERENCY_SHARED:
-        /* Ownership is not a reliable marker of the most recent value here: a
-         * copy written on an accelerator is demoted to SHARED once it has been
-         * pushed out to the host, while the replicas that the write superseded
-         * on the other devices also stay SHARED. Only the version distinguishes
-         * them, so refresh this copy as soon as a readable one is newer. */
+    } else {
+        /* Ownership is not a reliable marker of the most recent value: a copy
+         * written on an accelerator keeps it until it is pushed out, while the
+         * replicas its write superseded stay readable. */
         for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
+            if( (NULL == data->device_copies[i]) || !data->device_copies[i]->valid ) continue;
             if( data->device_copies[i]->version <= copy->version ) continue;
             if( !transfer_required ||
                 (data->device_copies[i]->version > data->device_copies[valid_copy]->version) ) {
@@ -493,63 +483,10 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
             }
             transfer_required = 1;
         }
-        break;
-
-    case PARSEC_DATA_COHERENCY_EXCLUSIVE:
-#if defined(PARSEC_DEBUG_PARANOID)
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            assert( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state );
-        }
-#endif  /* defined(PARSEC_DEBUG_PARANOID) */
-        break;
-
-    case PARSEC_DATA_COHERENCY_OWNED:
-        assert( device == data->owner_device ); /* memory is owned, better be me otherwise 2 writers: wrong JDF */
-#if defined(PARSEC_DEBUG_PARANOID)
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            assert( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state
-                 || PARSEC_DATA_COHERENCY_SHARED == data->device_copies[i]->coherency_state );
-            assert( copy->version >= data->device_copies[i]->version );
-        }
-#endif  /* defined(PARSEC_DEBUG_PARANOID) */
-        break;
     }
 
-    if( PARSEC_FLOW_ACCESS_READ & access_mode ) {
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-            if( PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state
-             && !(PARSEC_FLOW_ACCESS_WRITE & access_mode) ) {
-                 if( data->device_copies[i]->version < copy->version ) {
-                     data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-                 }
-                 data->owner_device = -1;
-            }
-            if( PARSEC_DATA_COHERENCY_EXCLUSIVE == data->device_copies[i]->coherency_state ) {
-                assert(data->device_copies[i]->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER);
-                data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-            }
-        }
-    }
-    else transfer_required = 0; /* finally we'll just overwrite w/o read */
-
-    if( PARSEC_FLOW_ACCESS_WRITE & access_mode ) {
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-            /* A copy being filled is invalid and was skipped above. One that
-             * still holds its value and is marked under transfer is at one end
-             * of a write-back to the host: the device copy it reads, or the host
-             * copy it overwrites with an older version. Demoting it to shared
-             * is harmless (the host copy already is): the write-back completion
-             * marks both ends shared with the version that reached the host,
-             * which is older than the one the new owner is about to write.
-             */
-            data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-        }
+    if( !(PARSEC_FLOW_ACCESS_READ & access_mode) ) {
+        transfer_required = 0; /* finally we'll just overwrite w/o read */
     }
 
   bookkeeping:
@@ -570,13 +507,13 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
     assert( -1 != valid_copy );
     /* transfer is required, mark the destination copy invalid until
      * end_transfer_ownership removes the UNDER_TRANSFER flag. */
-    copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+    parsec_data_copy_invalidate(copy);
     return valid_copy;
 }
 
 void parsec_data_copy_dump(parsec_data_copy_t* copy)
 {
-    char *transfer = "---", flags[] = "-----", *coherency = "undef";
+    char *transfer = "---", flags[] = "-----";
     switch(copy->data_transfer_status) {
         case PARSEC_DATA_STATUS_NOT_TRANSFER: transfer = "no"; break;
         case PARSEC_DATA_STATUS_UNDER_TRANSFER: transfer = "yes"; break;
@@ -588,15 +525,11 @@ void parsec_data_copy_dump(parsec_data_copy_t* copy)
     if (copy->flags & PARSEC_DATA_FLAG_PARSEC_MANAGED) flags[3] = 'M';
     if (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) flags[4] = 'O';
 
-    if( PARSEC_DATA_COHERENCY_INVALID   == copy->coherency_state ) coherency = "invalid";
-    if( PARSEC_DATA_COHERENCY_OWNED     == copy->coherency_state ) coherency = "owned";
-    if( PARSEC_DATA_COHERENCY_EXCLUSIVE == copy->coherency_state ) coherency = "exclusive";
-    if( PARSEC_DATA_COHERENCY_SHARED    == copy->coherency_state ) coherency = "shared";
 
-    parsec_debug_verbose(0, 0, "%s  [%d]: copy %p [ref %d] coherency %s readers %d version %u transit %s flags %s\n"
+    parsec_debug_verbose(0, 0, "%s  [%d]: copy %p [ref %d] %s readers %d version %u transit %s flags %s\n"
                                "          older %p orig %p [%llx] arena %p dev_priv %p\n",
                          ((NULL != copy->original) && (copy->original->owner_device == copy->device_index)) ? "*" : " ",
-                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, coherency, copy->readers, copy->version, transfer, flags,
+                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, copy->valid ? "valid" : "invalid", copy->readers, copy->version, transfer, flags,
                          (void *)copy->older, (void *)copy->original,
                          (NULL != copy->original) ? (unsigned long)copy->original->key : (unsigned long)-1, (void *)copy->arena_chunk, copy->device_private);
 }
@@ -648,7 +581,7 @@ data_create( parsec_data_t **holder, parsec_data_collection_t *desc,
         parsec_data_copy_t* data_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
         data = PARSEC_OBJ_NEW(parsec_data_t);
 
-        data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+        data_copy->valid = 1;
         data_copy->device_private = ptr;
         data_copy->layout.datatype = datatype;
         data_copy->flags = flags;
@@ -708,7 +641,7 @@ parsec_data_create_with_type( parsec_data_collection_t *desc,
     parsec_data_copy_t* data_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
     clone = PARSEC_OBJ_NEW(parsec_data_t);
 
-    data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    data_copy->valid = 1;
     data_copy->device_private = ptr;
     data_copy->layout.datatype = dtt;
 

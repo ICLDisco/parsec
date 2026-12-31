@@ -110,7 +110,7 @@ static void check_on_gpu(const char *name, int k, const parsec_data_copy_t *copy
     (void)parsec_atomic_fetch_inc_int32(&g_gpu);
     /* received there: the host copy made next to it was never filled */
     if( remote && (0 != copy->device_index) &&
-        ((NULL == host) || (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state)) ) {
+        ((NULL == host) || !host->valid) ) {
         (void)parsec_atomic_fetch_inc_int32(&g_direct);
     }
     account(err, remote);
