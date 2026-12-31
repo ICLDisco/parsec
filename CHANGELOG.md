@@ -56,6 +56,9 @@ Unreleased
  - GPU tasks on a matrix with LAPACK storage no longer copy the tiles to and
    from the devices as `mb*nb` contiguous elements, which read and wrote the
    memory of other tiles, or past the end of the matrix.
+ - The tiles of a tiled matrix belong to it even when a submatrix created
+   them (`parsec_tiled_matrix_t::owner`), so they do not refer to the
+   submatrix once it is freed.
 
 
 v5.0.2612 - 2026-12-23

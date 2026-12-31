@@ -131,6 +131,8 @@ typedef struct parsec_tiled_matrix_s {
     parsec_datatype_t packed_bottom_dtt; /**< the tiles of bottom_dtt, right_dtt and corner_dtt stored  */
     parsec_datatype_t packed_right_dtt;  /**< contiguously with a leading dimension of mb, the layout of */
     parsec_datatype_t packed_corner_dtt; /**< their device copies. NULL with their host datatype.        */
+    struct parsec_tiled_matrix_s *owner; /**< the matrix that owns data_map, which a submatrix shares. Its
+                                          *   data are those of the owner, which outlives the submatrix. */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,

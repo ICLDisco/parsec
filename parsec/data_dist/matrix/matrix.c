@@ -98,9 +98,10 @@ parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          int pos,
                          parsec_data_key_t key)
 {
+    parsec_tiled_matrix_t *owner = (NULL != matrix->owner) ? matrix->owner : matrix;
     assert( pos <= matrix->nb_local_tiles );
     parsec_data_t *data = parsec_data_create( matrix->data_map + pos,
-                                              &(matrix->super), key, ptr,
+                                              &(owner->super), key, ptr,
                                               matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
                                               PARSEC_DATA_FLAG_PARSEC_MANAGED);
     /* Every caller sets the same datatype, before it uses the data */
@@ -217,6 +218,7 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
 
     /* Matrix properties */
     tdesc->data_map = NULL;
+    tdesc->owner    = tdesc;
     tdesc->mtype    = mtyp;
     tdesc->storage  = storage;
     tdesc->dtype    = parsec_matrix_type | dtype;
