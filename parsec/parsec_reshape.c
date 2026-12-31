@@ -223,6 +223,7 @@ typedef struct {
     parsec_task_t super;
     parsec_data_move_t move;
     parsec_data_copy_t *refresh;
+    int on_device;  /* try to make the move where the source is */
 } deferred_move_t;
 
 /* Only a worker may start a GPU manager. Retry without waiting for a
@@ -230,6 +231,11 @@ typedef struct {
 static int deferred_move_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 {
     deferred_move_t *deferred = (deferred_move_t *)task;
+    if( deferred->on_device ) {
+        deferred->on_device = 0;
+        if( PARSEC_SUCCESS == parsec_device_reshape(es, &deferred->move) )
+            return PARSEC_HOOK_RETURN_DONE;
+    }
     if( NULL != deferred->refresh ) {
         if( parsec_device_copy_needs_writeback(task->selected_device, deferred->refresh) ) {
             if( PARSEC_SUCCESS != parsec_device_request_writeback(es, deferred->refresh, task, 0) )
@@ -279,7 +285,7 @@ static const parsec_task_class_t deferred_move_class = {
 };
 
 static void defer_move(parsec_execution_stream_t *es, const parsec_data_move_t *move,
-                       parsec_data_copy_t *refresh)
+                       parsec_data_copy_t *refresh, int on_device)
 {
     deferred_move_t *deferred = calloc(1, sizeof(*deferred));
     PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
@@ -289,6 +295,7 @@ static void defer_move(parsec_execution_stream_t *es, const parsec_data_move_t *
     deferred->super.status = PARSEC_TASK_STATUS_HOOK;
     deferred->move = *move;
     deferred->refresh = refresh;
+    deferred->on_device = on_device;
     PARSEC_DATA_COPY_RETAIN(move->source);
     parsec_taskpool_update_runtime_nbtask(move->taskpool, 1);
     __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super, 0);
@@ -299,8 +306,20 @@ int parsec_data_move(parsec_execution_stream_t *es, const parsec_data_move_t *mo
     parsec_data_copy_t *refresh = NULL;
     if( PARSEC_HOOK_RETURN_DONE == try_move(es, move, &refresh) )
         return PARSEC_HOOK_RETURN_DONE;
-    defer_move(es, move, refresh);
+    defer_move(es, move, refresh, 0);
     return PARSEC_HOOK_RETURN_ASYNC;
+}
+
+/* Deferred even from a worker: a reshape is triggered under the lock of its
+ * future, and submitting to a device may make this thread its manager. */
+int parsec_reshape_defer_to_device(parsec_execution_stream_t *es, const parsec_data_move_t *move)
+{
+    if( NULL == move->source->original || !parsec_mca_device_is_gpu(move->source->device_index) ) return 0;
+    /* Leave the move the host path refuses to it */
+    if( move->source->original->short_columns &&
+        layout_outgrows(&move->layout.to, &move->layout.from) ) return 0;
+    defer_move(es, move, NULL, 1);
+    return 1;
 }
 
 /* PTG successors may overwrite src in place. Join only writes that leave
@@ -333,7 +352,7 @@ void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_task_t *producer
         return;
     }
 #endif
-    defer_move(es, &move, refresh);
+    defer_move(es, &move, refresh, 0);
 }
 
 #if !defined(DISTRIBUTED)
@@ -381,6 +400,7 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     const parsec_data_move_t move = { .taskpool = (NULL == task) ? NULL : task->taskpool,
                                       .source = dt->data, .destination = reshape_data,
                                       .layout = *local, .future = (parsec_datacopy_future_t*)future };
+    if( NULL != task && parsec_reshape_defer_to_device(es, &move) ) return;
     (void)parsec_data_move(es, &move);
 }
 

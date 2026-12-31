@@ -570,6 +570,16 @@ typedef struct {
     parsec_datacopy_future_t      *future;          /**< set with the destination, a new copy, once filled */
 } parsec_data_move_t;
 
+/* Make the move of a reshape on the accelerator that holds its source: the
+ * future is set with a copy of the new data there, and its host copy is left
+ * to be written back when somebody needs it. Only a worker may call it, and not
+ * under the lock of the future. Returns PARSEC_ERR_NOT_SUPPORTED when the device
+ * cannot make it, and nothing was changed. */
+int parsec_device_reshape(parsec_execution_stream_t *es, const parsec_data_move_t *move);
+/* Have a worker try the move of a reshape on the device that holds its source.
+ * Returns 0 when the source is not on an accelerator. */
+int parsec_reshape_defer_to_device(parsec_execution_stream_t *es, const parsec_data_move_t *move);
+
 /* Called only where the communication engine may be used. Returns DONE when
  * the value was moved, or ASYNC when the move has to wait for a device to write
  * it back: the source when the engine cannot read it, or the destination tile

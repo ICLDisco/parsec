@@ -293,6 +293,33 @@ An application with its own stage functions decides what its device copies look 
 outs the runtime makes on its own (eviction) use the default function, and so assume the
 layout above.
 
+### Reshaping a value an accelerator holds
+
+The device that holds the value converts it. When a reshape is triggered and its source is a
+device copy, the runtime runs a command of its own on that device: the two layouts are turned
+into runs of contiguous bytes, which the device copies from the source into a copy of the new
+datum on the same device (`parsec_device_reshape`). The reshape is fulfilled with that device
+copy. Its host copy stays invalid until a task or a message needs the value on the host, and
+is then written back like any other device value. Task code and the successors are unchanged.
+
+The device declines, and the communication engine makes the conversion on the host as before,
+when the datatype cannot be listed as runs (or has more than 65536 of them), when both copies
+do not fit in the device pool, when some accelerator cannot read the memory of another, or
+when the MCA parameter `device_reshape` is 0.
+
+The alternative not taken is to convert on the consumer's side, during its stage in. It
+would be wider: it also converts a value that is on the host without making a host copy of
+the result, and it converts directly to the device of the consumer. It also costs more on the
+task path: each task would carry its pending reshapes to stage in, a CPU incarnation would
+need its own way to materialize them, and device selection would need a hint where today the
+owner of the result gives it. We chose the source side to keep the task path free of these
+branches. What this gives up:
+
+- A value on the host that a device reads through another layout is still converted on the
+  host, then staged in.
+- The conversion runs on the device of the source even when the consumers run elsewhere. A
+  CPU consumer pays a write-back of the result, another device a transfer between devices.
+
 ## 8. Taskpool dataflow
 
 The version chain also spans taskpools, in the order they were added: a later taskpool's
@@ -372,12 +399,10 @@ Stage 3 lands in four steps:
 
 1. Write-backs and reshapes are one asynchronous move (`parsec_data_move`). A source the
    communication engine cannot read is first written back by the device that has it ([#920]).
-   Reshaping on the device itself can follow.
 2. LAPACK-storage matrices give boundary tiles their own datatype ([#919]).
 3. The receive rule of section 7 ([#898]).
-4. The device stage in and out convert between layouts. Done for LAPACK-storage tiles
-   (above). A reshape of a value an accelerator holds is still made on the host, by the
-   communication engine.
+4. The devices convert between layouts. Done for the stage in and out of LAPACK-storage
+   tiles, and for the reshape of a value an accelerator holds (both above).
 
 Stage 6 is the largest and hardest to split. Between stages 4 and 6 dependencies still
 carry replica pointers, so an in-place write needs a generation check to catch stale ones.

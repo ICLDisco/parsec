@@ -924,6 +924,9 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
                          es->th_id, dt->data, type_id_src,
                          move.destination, type_id_dst, task_string, future);
 
+    /* A value on an accelerator is converted there. */
+    if( NULL != task && parsec_reshape_defer_to_device(es, &move) ) return;
+
     /* Unless the engine is multithreaded, only the communication thread copies.
      * A call that comes without a task comes from it. */
     if( (es->virtual_process->parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT) || (NULL == task) ) {

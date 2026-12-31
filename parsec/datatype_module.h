@@ -23,6 +23,15 @@
 
 BEGIN_C_DECLS
 
+/** A run of contiguous bytes of one element of a datatype. */
+typedef struct parsec_type_segment_s {
+    ptrdiff_t displacement;  /**< from the start of the element */
+    size_t    length;
+} parsec_type_segment_t;
+
+typedef int (*parsec_datatype_module_segments_fn_t)(parsec_datatype_t type, int max_segments,
+                                                    parsec_type_segment_t **segments,
+                                                    int *nb_segments);
 typedef int (*parsec_datatype_module_size_fn_t)(parsec_datatype_t type,
                                                 int *size);
 typedef int (*parsec_datatype_module_extent_fn_t)(parsec_datatype_t type,
@@ -92,7 +101,19 @@ typedef struct parsec_datatype_module_s {
     parsec_datatype_module_get_name_fn_t             get_name;
     /* Optional, may be NULL: see parsec_type_set_name(). */
     parsec_datatype_module_set_name_fn_t             set_name;
+    /* Optional, may be NULL: see parsec_type_segments(). */
+    parsec_datatype_module_segments_fn_t             segments;
 } parsec_datatype_module_t;
+
+/**
+ * The runs of contiguous bytes of one element of @p type, in the order its
+ * bytes are packed. @p segments is allocated, and the caller frees it.
+ *
+ * @return PARSEC_ERR_NOT_SUPPORTED when the backend cannot tell, or when there
+ *         are more than @p max_segments of them.
+ */
+int parsec_type_segments(parsec_datatype_t type, int max_segments,
+                         parsec_type_segment_t **segments, int *nb_segments);
 
 /**
  * Install the datatype backend used by the public parsec_type_* API.

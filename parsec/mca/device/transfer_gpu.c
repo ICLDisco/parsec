@@ -18,6 +18,11 @@
 #include "parsec/arena.h"
 #include "parsec/utils/output.h"
 #include "parsec/scheduling.h"
+#include "parsec/remote_dep.h"
+#include "parsec/datatype_module.h"
+#include "parsec/class/parsec_future.h"
+#include "parsec/utils/zone_malloc.h"
+#include "parsec/utils/debug.h"
 
 #if !defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) && !defined(PARSEC_HAVE_DEV_HIP_SUPPORT) && !defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
 #error This file should not be included in a non-CUDA/HIP/Level Zero build
@@ -576,4 +581,273 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
     PARSEC_OBJ_RELEASE(gpu_task);
     gpu_device->data_avail_epoch++;
     return nb_reclaimable;
+}
+
+/*
+ * Reshapes of values an accelerator holds.
+ *
+ * The datatypes of a reshape are turned into runs of contiguous bytes, and the
+ * device that holds the source copies them into a new copy of its own, as a
+ * task of the runtime with one input and one output. The new data keeps the
+ * host copy allocated for it, invalid until somebody needs the value there.
+ */
+
+/* Past this many runs, moving the value through the host is faster */
+#define PARSEC_DEVICE_RESHAPE_MAX_RUNS (1 << 16)
+
+typedef struct {
+    size_t source, destination, length;  /* bytes in the device copies */
+} parsec_device_reshape_run_t;
+
+typedef struct {
+    parsec_task_t                task;  /* first: the command is freed through it */
+    parsec_datacopy_future_t    *future;
+    int                          nb_runs;
+    parsec_device_reshape_run_t  runs[];
+} parsec_device_reshape_task_t;
+
+/* A position in the bytes of count elements of a datatype */
+typedef struct {
+    parsec_type_segment_t *segments;
+    int                    nb_segments;
+    ptrdiff_t              extent, displ;
+    uint64_t               count, element;
+    int                    segment;
+    size_t                 consumed;  /* bytes of the segment already walked */
+} parsec_device_reshape_cursor_t;
+
+static int
+parsec_device_reshape_cursor_init(parsec_device_reshape_cursor_t *cursor,
+                                  const parsec_dep_layout_t *layout)
+{
+    ptrdiff_t lower_bound;
+    memset(cursor, 0, sizeof(*cursor));
+    cursor->displ = layout->displ;
+    cursor->count = layout->count;
+    if( PARSEC_DATATYPE_PACKED == layout->datatype ||
+        PARSEC_SUCCESS != parsec_type_extent(layout->datatype, &lower_bound, &cursor->extent) ||
+        PARSEC_SUCCESS != parsec_type_segments(layout->datatype, PARSEC_DEVICE_RESHAPE_MAX_RUNS,
+                                               &cursor->segments, &cursor->nb_segments) ) return 0;
+    return 0 != cursor->nb_segments;
+}
+
+/* The bytes left in the current segment, and where they are. 0 at the end. */
+static size_t
+parsec_device_reshape_cursor_peek(const parsec_device_reshape_cursor_t *cursor, ptrdiff_t *offset)
+{
+    const parsec_type_segment_t *segment;
+    if( cursor->element == cursor->count ) return 0;
+    segment = &cursor->segments[cursor->segment];
+    *offset = cursor->displ + (ptrdiff_t)cursor->element * cursor->extent
+              + segment->displacement + (ptrdiff_t)cursor->consumed;
+    return segment->length - cursor->consumed;
+}
+
+static void
+parsec_device_reshape_cursor_advance(parsec_device_reshape_cursor_t *cursor, size_t length)
+{
+    cursor->consumed += length;
+    if( cursor->consumed < cursor->segments[cursor->segment].length ) return;
+    cursor->consumed = 0;
+    if( ++cursor->segment < cursor->nb_segments ) return;
+    cursor->segment = 0;
+    cursor->element++;
+}
+
+/* Build the command of a reshape, or NULL when the device cannot make it */
+static parsec_device_reshape_task_t *
+parsec_device_reshape_runs(const parsec_dep_type_description_t *layout,
+                           const parsec_data_t *source, size_t destination_span)
+{
+    const parsec_data_strided_t *strided = source->strided;
+    parsec_device_reshape_cursor_t from, to;
+    parsec_device_reshape_task_t *command = NULL, *grown;
+    int capacity = 0, nb_runs = 0, possible;
+
+    possible  = parsec_device_reshape_cursor_init(&from, &layout->from);
+    possible &= parsec_device_reshape_cursor_init(&to, &layout->to);
+    while( possible ) {
+        ptrdiff_t from_offset = 0, to_offset = 0;
+        size_t from_length = parsec_device_reshape_cursor_peek(&from, &from_offset);
+        size_t to_length = parsec_device_reshape_cursor_peek(&to, &to_offset);
+        size_t length = from_length < to_length ? from_length : to_length, device_offset;
+
+        if( 0 == length ) {
+            /* Both layouts have to hold the same number of bytes */
+            possible = (0 == from_length) && (0 == to_length);
+            break;
+        }
+        if( from_offset < 0 || to_offset < 0 ) { possible = 0; break; }
+        device_offset = (size_t)from_offset;
+        if( NULL != strided ) {
+            /* The layout describes the host side of a tile the device holds packed */
+            size_t column = (size_t)from_offset / strided->host_stride;
+            size_t row = (size_t)from_offset - column * strided->host_stride;
+            if( row >= strided->column_bytes || column >= strided->nb_columns ) { possible = 0; break; }
+            if( length > strided->column_bytes - row ) length = strided->column_bytes - row;
+            device_offset = column * strided->device_stride + row;
+        }
+        if( device_offset + length > source->span || (size_t)to_offset + length > destination_span ) {
+            possible = 0;
+            break;
+        }
+        if( nb_runs > 0 && command->runs[nb_runs-1].source + command->runs[nb_runs-1].length == device_offset &&
+            command->runs[nb_runs-1].destination + command->runs[nb_runs-1].length == (size_t)to_offset ) {
+            command->runs[nb_runs-1].length += length;
+        } else {
+            if( nb_runs == capacity ) {
+                capacity = (0 == capacity) ? 64 : 2 * capacity;
+                grown = (capacity > PARSEC_DEVICE_RESHAPE_MAX_RUNS) ? NULL :
+                    realloc(command, sizeof(*command) + capacity * sizeof(command->runs[0]));
+                if( NULL == grown ) { possible = 0; break; }
+                command = grown;
+            }
+            command->runs[nb_runs].source      = device_offset;
+            command->runs[nb_runs].destination = (size_t)to_offset;
+            command->runs[nb_runs].length      = length;
+            nb_runs++;
+        }
+        parsec_device_reshape_cursor_advance(&from, length);
+        parsec_device_reshape_cursor_advance(&to, length);
+    }
+    free(from.segments);
+    free(to.segments);
+    if( !possible || 0 == nb_runs ) {
+        free(command);
+        return NULL;
+    }
+    command->nb_runs = nb_runs;
+    return command;
+}
+
+static int
+parsec_device_reshape_submit(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
+                             parsec_gpu_exec_stream_t *gpu_stream)
+{
+    const parsec_device_reshape_task_t *command = (parsec_device_reshape_task_t*)gpu_task->ec;
+    char *source = (char*)gpu_task->ec->data[0].data_out->device_private;
+    char *destination = (char*)gpu_task->ec->data[1].data_out->device_private;
+    void *sources[64], *destinations[64];
+    size_t sizes[64];
+    parsec_device_transfer_direction_t directions[64];
+    int nb_items = 0;
+
+    for( int i = 0; i < command->nb_runs; i++ ) {
+        sources[nb_items]      = source + command->runs[i].source;
+        destinations[nb_items] = destination + command->runs[i].destination;
+        sizes[nb_items]        = command->runs[i].length;
+        directions[nb_items]   = parsec_device_gpu_transfer_direction_d2d;
+        if( (++nb_items < 64) && (i + 1 < command->nb_runs) ) continue;
+        if( PARSEC_SUCCESS != gpu_device->memcpy_multi_async(gpu_device, gpu_stream, destinations,
+                                                             sources, sizes, directions, nb_items) )
+            return PARSEC_HOOK_RETURN_ERROR;
+        nb_items = 0;
+    }
+    return PARSEC_HOOK_RETURN_DONE;
+}
+
+static parsec_flow_t parsec_device_reshape_source_flow = {
+    .name = "SOURCE", .flow_flags = PARSEC_FLOW_ACCESS_READ, .flow_index = 0,
+};
+static parsec_flow_t parsec_device_reshape_destination_flow = {
+    .name = "DESTINATION", .flow_flags = PARSEC_FLOW_ACCESS_WRITE, .flow_index = 1,
+};
+
+/* Like the other commands of the runtime, not a class of the taskpool */
+static const parsec_task_class_t parsec_device_reshape_tc = {
+    .name = "DEVICE RESHAPE",
+    .task_class_id = UINT8_MAX,
+    .nb_flows = 2,
+    .in = { &parsec_device_reshape_source_flow, &parsec_device_reshape_destination_flow, NULL },
+};
+
+int parsec_device_reshape(parsec_execution_stream_t *es, const parsec_data_move_t *move)
+{
+    parsec_data_copy_t *source = move->source, *destination = move->destination;
+    parsec_data_t *data = source->original;
+    parsec_device_gpu_module_t *gpu_device;
+    parsec_device_reshape_task_t *command;
+    parsec_gpu_task_t *gpu_task;
+    const zone_malloc_t *pool;
+    int holds_value;
+
+    /* The result exists only on this device: every other one has to reach it */
+    if( !parsec_device_reshape_enabled || parsec_device_peer_mesh_incomplete || NULL == data ||
+        !parsec_mca_device_is_gpu(source->device_index) ) return PARSEC_ERR_NOT_SUPPORTED;
+    gpu_device = (parsec_device_gpu_module_t*)parsec_mca_device_get(source->device_index);
+    parsec_atomic_lock(&data->lock);
+    holds_value = (data->device_copies[source->device_index] == source) &&
+                  !parsec_data_copy_is_placeholder(source) &&
+                  (PARSEC_DATA_COHERENCY_INVALID != source->coherency_state);
+    parsec_atomic_unlock(&data->lock);
+    if( !holds_value ) return PARSEC_ERR_NOT_SUPPORTED;
+    pool = gpu_device->memory;
+    if( (data->span + destination->original->span) / pool->unit_size + 2 > (size_t)pool->max_segment )
+        return PARSEC_ERR_NOT_SUPPORTED;
+    command = parsec_device_reshape_runs(&move->layout, data, destination->original->span);
+    if( NULL == command ) return PARSEC_ERR_NOT_SUPPORTED;
+
+    memset(&command->task, 0, sizeof(command->task));
+    PARSEC_OBJ_CONSTRUCT(&command->task, parsec_task_t);
+    command->task.task_class   = &parsec_device_reshape_tc;
+    command->task.taskpool     = move->taskpool;
+    command->task.priority     = INT32_MAX;
+    command->task.selected_chore = -1;
+    command->future            = move->future;
+    /* The command holds the source, and takes over the reference the caller of a
+     * move holds on the destination, which a future would otherwise inherit. */
+    PARSEC_DATA_COPY_RETAIN(source);
+    command->task.data[0].data_in = source;
+    command->task.data[1].data_in = destination;
+
+    gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
+    gpu_task->task_type = PARSEC_GPU_TASK_TYPE_RESHAPE;
+    gpu_task->ec        = &command->task;
+    gpu_task->priority  = INT32_MAX;
+    gpu_task->submit    = parsec_device_reshape_submit;
+    gpu_task->stage_in  = parsec_default_gpu_stage_in;
+    gpu_task->stage_out = parsec_default_gpu_stage_out;
+    gpu_task->nb_flows  = 2;
+    gpu_task->flow_info[0].flow      = &parsec_device_reshape_source_flow;
+    gpu_task->flow_info[0].flow_span = data->span;
+    gpu_task->flow_info[1].flow      = &parsec_device_reshape_destination_flow;
+    gpu_task->flow_info[1].flow_span = destination->original->span;
+#if defined(PARSEC_PROF_TRACE)
+    gpu_task->prof_exec_state = PARSEC_GPU_TASK_PROF_EXEC_DISABLED;
+#endif
+
+    parsec_taskpool_update_runtime_nbtask(move->taskpool, 1);
+    if( PARSEC_HOOK_RETURN_ASYNC != parsec_device_kernel_scheduler(&gpu_device->super, es, gpu_task) )
+        parsec_fatal("Unable to reshape data %p on device %s", (void*)data, gpu_device->super.name);
+    return PARSEC_SUCCESS;
+}
+
+void parsec_device_reshape_complete(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task)
+{
+    parsec_device_reshape_task_t *command = (parsec_device_reshape_task_t*)gpu_task->ec;
+    parsec_data_copy_t *source = command->task.data[0].data_in;
+    parsec_data_copy_t *host = command->task.data[1].data_in;
+    parsec_data_copy_t *result = command->task.data[1].data_out;
+    parsec_taskpool_t *taskpool = command->task.taskpool;
+    parsec_data_t *data = result->original;
+
+    (void)gpu_device;
+    parsec_atomic_lock(&data->lock);
+    /* The value of the source in another layout, held by this device only */
+    parsec_data_copy_take_version(result, source, 0);
+    result->layout = host->layout;
+    host->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+    data->short_columns = source->original->short_columns;
+    parsec_atomic_unlock(&data->lock);
+
+    /* The future holds the copy on the device. Retain it before giving back the
+     * host copy, whose release must still find the new data in use. */
+    PARSEC_DATA_COPY_RETAIN(result);
+    PARSEC_DATA_COPY_RELEASE(command->task.data[0].data_in);
+    PARSEC_DATA_COPY_RELEASE(command->task.data[1].data_in);
+    parsec_future_set(command->future, result);
+
+    free(command);
+    gpu_task->ec = NULL;
+    parsec_taskpool_update_runtime_nbtask(taskpool, -1);
 }

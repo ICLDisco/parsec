@@ -9,6 +9,7 @@
 #include "parsec/datatype_module.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #if !defined(PARSEC_HAVE_MPI)
 #error __FILE__ should only be used when MPI support is enabled.
@@ -240,6 +241,166 @@ comm_mpi_datatype_contiguous_in_order(parsec_datatype_t dtt)
     return comm_mpi_datatype_element_in_order(dtt, 0) ? PARSEC_SUCCESS : PARSEC_ERROR;
 }
 
+/* A growable list of segments, merging the ones that touch */
+typedef struct {
+    parsec_type_segment_t *segments;
+    int nb_segments, capacity, max_segments;
+} comm_mpi_segments_t;
+
+static int
+comm_mpi_segments_add(comm_mpi_segments_t *list, ptrdiff_t displacement, size_t length)
+{
+    if( 0 == length ) return PARSEC_SUCCESS;
+    if( list->nb_segments > 0 ) {
+        parsec_type_segment_t *last = &list->segments[list->nb_segments - 1];
+        if( last->displacement + (ptrdiff_t)last->length == displacement ) {
+            last->length += length;
+            return PARSEC_SUCCESS;
+        }
+    }
+    if( list->nb_segments == list->capacity ) {
+        int capacity = (0 == list->capacity) ? 16 : 2 * list->capacity;
+        parsec_type_segment_t *grown;
+        if( list->nb_segments >= list->max_segments ) return PARSEC_ERR_NOT_SUPPORTED;
+        if( capacity > list->max_segments ) capacity = list->max_segments;
+        grown = realloc(list->segments, (size_t)capacity * sizeof(parsec_type_segment_t));
+        if( NULL == grown ) return PARSEC_ERR_OUT_OF_RESOURCE;
+        list->segments = grown;
+        list->capacity = capacity;
+    }
+    list->segments[list->nb_segments].displacement = displacement;
+    list->segments[list->nb_segments].length       = length;
+    list->nb_segments++;
+    return PARSEC_SUCCESS;
+}
+
+/* Append count elements made of the segments of element, one extent apart */
+static int
+comm_mpi_segments_repeat(comm_mpi_segments_t *list, const comm_mpi_segments_t *element,
+                         ptrdiff_t extent, int count, ptrdiff_t base)
+{
+    for( int item = 0; item < count; item++ ) {
+        for( int index = 0; index < element->nb_segments; index++ ) {
+            int rc = comm_mpi_segments_add(list, base + item * extent + element->segments[index].displacement,
+                                           element->segments[index].length);
+            if( PARSEC_SUCCESS != rc ) return rc;
+        }
+    }
+    return PARSEC_SUCCESS;
+}
+
+/**
+ * Append the segments of one element of dtt, placed at base, by decoding how
+ * the type was built (MPI has no other way to ask).
+ */
+static int
+comm_mpi_datatype_flatten(MPI_Datatype dtt, comm_mpi_segments_t *list, ptrdiff_t base, int depth)
+{
+    int ni, na, nd, combiner, rc = PARSEC_ERR_NOT_SUPPORTED;
+    int *ints = NULL;
+    MPI_Aint *addrs = NULL, lb, extent;
+    MPI_Datatype *types = NULL;
+    comm_mpi_segments_t child = { .max_segments = list->max_segments };
+
+    if( MPI_DATATYPE_NULL == dtt || depth > 16 ) return rc;
+    if( MPI_SUCCESS != MPI_Type_get_envelope(dtt, &ni, &na, &nd, &combiner) ) return rc;
+    if( MPI_COMBINER_NAMED == combiner ) {
+        int size;
+        /* Some predefined pair types (MPI_SHORT_INT) have holes. */
+        if( MPI_SUCCESS != MPI_Type_size(dtt, &size) ||
+            MPI_SUCCESS != MPI_Type_get_true_extent(dtt, &lb, &extent) ||
+            0 != lb || (MPI_Aint)size != extent ) return rc;
+        return comm_mpi_segments_add(list, base, (size_t)size);
+    }
+
+    ints  = malloc((size_t)(ni + 1) * sizeof(int));
+    addrs = malloc((size_t)(na + 1) * sizeof(MPI_Aint));
+    types = malloc((size_t)(nd + 1) * sizeof(MPI_Datatype));
+    if( NULL == ints || NULL == addrs || NULL == types ||
+        MPI_SUCCESS != MPI_Type_get_contents(dtt, ni, na, nd, ints, addrs, types) ) goto done;
+
+    if( MPI_COMBINER_STRUCT == combiner ) {
+        rc = PARSEC_SUCCESS;
+        for( int member = 0; (PARSEC_SUCCESS == rc) && (member < ints[0]); member++ ) {
+            child.nb_segments = 0;
+            rc = comm_mpi_datatype_flatten(types[member], &child, 0, depth + 1);
+            if( PARSEC_SUCCESS != rc ) break;
+            if( MPI_SUCCESS != MPI_Type_get_extent(types[member], &lb, &extent) ) rc = PARSEC_ERROR;
+            else rc = comm_mpi_segments_repeat(list, &child, extent, ints[1 + member], base + addrs[member]);
+        }
+    } else if( 1 == nd ) {
+        rc = comm_mpi_datatype_flatten(types[0], &child, 0, depth + 1);
+        if( (PARSEC_SUCCESS == rc) && (MPI_SUCCESS != MPI_Type_get_extent(types[0], &lb, &extent)) )
+            rc = PARSEC_ERROR;
+        if( PARSEC_SUCCESS == rc ) {
+            switch( combiner ) {
+            case MPI_COMBINER_DUP:
+            case MPI_COMBINER_RESIZED:     /* the data stays where it was */
+                rc = comm_mpi_segments_repeat(list, &child, extent, 1, base);
+                break;
+            case MPI_COMBINER_CONTIGUOUS:  /* ints: count */
+                rc = comm_mpi_segments_repeat(list, &child, extent, ints[0], base);
+                break;
+            case MPI_COMBINER_VECTOR:      /* ints: count, blocklength, stride in elements */
+            case MPI_COMBINER_HVECTOR: {   /* ints: count, blocklength; addrs: stride in bytes */
+                ptrdiff_t stride = (MPI_COMBINER_VECTOR == combiner) ? ints[2] * extent : addrs[0];
+                for( int block = 0; (PARSEC_SUCCESS == rc) && (block < ints[0]); block++ )
+                    rc = comm_mpi_segments_repeat(list, &child, extent, ints[1], base + block * stride);
+                break;
+            }
+            case MPI_COMBINER_INDEXED:     /* ints: count, blocklengths, displacements in elements */
+            case MPI_COMBINER_HINDEXED:    /* ints: count, blocklengths; addrs: displacements */
+                for( int block = 0; (PARSEC_SUCCESS == rc) && (block < ints[0]); block++ ) {
+                    ptrdiff_t displ = (MPI_COMBINER_INDEXED == combiner) ? ints[1 + ints[0] + block] * extent
+                                                                          : addrs[block];
+                    rc = comm_mpi_segments_repeat(list, &child, extent, ints[1 + block], base + displ);
+                }
+                break;
+            case MPI_COMBINER_INDEXED_BLOCK:  /* ints: count, blocklength, displacements in elements */
+            case MPI_COMBINER_HINDEXED_BLOCK: /* ints: count, blocklength; addrs: displacements */
+                for( int block = 0; (PARSEC_SUCCESS == rc) && (block < ints[0]); block++ ) {
+                    ptrdiff_t displ = (MPI_COMBINER_INDEXED_BLOCK == combiner) ? ints[2 + block] * extent
+                                                                                : addrs[block];
+                    rc = comm_mpi_segments_repeat(list, &child, extent, ints[1], base + displ);
+                }
+                break;
+            default:
+                rc = PARSEC_ERR_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    /* get_contents hands back new handles for derived types; free those. */
+    for( int index = 0; index < nd; index++ ) {
+        int child_ni, child_na, child_nd, child_combiner;
+        if( (MPI_SUCCESS == MPI_Type_get_envelope(types[index], &child_ni, &child_na, &child_nd, &child_combiner)) &&
+            (MPI_COMBINER_NAMED != child_combiner) ) {
+            MPI_Type_free(&types[index]);
+        }
+    }
+  done:
+    free(child.segments);
+    free(types);
+    free(addrs);
+    free(ints);
+    return rc;
+}
+
+static int
+comm_mpi_datatype_segments(parsec_datatype_t dtt, int max_segments,
+                           parsec_type_segment_t **segments, int *nb_segments)
+{
+    comm_mpi_segments_t list = { .max_segments = max_segments };
+    int rc = comm_mpi_datatype_flatten(dtt, &list, 0, 0);
+    if( PARSEC_SUCCESS != rc ) {
+        free(list.segments);
+        return rc;
+    }
+    *segments = list.segments;
+    *nb_segments = list.nb_segments;
+    return PARSEC_SUCCESS;
+}
+
 static int
 comm_mpi_datatype_get_name(parsec_datatype_t type, char *name, size_t size)
 {
@@ -280,4 +441,5 @@ const parsec_datatype_module_t parsec_comm_mpi_datatype_module = {
     .true_extent          = comm_mpi_datatype_true_extent,
     .get_name             = comm_mpi_datatype_get_name,
     .set_name             = comm_mpi_datatype_set_name,
+    .segments             = comm_mpi_datatype_segments,
 };

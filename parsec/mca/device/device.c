@@ -14,6 +14,7 @@
 #include "parsec/execution_stream.h"
 #include "parsec/utils/argv.h"
 #include "parsec/parsec_internal.h"
+#include "parsec/remote_dep.h"
 
 #include <stdlib.h>
 #include <time.h>
@@ -72,6 +73,7 @@ static int parsec_device_load_balance_allow_cpu = 0;
 int parsec_device_skip_empty_events = 1;
 int parsec_device_default_chore_flags = PARSEC_CHORE_FLAG_NONE;
 int parsec_device_peer_mesh_incomplete = 0;
+int parsec_device_reshape_enabled = 1;
 
 int parsec_device_host_copy_take_reader(parsec_data_copy_t *copy)
 {
@@ -114,6 +116,7 @@ parsec_data_copy_t *parsec_device_closest_copy(const parsec_device_module_t *rea
 int parsec_device_request_writeback(parsec_execution_stream_t *es, parsec_data_copy_t *copy, const parsec_task_t *reader, int reader_flow) { (void)es; (void)copy; (void)reader; (void)reader_flow; return PARSEC_SUCCESS; }
 int parsec_device_copy_out_of_reach_of_comm(const parsec_data_copy_t *copy) { (void)copy; return 0; }
 int parsec_device_request_writeback_notify(parsec_execution_stream_t *es, parsec_data_copy_t *copy, const parsec_task_t *reader, int reader_flow, parsec_device_writeback_callback_t *callback, void *cookie) { (void)es; (void)copy; (void)reader; (void)reader_flow; (void)callback; (void)cookie; return 1; }
+int parsec_device_reshape(parsec_execution_stream_t *es, const parsec_data_move_t *move) { (void)es; (void)move; return PARSEC_ERR_NOT_SUPPORTED; }
 #endif
 #if defined(PARSEC_DEBUG) || defined(PARSEC_DEBUG_NOISIER)
 int parsec_device_inject_disable = 0;
@@ -474,6 +477,11 @@ int parsec_mca_device_init(parsec_context_t* context)
     (void)parsec_mca_param_reg_int_name("device", "load_balance_skew",
                                         "Allow load balancing to skew by x%% to favor data reuse",
                                         false, false, parsec_device_load_balance_skew, NULL);
+    (void)parsec_mca_param_reg_int_name("device", "reshape",
+                                        "Reshape a value an accelerator holds on that accelerator "
+                                        "(enabled), or bring it to the host first",
+                                        false, false, parsec_device_reshape_enabled,
+                                        &parsec_device_reshape_enabled);
     (void)parsec_mca_param_reg_int_name("device", "skip_empty_events",
                                         "Skip recording events on input and output streams "
                                         "that are not strictly necessary (enabled)",

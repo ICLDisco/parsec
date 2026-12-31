@@ -159,13 +159,16 @@ if(PARSEC_HAVE_CUDA)
   endif()
   if(TARGET gpu_reshape)
     parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1)
-    # The engine does not read device memory: a value only the device holds is written back first.
-    parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu:through_host ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1 --mca runtime_comm_use_device_types ^gpu)
+    # The host path of a reshape, instead of the device holding the value: the engine reads the
+    # device memory, or, when it cannot, the value is written back first.
+    parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu:engine ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1 --mca device_reshape 0)
+    parsec_addtest_cmd(runtime/cuda/gpu_reshape:gpu:through_host ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_reshape --mca device_cuda_enabled 1 --mca device_reshape 0 --mca runtime_comm_use_device_types ^gpu)
   endif()
   if(TARGET gpu_lapack)
     parsec_addtest_cmd(runtime/cuda/gpu_lapack:gpu ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_lapack --mca device_cuda_enabled 1)
     # Two GPUs, each with room for few tiles: the tiles move between them and are evicted.
     parsec_addtest_cmd(runtime/cuda/gpu_lapack:gpu:capped ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_lapack --mca device_cuda_enabled 2 --mca device_cuda_memory_number_of_blocks 4)
+    parsec_addtest_cmd(runtime/cuda/gpu_lapack:gpu:through_host ${SHM_TEST_CMD_LIST} ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_lapack --mca device_cuda_enabled 1 --mca device_reshape 0)
     if(MPI_C_FOUND)
       # Each tile is also read by the rank that owns the next tile row.
       parsec_addtest_cmd(runtime/cuda/gpu_lapack:mp:gpu ${MPI_TEST_CMD_LIST} 2 ${CTEST_CUDA_LAUNCHER_OPTIONS} runtime/cuda/gpu_lapack --mca device_cuda_enabled 1)

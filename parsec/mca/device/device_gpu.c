@@ -703,6 +703,9 @@ char *parsec_device_describe_gpu_task( char *tmp, size_t len, parsec_gpu_task_t 
         case PARSEC_GPU_TASK_TYPE_D2HTRANSFER:
             snprintf(tmp, len, "Device to Host Transfer");
             return tmp;
+        case PARSEC_GPU_TASK_TYPE_RESHAPE:
+            snprintf(tmp, len, "Reshape of data copy %p", gpu_task->ec->data[0].data_in);
+            return tmp;
         case PARSEC_GPU_TASK_TYPE_WRITEBACK:
             snprintf(tmp, len, "Request to write data copy %p back to the host", gpu_task->ec->data[0].data_in);
             return tmp;
@@ -7179,7 +7182,8 @@ parsec_device_kernel_scheduler_impl( parsec_device_module_t *module,
 #if defined(PARSEC_PROF_TRACE) && defined(PARSEC_PROF_PINS)
     /* A write-back is not a handoff of the task that requested it. */
     if( PARSEC_GPU_TASK_TYPE_WRITEBACK != gpu_task->task_type &&
-        PARSEC_GPU_TASK_TYPE_PREFETCH != gpu_task->task_type )
+        PARSEC_GPU_TASK_TYPE_PREFETCH != gpu_task->task_type &&
+        PARSEC_GPU_TASK_TYPE_RESHAPE != gpu_task->task_type )
         parsec_profile_exec_end(es->es_profile, PARSEC_HOOK_RETURN_ASYNC, PARSEC_PROFILING_EVENT_RESCHEDULED);
 #endif
 
@@ -7600,6 +7604,10 @@ parsec_device_kernel_scheduler_impl( parsec_device_module_t *module,
             PARSEC_DATA_COPY_RELEASE(iter->ec->data[0].data_out);
             free( iter->ec );
             iter->ec = NULL;
+        } else if (iter->task_type == PARSEC_GPU_TASK_TYPE_RESHAPE) {
+            parsec_device_kernel_epilog( gpu_device, iter );
+            parsec_device_task_drop_held_data_out(iter);
+            parsec_device_reshape_complete( gpu_device, iter );
         } else {
             parsec_device_kernel_epilog( gpu_device, iter );
             if( shift_completed_task(iter) ) {
