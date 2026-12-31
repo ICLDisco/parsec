@@ -17,6 +17,22 @@ Unreleased
    `PROF_TRACE`). `find_package(PaRSEC REQUIRED COMPONENTS CUDA)` fails if
    PaRSEC was built without CUDA; with `OPTIONAL_COMPONENTS`, test
    `PaRSEC_<component>_FOUND`.
+ - GPU: a data collection can provide `parsec_data_copy_ops_t` through
+   `parsec_data_collection_t::copy_ops`, a function the default stage in and
+   stage out call to move its data between the host and a device, and the
+   datatype of the device copies the runtime allocates. The tiled matrices
+   with LAPACK storage use it to move only the rows and columns of a tile
+   (`cudaMemcpy2DAsync` on CUDA devices) into contiguous device copies
+   (`parsec_tiled_matrix_t::packed_dtt`).
+ - Tiled matrices with LAPACK storage give the host copies of the tiles on
+   their last tile row and column a datatype covering only the rows and
+   columns of the tile, returned by `parsec_tiled_matrix_tile_datatype()`,
+   instead of `default_dtt`.
+ - Their device copies get the same rows and columns, contiguous with a
+   leading dimension of mb, returned by `parsec_tiled_matrix_device_datatype()`
+   (`packed_dtt`, `packed_bottom_dtt`, `packed_right_dtt`, `packed_corner_dtt`),
+   instead of a full mb-by-nb `packed_dtt`. A device copy sent to another
+   process now carries as many elements as its host copy.
 
 ### Changed
 
@@ -37,6 +53,12 @@ Unreleased
    than 1x1 had processes writing past their storage.
  - The debug checks of the vector collections' `data_of` and `vpid_of` no
    longer fail for a vector that starts past its first segment.
+ - GPU tasks on a matrix with LAPACK storage no longer copy the tiles to and
+   from the devices as `mb*nb` contiguous elements, which read and wrote the
+   memory of other tiles, or past the end of the matrix.
+ - The tiles of a tiled matrix belong to it even when a submatrix created
+   them (`parsec_tiled_matrix_t::owner`), so they do not refer to the
+   submatrix once it is freed.
 
 
 v5.0.2612 - 2026-12-23

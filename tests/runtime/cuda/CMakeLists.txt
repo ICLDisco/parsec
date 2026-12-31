@@ -141,6 +141,12 @@ if(PARSEC_HAVE_CUDA)
   target_ptg_sources(user_gpu_copy PRIVATE "user_gpu_copy.jdf")
   target_link_libraries(user_gpu_copy PRIVATE CUDA::cudart)
 
+  # GPU tasks on matrices with LAPACK storage, through the default stage in and out
+  parsec_addtest_executable(C lapack_copy)
+  target_include_directories(lapack_copy PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)
+  target_ptg_sources(lapack_copy PRIVATE "lapack_copy.jdf")
+  target_link_libraries(lapack_copy PRIVATE tests_runtime_common CUDA::cudart)
+
   # A reshape of data that sits on an accelerator
   parsec_addtest_executable(C gpu_reshape)
   target_include_directories(gpu_reshape PRIVATE $<$<NOT:${PARSEC_BUILD_INPLACE}>:${CMAKE_CURRENT_SOURCE_DIR}>)

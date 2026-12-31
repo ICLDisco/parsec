@@ -98,6 +98,9 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
                                               -1/*resized*/, &extent)){
         parsec_fatal("Unable to create a datatype for the data collection.");
     }
+    parsec_tiled_matrix_define_edge_datatypes(tdesc,
+                                              (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb),
+                                              (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb));
 }
 
 void parsec_matrix_block_cyclic_init(parsec_matrix_block_cyclic_t * dc,

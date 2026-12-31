@@ -16,6 +16,7 @@ BEGIN_C_DECLS
 
 struct parsec_device_module_s;
 struct parsec_device_memory_entry_s;
+struct parsec_data_copy_ops_s;
 
 /* Availability of the explicit data collection memory registration API. */
 #define PARSEC_HAVE_DC_MEMORY_REGISTRATION 1
@@ -69,6 +70,12 @@ struct parsec_data_collection_s {
     char      *key;
 
     parsec_datatype_t       default_dtt; /**< default datatype for the datacopies of this data collection*/
+
+    /* How the devices move the data of this collection, NULL for the default
+     * contiguous copies (see parsec_data_copy_ops_t in mca/device/device_gpu.h).
+     * Consulted through the data, so it applies to the data created by this
+     * collection, not to the copies of their values held by other data. */
+    const struct parsec_data_copy_ops_s *copy_ops;
 };
 
 /**
