@@ -10,6 +10,8 @@
 #include "parsec/runtime.h"
 #include "parsec/sys/atomic.h"
 #include "parsec/class/parsec_hash_table.h"
+#include <assert.h>
+#include <stdint.h>
 
 /** @defgroup parsec_internal_datarepo Data Repositories
  *  @ingroup parsec_internal
@@ -21,6 +23,9 @@
 
 typedef struct data_repo_entry_s data_repo_entry_t;
 typedef struct data_repo_head_s  data_repo_head_t;
+
+struct parsec_data_copy_s;
+struct parsec_datacopy_future_t;
 
 /**
  * Hash table:
@@ -71,6 +76,29 @@ typedef struct data_repo_head_s  data_repo_head_t;
 
 #define PARSEC_DEFAULT_DATAREPO_HASH_LENGTH 4096
 
+/*
+ * A slot of an entry, data[flow], holds either a copy or a promise of one, a
+ * datacopy future, told apart by the low bit of the pointer. Whoever stores a
+ * copy takes a reference for each task that will take the copy out.
+ */
+static inline int parsec_repo_slot_is_promise(const struct parsec_data_copy_s *slot)
+{
+    return (int)((uintptr_t)slot & 1);
+}
+
+static inline struct parsec_data_copy_s *
+parsec_repo_slot_of_promise(struct parsec_datacopy_future_t *promise)
+{
+    return (struct parsec_data_copy_s*)((uintptr_t)promise | 1);
+}
+
+static inline struct parsec_datacopy_future_t *
+parsec_repo_slot_promise(const struct parsec_data_copy_s *slot)
+{
+    assert(parsec_repo_slot_is_promise(slot));
+    return (struct parsec_datacopy_future_t*)((uintptr_t)slot - 1);
+}
+
 struct data_repo_entry_s {
     parsec_list_item_t         data_repo_next_item;
     parsec_thread_mempool_t   *data_repo_mempool_owner;
@@ -82,8 +110,32 @@ struct data_repo_entry_s {
 #if defined(PARSEC_SIM)
     int                        sim_exec_date;
 #endif
+#if defined(PARSEC_DEBUG_PARANOID)
+    volatile int32_t           refs_handed;  /**< references taken for the copies held in data[] */
+    volatile int32_t           refs_taken;   /**< references the successors took out */
+#endif
     struct parsec_data_copy_s *data[1];
 };
+
+/* Debug builds count the references handed over through the copies of an entry:
+ * every one must have been taken out when the entry is freed. */
+static inline void parsec_repo_entry_refs_handed(data_repo_entry_t *entry, int32_t refs)
+{
+#if defined(PARSEC_DEBUG_PARANOID)
+    (void)parsec_atomic_fetch_add_int32(&entry->refs_handed, refs);
+#else
+    (void)entry; (void)refs;
+#endif
+}
+
+static inline void parsec_repo_entry_ref_taken(data_repo_entry_t *entry)
+{
+#if defined(PARSEC_DEBUG_PARANOID)
+    (void)parsec_atomic_fetch_inc_int32(&entry->refs_taken);
+#else
+    (void)entry;
+#endif
+}
 
 struct data_repo_s {
     parsec_hash_table_t table;

@@ -81,7 +81,7 @@ static void check(const char *name, int k, int remote, const parsec_data_copy_t 
                 name, k, copy->original->span, exact_span);
         err++;
     }
-    if( remote && (copy->dtt != dtt) ) {
+    if( remote && (copy->layout.datatype != dtt) ) {
         /* a received copy holds the datatype its successor receives with */
         fprintf(stderr, "receive_packed_exact: %s(%d) got a copy of another datatype\n", name, k);
         err++;

@@ -123,6 +123,13 @@ typedef struct parsec_tiled_matrix_s {
     int nb_local_tiles; /**< number of tile handled locally */
     int slm;            /**< number of local rows of the submatrix */
     int sln;            /**< number of local columns of the submatrix */
+    parsec_datatype_t boundary_dtt[3]; /**< LAPACK storage: the datatypes of the tiles that own
+                                        *   fewer rows or columns than default_dtt describes,
+                                        *   in the last tile row [0], the last tile column [1]
+                                        *   and both [2]; PARSEC_DATATYPE_NULL when none */
+    struct parsec_data_strided_s *strided[4]; /**< LAPACK storage whose tiles are not contiguous: how to
+                                        *   move a full tile [0] or a boundary one to and from a
+                                        *   device, filled as the tiles are first used */
 } parsec_tiled_matrix_t;
 
 void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc, parsec_matrix_type_t dtyp, parsec_matrix_storage_t storage,

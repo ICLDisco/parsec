@@ -156,7 +156,7 @@ static inline int received_on_gpu(const parsec_data_copy_t *copy)
 {
     const parsec_data_copy_t *host = copy->original->device_copies[0];
     return (0 != copy->device_index) &&
-           ((NULL == host) || (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state));
+           ((NULL == host) || !host->valid);
 }
 
 static inline int rank_of_tile(parsec_matrix_block_cyclic_t *desc, int t)

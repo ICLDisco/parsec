@@ -346,7 +346,7 @@ testing_redistribute_make_device_resident(testing_redistribute_matrix_t *matrix)
 
             if( NULL == gpu_copy ) {
                 gpu_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
-                gpu_copy->dtt = dc->default_dtt;
+                gpu_copy->layout.datatype = dc->default_dtt;
                 gpu_copy->release_cb = testing_redistribute_cuda_release;
                 status = cudaMalloc(&gpu_copy->device_private, data_size);
                 if( cudaSuccess != status ) {

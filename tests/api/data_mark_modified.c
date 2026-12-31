@@ -44,12 +44,12 @@ int main(int argc, char **argv)
 
     /* A host copy shared with a device need not be the owner. */
     tile->owner_device = -1;
-    host->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
+    host->valid = 1;
     for( int i = 1; i <= 2; i++ ) {
         value = i;
         check(PARSEC_SUCCESS == parsec_data_mark_modified(tile, 0), "publish host write");
         check(initial + i == host->version, "one version per application write");
-        check(0 == tile->owner_device && PARSEC_DATA_COHERENCY_OWNED == host->coherency_state,
+        check(0 == tile->owner_device && host->valid,
               "host owns the new version");
     }
     parsec_data_destroy(tile);

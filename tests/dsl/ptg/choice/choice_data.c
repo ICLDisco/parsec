@@ -43,10 +43,10 @@ get_or_create_data(my_datatype_t* dat, uint32_t pos)
         data_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
         data = PARSEC_OBJ_NEW(parsec_data_t);
 
-        data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+        data_copy->valid = 1;
         data_copy->original = data;
         data_copy->device_private = &dat->data[pos];
-        data_copy->dtt = dat->super.default_dtt;
+        data_copy->layout.datatype = dat->super.default_dtt;
 
         data->owner_device = 0;
         data->key = pos;

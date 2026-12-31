@@ -25,16 +25,6 @@ BEGIN_C_DECLS
 typedef uint64_t parsec_data_key_t;
 struct parsec_context_s;
 
-typedef uint8_t parsec_data_coherency_t;
-#define    PARSEC_DATA_COHERENCY_INVALID   ((parsec_data_coherency_t)0x0)
-#define    PARSEC_DATA_COHERENCY_OWNED     ((parsec_data_coherency_t)0x1)
-#define    PARSEC_DATA_COHERENCY_EXCLUSIVE ((parsec_data_coherency_t)0x2)
-#define    PARSEC_DATA_COHERENCY_SHARED    ((parsec_data_coherency_t)0x4)
-
-typedef uint8_t parsec_data_status_t;
-#define    PARSEC_DATA_STATUS_NOT_TRANSFER          ((parsec_data_status_t)0x0)
-#define    PARSEC_DATA_STATUS_UNDER_TRANSFER        ((parsec_data_status_t)0x1)
-#define    PARSEC_DATA_STATUS_COMPLETE_TRANSFER     ((parsec_data_status_t)0x2)
 /**
  * Data copies have three levels of 'ownership':
  * - a data copy can be owned and managed by PaRSEC.
@@ -55,7 +45,6 @@ typedef uint8_t parsec_data_status_t;
  **/
 typedef uint8_t parsec_data_flag_t;
 #define PARSEC_DATA_FLAG_ARENA          ((parsec_data_flag_t)1<<0)
-#define PARSEC_DATA_FLAG_TRANSIT        ((parsec_data_flag_t)1<<1)
 /* Keep a self-contained CPU mirror attached while GPU copies are propagated. */
 #define PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED ((parsec_data_flag_t)1<<2)
 /* The data was destroyed while this copy was still referenced: the copy keeps

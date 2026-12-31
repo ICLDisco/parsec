@@ -75,6 +75,9 @@ typedef struct remote_dep_wire_activate_s {
                                         *   receives the same set, unmodified at every hop, finds its own
                                         *   position in it, and from there the peers it has to forward
                                         *   to. */
+    uint32_t             short_columns_mask; /**< outputs sending a tile with fewer rows than a full
+                                              *   one, which must not be received into a larger
+                                              *   layout */
     parsec_assignment_t  locals[MAX_LOCAL_COUNT];
 } remote_dep_wire_activate_t;
 
@@ -111,16 +114,6 @@ typedef struct remote_dep_wire_get_s {
     uintptr_t                  callback_fn;
     parsec_ce_mem_reg_handle_t remote_memory_handle;
 } remote_dep_wire_get_t;
-
-/**
- * A memory layout: count elements of datatype, starting displ bytes after the
- * pointer of the data copy.
- */
-typedef struct parsec_dep_layout_s {
-    parsec_datatype_t          datatype;
-    uint64_t                   count;
-    int64_t                    displ;
-} parsec_dep_layout_t;
 
 /**
  * The reshape of a data copy for a successor: the copy is read with from and
@@ -166,6 +159,10 @@ struct parsec_dep_data_description_s {
      */
     size_t incoming_bytes;
 
+    /* Set while the receive of a payload is being chosen, when its local
+     * successors declare it differently (remote_dep_wire_join). */
+    uint8_t wire_mixed;
+
     /* Keeping the datacopy future on the parsec description enables
      * the reusing the same future to all successor instances that are
      * doing the same reshape.
@@ -179,40 +176,18 @@ struct parsec_dep_data_description_s {
      * successor may then override.
      */
     int32_t preferred_device;
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    /* Keeping current repo & key to be able to consume when
-     * the "remote" successors (aka the communication engine)
-     * have done the reshaping before packing for sending
-     * the data to the remote.
-     */
-    struct data_repo_s            *repo;
-    parsec_key_t                   repo_key;
-#endif
 };
 
 #define PARSEC_AVOID_RESHAPE_AFTER_RECEPTION 0x0F
 struct parsec_reshape_promise_description_s {
     struct parsec_data_copy_s            *data;         /* Data in consumed by reshape promise */
     struct parsec_dep_type_description_s *local;        /* Description to performed reshape */
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    uint32_t                              remote_send_guard; /* Use to prevent multiple remotes setting up
-                                                              * the same reshape promise (workaround comm engine) */
-#endif
     uint32_t                              remote_recv_guard; /* Use to prevent re-reshaping after reception */
 };
 
 /* Callback to do a local reshaping of a datacopy */
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... );
 /* assumed: void **in_data, parsec_execution_stream_t *es, parsec_task_t *task */
-
-/**
- * Move the data of @p src into @p dst (a host copy) through the layouts of
- * @p layout, with the communication engine. Data held only by a device cannot
- * be read by the engine: this is fatal (see the definition).
- */
-int parsec_reshape_copy(struct parsec_execution_stream_s *es,
-                        struct parsec_data_copy_s *dst, struct parsec_data_copy_s *src,
-                        const struct parsec_dep_type_description_s *layout);
 
 struct remote_dep_output_param_s {
     /** Never change this structure without understanding the
@@ -419,44 +394,31 @@ static inline void parsec_dep_type_complete(const parsec_dep_type_spec_t *spec, 
                                             parsec_datatype_t *datatype, uint64_t *count, int64_t *displ)
 {
     int datatype_from_copy = 0;
-    int64_t received_displ = 0;
+    int64_t copy_displ = 0;
 
     if( spec->set & PARSEC_DEP_TYPE_DATATYPE ) {
         *datatype = spec->datatype;
     } else if( PARSEC_DEP_DEFAULT_NONE == policy ) {
         *datatype = PARSEC_DATATYPE_NULL;
     } else {
-        *datatype = (NULL != copy) ? copy->dtt : PARSEC_DATATYPE_NULL;
+        *datatype = (NULL != copy) ? copy->layout.datatype : PARSEC_DATATYPE_NULL;
         datatype_from_copy = 1;
     }
 
     if( spec->set & PARSEC_DEP_TYPE_COUNT ) {
         *count = spec->count;
+    } else if( datatype_from_copy && (PARSEC_DEP_DEFAULT_COPY_ALL == policy) && (NULL != copy) ) {
+        /* What the copy holds, sent from where it holds it unless the dependency
+         * sets a displacement. This is not extended to a dependency that sets a
+         * count: that one has described its layout, and a displacement it does
+         * not set is 0. */
+        *count = copy->layout.count;
+        copy_displ = copy->layout.displ;
     } else {
         *count = 1;
-        if( datatype_from_copy && (PARSEC_DEP_DEFAULT_COPY_ALL == policy) &&
-            (NULL != copy) && (NULL != copy->original) && copy->original->auto_sized ) {
-            /* Not from the arena chunk of a copy: a GPU copy keeps its zone allocator
-             * there, and the host copy that came from the AUTO arena may be gone, or
-             * rebuilt from another arena, by the time a GPU task forwards the data. */
-            ptrdiff_t lb = 0, extent = 0;
-            /* span covers the displacement the data was received at, followed by the data:
-             * what arrived is the rest. */
-            const size_t arrived = (copy->original->span > copy->original->auto_displ) ?
-                                   (copy->original->span - copy->original->auto_displ) : 0;
-            if( (PARSEC_SUCCESS == parsec_type_extent(copy->dtt, &lb, &extent)) && (extent > 0) &&
-                (arrived > (size_t)extent) ) {
-                *count = arrived / (size_t)extent;
-            }
-            /* ...and, the count being derived from what arrived, it is sent from where it
-             * arrived, unless the dependency sets a displacement. This is not extended to
-             * a dependency that sets a count: that one has described its layout, and a
-             * displacement it does not set is 0. */
-            received_displ = (int64_t)copy->original->auto_displ;
-        }
     }
 
-    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : received_displ;
+    *displ = (spec->set & PARSEC_DEP_TYPE_DISPL) ? spec->displ : copy_displ;
 }
 
 /**
@@ -586,8 +548,8 @@ PARSEC_DECLSPEC void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_
 PARSEC_DECLSPEC void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es,
                                                      parsec_ptg_writebacks_t *pending);
 
-/* A typed write into an existing host tile. Keep the common prefix with
- * memcpy_reshape below: a fresh reshape uses the same copy command. */
+/* One asynchronous copy of a value into a host copy, through datatypes: a
+ * typed write into an existing tile, or the new copy of a reshape. */
 typedef struct {
     parsec_taskpool_t             *taskpool;
     parsec_data_copy_t            *source;
@@ -596,11 +558,24 @@ typedef struct {
     parsec_task_t                 *resume;
     uint32_t                      minimum_version;
     parsec_ptg_writebacks_t       *ptg_writes;
-} parsec_writeback_t;
+    parsec_datacopy_future_t      *future;          /**< set with the destination, a new copy, once filled */
+} parsec_data_move_t;
 
-/* Called only where the communication engine may be used. A partial write
- * to a stale host tile defers the merge until the GPU has refreshed it. */
-int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback);
+/* Make the move of a reshape on the accelerator that holds its source: the
+ * future is set with a copy of the new data there, and its host copy is left
+ * to be written back when somebody needs it. Only a worker may call it, and not
+ * under the lock of the future. Returns PARSEC_ERR_NOT_SUPPORTED when the device
+ * cannot make it, and nothing was changed. */
+int parsec_device_reshape(parsec_execution_stream_t *es, const parsec_data_move_t *move);
+/* Have a worker try the move of a reshape on the device that holds its source.
+ * Returns 0 when the source is not on an accelerator. */
+int parsec_reshape_defer_to_device(parsec_execution_stream_t *es, const parsec_data_move_t *move);
+
+/* Called only where the communication engine may be used. Returns DONE when
+ * the value was moved, or ASYNC when the move has to wait for a device to write
+ * it back: the source when the engine cannot read it, or the destination tile
+ * when it is stale and only partly written. */
+int parsec_data_move(parsec_execution_stream_t *es, const parsec_data_move_t *move);
 
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
                               parsec_taskpool_t* tp,
@@ -667,7 +642,7 @@ int parsec_remote_dep_activate(parsec_execution_stream_t* es,
                                parsec_remote_deps_t* remote_deps,
                                uint32_t propagation_mask);
 
-void parsec_remote_dep_enqueue_writeback(const parsec_writeback_t *writeback);
+void parsec_remote_dep_enqueue_move(const parsec_data_move_t *move);
 
 /* Publish the destination at or above minimum_version. A queued copy
  * resumes the optional task at prepare_output on a worker after publication.
@@ -749,7 +724,6 @@ typedef enum dep_cmd_action_t {
     DEP_ACTIVATE      = -1,
     DEP_NEW_TASKPOOL  =  0,
     DEP_MEMCPY,
-    DEP_MEMCPY_RESHAPE,
     DEP_RELEASE,
     DEP_DTD_DELAYED_RELEASE,
     DEP_PUT_DATA,
@@ -773,16 +747,7 @@ union dep_cmd_u {
     struct {
         parsec_taskpool_t    *tp;
     } new_taskpool;
-    parsec_writeback_t memcpy;
-    struct {
-        parsec_taskpool_t    *taskpool;
-        parsec_data_copy_t   *source;
-        parsec_data_copy_t   *destination;
-        parsec_dep_type_description_t layout;
-        parsec_task_t        *task;
-        parsec_datacopy_future_t *future;
-        parsec_reshape_promise_description_t *dt;
-    } memcpy_reshape;
+    parsec_data_move_t memcpy;
 
 };
 

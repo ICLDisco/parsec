@@ -68,6 +68,9 @@ typedef enum {
 /* Several tasks write the data of this flow without the runtime ordering them: they share one copy, so one
  * device. Comes with PARSEC_FLOW_ACCESS_WRITE. */
 #define PARSEC_FLOW_CONCURRENT_WRITE ((uint8_t)(1 << 5))
+/* On an output flow: no task reading it declares a type on its input, so a value
+ * that needs no conversion is handed over as the copy itself, not as a promise. */
+#define PARSEC_FLOW_HANDS_OVER_COPY ((uint8_t)(1 << 6))
 
 struct parsec_expr_s {
     union {

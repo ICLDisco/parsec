@@ -231,6 +231,7 @@ typedef struct parsec_dtd_tile_atomic_write_s {
     int32_t          rank;         /**< rank of the open run, -1 if none */
     int32_t          run;          /**< last run started, 0 if none */
     volatile int64_t latch;        /**< device of a run, picked by its first task selected (see atomic_write.c) */
+    volatile int64_t base;         /**< version a run started from, recorded by its first task selected */
 } parsec_dtd_tile_atomic_write_t;
 
 static inline void
@@ -240,6 +241,7 @@ parsec_dtd_tile_atomic_write_init(parsec_dtd_tile_atomic_write_t *atomic_write)
     atomic_write->rank = -1;
     atomic_write->run = 0;
     atomic_write->latch = 0;
+    atomic_write->base = 0;
 }
 
 struct parsec_dtd_tile_s {
@@ -608,7 +610,11 @@ parsec_dtd_atomic_write_close_run(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile
 
 /* Count the write of a task of a run executing on the host */
 void
-parsec_dtd_atomic_write_cpu_update(parsec_data_copy_t *copy);
+parsec_dtd_atomic_write_cpu_update(parsec_dtd_task_t *this_task, parsec_data_copy_t *copy);
+
+/** Give @p copy the version of the run of @p this_task: one more than the run started from */
+void
+parsec_dtd_atomic_write_set_version(const parsec_dtd_task_t *this_task, parsec_data_copy_t *copy);
 
 /* Evaluate hook of the DTD chores: keeps the tasks of a run on one device */
 parsec_hook_return_t
@@ -686,7 +692,7 @@ parsec_dtd_data_copy_reader_retain(parsec_data_copy_t *data)
 {
     int32_t previous;
     assert(NULL != data);
-    previous = parsec_atomic_fetch_inc_int32(&data->readers);
+    previous = parsec_data_copy_pin(data);
     assert(previous >= 0);
     return previous + 1;
 }
@@ -696,7 +702,7 @@ parsec_dtd_data_copy_reader_release(parsec_data_copy_t *data)
 {
     int32_t previous;
     assert(NULL != data);
-    previous = parsec_atomic_fetch_dec_int32(&data->readers);
+    previous = parsec_data_copy_unpin(data);
     assert(previous > 0);
     return previous - 1;
 }

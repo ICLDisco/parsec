@@ -67,7 +67,7 @@ static int check_auto_copy(const char *name, int k, const parsec_data_copy_t *co
                 name, k, copy->original->span, bytes);
         err++;
     }
-    if( copy->dtt != dtt ) {
+    if( copy->layout.datatype != dtt ) {
         fprintf(stderr, "receive_auto_mixed: %s(%d) does not carry the expected datatype\n", name, k);
         err++;
     }

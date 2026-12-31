@@ -90,13 +90,32 @@ void parsec_matrix_block_cyclic_lapack_init(parsec_matrix_block_cyclic_t * dc,
     parsec_translate_matrix_type( tdesc->mtype, &elem_dt );
     parsec_type_free(&o->default_dtt);
     /* Default type is MBxNB if we have enough rows&cols */
+    const int rows = (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb);
+    const int cols = (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb);
     if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&o->default_dtt, elem_dt,
                                               PARSEC_MATRIX_FULL, 1 /*diag*/,
-                                              (tdesc->mb > tdesc->m ? tdesc->m : tdesc->mb),
-                                              (tdesc->nb > tdesc->n ? tdesc->n : tdesc->nb),
+                                              rows, cols,
                                               tdesc->llm/*ld*/,
                                               -1/*resized*/, &extent)){
         parsec_fatal("Unable to create a datatype for the data collection.");
+    }
+
+    /* The storage is not padded: the tiles of the last tile row and column own
+     * only what is left of lm and ln. Those that own less than the default type
+     * describes get their own. */
+    const int last_rows = tdesc->lm - (tdesc->lmt - 1) * tdesc->mb;
+    const int last_cols = tdesc->ln - (tdesc->lnt - 1) * tdesc->nb;
+    const int boundary[3][2] = { { last_rows, cols }, { rows, last_cols }, { last_rows, last_cols } };
+    const int present[3] = { last_rows < rows, last_cols < cols, (last_rows < rows) && (last_cols < cols) };
+    for( int kind = 0; kind < 3; kind++ ) {
+        if( !present[kind] ) continue;
+        if( PARSEC_SUCCESS != parsec_matrix_define_datatype(&tdesc->boundary_dtt[kind], elem_dt,
+                                                  PARSEC_MATRIX_FULL, 1 /*diag*/,
+                                                  boundary[kind][0], boundary[kind][1],
+                                                  tdesc->llm/*ld*/,
+                                                  -1/*resized*/, &extent)){
+            parsec_fatal("Unable to create a datatype for the data collection.");
+        }
     }
 }
 

@@ -1,0 +1,172 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026 NVIDIA Corporation. All rights reserved.
+ */
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+/* The tiles of the last tile row and column of a LAPACK storage own only what
+ * is left of the matrix. Each must have a datatype of what it owns. Reading it
+ * into a full tile then works when only its columns are missing, and must fail
+ * when its rows are, as the columns would not land in place.
+ *
+ * Usage: lapack_boundary LM LN [send], with 4x4 tiles. With send, the tiles
+ * are read as they are and sent to the process of tile (1, 0), which receives
+ * them in full tiles. */
+
+#define TILE 4
+
+/* Element (row, col) of the matrix */
+static double value(int row, int col) { return (double)(row * 100 + col + 1); }
+
+static int owned(int matrix_size, int tile) {
+    int left = matrix_size - tile * TILE;
+    return left < TILE ? left : TILE;
+}
+
+static int wrong_elements(const parsec_tiled_matrix_t *desc, int m, int n, const double *tile)
+{
+    int wrong = 0;
+    for( int col = 0; col < owned(desc->ln, n); col++ ) {
+        for( int row = 0; row < owned(desc->lm, m); row++ ) {
+            if( tile[col * TILE + row] != value(m * TILE + row, n * TILE + col) ) wrong++;
+        }
+    }
+    return wrong;
+}
+%}
+
+descA  [type = "parsec_tiled_matrix_t*"]
+send   [type = "int"]
+errors [type = "int32_t*"]
+
+READ_TILE(m, n)
+m = 0 .. descA->mt-1
+n = 0 .. descA->nt-1
+: descA(m, n)
+
+READ tile <- (0 == send) ? descA(m, n)    [type = DEFAULT]
+          <- (0 != send) ? descA(m, n)
+          -> (0 != send) ? tile CHECK(m, n)
+BODY
+{
+    if( 0 == send )
+        (void)parsec_atomic_fetch_add_int32(errors, wrong_elements(descA, m, n, (const double*)tile));
+}
+END
+
+CHECK(m, n)
+m = 0 .. ((0 != send) ? descA->mt-1 : -1)
+n = 0 .. descA->nt-1
+: descA(1, 0)
+
+READ tile <- tile READ_TILE(m, n)
+BODY
+{
+    (void)parsec_atomic_fetch_add_int32(errors, wrong_elements(descA, m, n, (const double*)tile));
+}
+END
+
+extern "C" %{
+/* Fill the local tiles, and check that the datatype of each covers what it owns */
+static int fill_and_check_datatypes(parsec_tiled_matrix_t *desc, int rank)
+{
+    parsec_data_collection_t *dc = &desc->super;
+    int wrong = 0;
+
+    for( int m = 0; m < desc->mt; m++ ) {
+        for( int n = 0; n < desc->nt; n++ ) {
+            if( (int)dc->rank_of(dc, m, n) != rank ) continue;
+            parsec_data_copy_t *copy = parsec_data_get_copy(dc->data_of(dc, m, n), 0);
+            const int rows = owned(desc->lm, m), cols = owned(desc->ln, n);
+            double *tile = (double*)PARSEC_DATA_COPY_GET_PTR(copy);
+            ptrdiff_t lower_bound, extent;
+            int size;
+
+            for( int col = 0; col < cols; col++ ) {
+                for( int row = 0; row < rows; row++ ) {
+                    tile[col * desc->llm + row] = value(m * TILE + row, n * TILE + col);
+                }
+            }
+            parsec_type_size(copy->layout.datatype, &size);
+            parsec_type_true_extent(copy->layout.datatype, &lower_bound, &extent);
+            if( (size != (int)(rows * cols * sizeof(double))) || (0 != lower_bound) ||
+                (extent != (ptrdiff_t)((((cols - 1) * desc->llm) + rows) * sizeof(double))) ) {
+                printf("Tile (%d, %d) owns %dx%d, its datatype holds %d bytes and spans %td from %td\n",
+                       m, n, rows, cols, size, extent, lower_bound);
+                wrong++;
+            }
+        }
+    }
+    return wrong;
+}
+
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec = NULL;
+    parsec_matrix_block_cyclic_t dcA;
+    parsec_arena_datatype_t adt_default;
+    int rank, nodes, pargc = 0, mloc = 0;
+    char **pargv = NULL;
+    int32_t errors = 0;
+
+    if( argc < 3 ) {
+        fprintf(stderr, "Usage: %s LM LN [send]\n", argv[0]);
+        return 1;
+    }
+    const int lm = atoi(argv[1]), ln = atoi(argv[2]);
+    const int send = (argc > 3) && (0 == strcmp(argv[3], "send"));
+    for( int i = 1; i < argc; i++ ) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+    }
+
+    int rc = parsec_tests_context_init(2, PARSEC_TEST_THREAD_SERIALIZED,
+                                       &pargc, &pargv, &parsec, &rank, &nodes);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    for( int m = rank; m * TILE < lm; m += nodes ) mloc += owned(lm, m);
+    parsec_matrix_block_cyclic_lapack_init(&dcA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK, rank,
+                                           TILE, TILE, lm, ln, 0, 0, lm, ln,
+                                           nodes, 1, 1, 1, 0, 0, mloc, ln);
+    /* Allocate no more than the storage, for a memory checker to see overreads */
+    dcA.mat = parsec_data_allocate((size_t)mloc * ln * sizeof(double));
+    parsec_data_collection_set_key((parsec_data_collection_t*)&dcA, "dcA");
+
+    errors = fill_and_check_datatypes(&dcA.super, rank);
+    if( 0 == errors ) {
+        PARSEC_OBJ_CONSTRUCT(&adt_default, parsec_arena_datatype_t);
+        parsec_matrix_adt_define_rect(&adt_default, parsec_datatype_double_t, TILE, TILE, TILE);
+
+        parsec_lapack_boundary_taskpool_t *tp =
+            parsec_lapack_boundary_new(&dcA.super, send, &errors);
+        tp->arenas_datatypes[PARSEC_lapack_boundary_DEFAULT_ADT_IDX] = adt_default;
+        rc = parsec_context_add_taskpool(parsec, &tp->super);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+        rc = parsec_context_start(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+        rc = parsec_context_wait(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+        parsec_taskpool_free(&tp->super);
+        parsec_matrix_arena_datatype_destruct_free_type(&adt_default);
+    }
+    if( (0 == rank) || errors ) {
+        printf("Test lapack_boundary %s on rank %d (%d errors)\n",
+               errors ? "FAILED" : "PASSED", rank, (int)errors);
+    }
+
+    parsec_data_free(dcA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&dcA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+    return errors ? 1 : 0;
+}
+%}

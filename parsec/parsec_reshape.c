@@ -10,6 +10,7 @@
 
 #include "parsec/utils/output.h"
 #include "parsec/data_internal.h"
+#include "parsec/arena.h"
 #include "parsec/class/list.h"
 #include "parsec/remote_dep.h"
 #include "parsec/datarepo.h"
@@ -35,57 +36,67 @@ void parsec_dep_description_retarget(parsec_dep_layout_t *layout,
      * different shapes. What to send was described against the copy we asked
      * for, so it only carries over to the one we got while the two agree on a
      * layout; otherwise the substitute has to be described by its own. */
-    if( PARSEC_SUCCESS == parsec_type_match(from->dtt, to->dtt) ) return;
-    layout->datatype = to->dtt;
+    if( PARSEC_SUCCESS == parsec_type_match(from->layout.datatype, to->layout.datatype) ) return;
+    layout->datatype = to->layout.datatype;
     layout->count    = 1;
     layout->displ    = 0;
 }
 
+/* Does the layout into hold more bytes than the layout from */
+static bool layout_outgrows(const parsec_dep_layout_t *into, const parsec_dep_layout_t *from)
+{
+    int into_size, from_size;
+    return PARSEC_SUCCESS == parsec_type_size(into->datatype, &into_size) &&
+           PARSEC_SUCCESS == parsec_type_size(from->datatype, &from_size) &&
+           (uint64_t)into_size * into->count > (uint64_t)from_size * from->count;
+}
+
 /**
- * Move the data of @p src to @p dst (a host copy) through the layouts of
+ * Copy the data of @p src into @p dst (a host copy) through the layouts of
  * @p layout, with the communication engine.
  *
- * The engine moves bytes between memory it can reach, and does not reach the
- * memory of every device. The source is therefore read from the first copy of
- * its data that holds its value and that the engine can read: the copy itself,
- * or the host mirror when the device holds the value in memory the engine
- * cannot read.
+ * The engine copies between memory it can reach, and does not reach the memory
+ * of every device. The source is therefore read from the first copy of its data
+ * that holds its value and that the engine can read: the copy itself, or the
+ * host mirror.
  *
- * Moving data held only by a device is not supported (see #920): reading it
- * would take a transfer that must not block the calling thread, which can be
- * the communication thread, and telling whether the two layouts are the same
- * so that the source could be handed over as is would take a comparison of
- * datatypes that is not worth its cost. When no copy holds the value where the
- * engine can read it, this is fatal: continuing would run the successors on
- * data that is not the one they depend on.
- *
- * @return 0 when the data was moved, otherwise the error of the communication
- *         engine (the layouts do not match).
+ * @return false when the value is only held where the engine cannot read it,
+ *         by a device that can write it back. Nothing was copied.
  */
-int parsec_reshape_copy(parsec_execution_stream_t *es,
-                        parsec_data_copy_t *dst,
-                        parsec_data_copy_t *src,
-                        const parsec_dep_type_description_t *layout)
+static bool copy_layouts(parsec_execution_stream_t *es,
+                         parsec_data_copy_t *dst,
+                         parsec_data_copy_t *src,
+                         const parsec_dep_type_description_t *layout)
 {
     parsec_dep_type_description_t described = *layout;
     parsec_data_copy_t *source = parsec_device_data_copy_pin_value(src);
     int rc;
 
     if( NULL == source ) {
-        parsec_fatal("Reshape: version %u of data %p is held only by device %d (copy %p), "
-                     "where the communication engine cannot read it, and no host copy holds it. "
-                     "Reshaping data that lives only on a device is not supported (see #920)",
-                     src->version, (void*)src->original, (int)src->device_index, (void*)src);
-        return PARSEC_ERR_NOT_SUPPORTED;  /* parsec_fatal() does not return */
+        if( !parsec_device_copy_needs_writeback(parsec_mca_device_get(0), src) ) {
+            parsec_fatal("Version %u of data %p is on device %d (copy %p) only, which cannot write it back, "
+                         "and the communication engine cannot read it there",
+                         src->version, (void*)src->original, (int)src->device_index, (void*)src);
+        }
+        return false;
     }
     if( source != src ) {
         parsec_dep_description_retarget(&described.from, src, source);
+    }
+    if( PARSEC_UNLIKELY(source->original->short_columns) &&
+        layout_outgrows(&described.to, &described.from) ) {
+        parsec_fatal("Data %p is a tile with fewer rows than a full one (the last tile row of a LAPACK "
+                     "storage): moving it into a larger layout would put its columns at the wrong place. "
+                     "Give the dependency the datatype of the tile.", (void*)source->original);
     }
     rc = parsec_ce.reshape(&parsec_ce, es,
                            dst, described.to.displ, described.to.datatype, described.to.count,
                            source, described.from.displ, described.from.datatype, described.from.count);
     parsec_device_data_copy_unpin_reader(source);
-    return rc;
+    if( 0 != rc ) {
+        parsec_fatal("Moving data through a datatype failed: the source and destination layouts do not hold the same data");
+    }
+    return true;
 }
 
 /* Compare packed bytes without overflowing count * element_size. */
@@ -111,7 +122,8 @@ static bool writeback_covers_tile(const parsec_dep_type_description_t *layout, s
 }
 
 /* Retain the device copy only while it owns a value missing from the host.
- * After a pushout the device can still be named as owner but is SHARED. */
+ * After a pushout the device can still be named as owner, with nothing the
+ * host lacks, and a later write on the host supersedes what a device holds. */
 static parsec_data_copy_t *retain_newer_owner(parsec_data_copy_t *host)
 {
     parsec_data_t *tile = host->original;
@@ -119,9 +131,8 @@ static parsec_data_copy_t *retain_newer_owner(parsec_data_copy_t *host)
 
     parsec_atomic_lock(&tile->lock);
     parsec_data_copy_t *owner = tile->owner_device > 0 ? tile->device_copies[tile->owner_device] : NULL;
-    if( NULL != owner && tile->device_copies[0] == host &&
-        PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
-        (PARSEC_DATA_COHERENCY_INVALID == host->coherency_state || host->version < owner->version) ) {
+    if( NULL != owner && tile->device_copies[0] == host && parsec_data_copy_owns_value(owner) &&
+        (!host->valid || host->version < owner->version) ) {
         PARSEC_DATA_COPY_RETAIN(owner);
     } else {
         owner = NULL;
@@ -168,46 +179,68 @@ void parsec_ptg_writebacks_submitted(parsec_execution_stream_t *es, parsec_ptg_w
 }
 
 /* A host pin excludes a GPU pushout, but does not make the host current.
- * If the merge needs the GPU's value, return its retained copy to the
- * caller and drop the pin before requesting the transfer into that memory. */
-static int try_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
-                         parsec_data_copy_t **refresh)
+ * When the move needs a value only a GPU has, either to merge into the
+ * destination or because the source cannot be read, return the retained GPU
+ * copy to the caller and drop the pin before requesting the transfer. */
+static int try_move(parsec_execution_stream_t *es, const parsec_data_move_t *move,
+                    parsec_data_copy_t **refresh)
 {
-    parsec_data_copy_t *host = writeback->destination;
+    parsec_data_copy_t *host = move->destination;
     if( !parsec_device_data_copy_try_pin_reader(host) ) return PARSEC_HOOK_RETURN_AGAIN;
 
     *refresh = retain_newer_owner(host);
     if( NULL != *refresh ) {
-        if( !writeback_covers_tile(&writeback->layout, host->original->span) ) {
+        if( !writeback_covers_tile(&move->layout, host->original->span) ) {
             parsec_device_data_copy_unpin_reader(host);
             return PARSEC_HOOK_RETURN_AGAIN;
         }
         PARSEC_DATA_COPY_RELEASE(*refresh);
         *refresh = NULL;
     }
-    if( 0 != parsec_reshape_copy(es, host, writeback->source, &writeback->layout) )
-        parsec_fatal("Writing back through a datatype failed: the source and destination layouts do not hold the same data");
-    parsec_data_mark_written_back(host, writeback->minimum_version);
-    parsec_device_data_copy_unpin_reader(host);
-    if( NULL != writeback->ptg_writes ) ptg_writeback_done(es, writeback->ptg_writes);
+    if( !copy_layouts(es, host, move->source, &move->layout) ) {
+        parsec_device_data_copy_unpin_reader(host);
+        PARSEC_DATA_COPY_RETAIN(move->source);
+        *refresh = move->source;
+        return PARSEC_HOOK_RETURN_AGAIN;
+    }
+    if( NULL != move->future ) {
+        /* A new copy of the value of the source in another layout: the same
+         * version of it. It lives in a data of its own, so its version is only
+         * ever compared with the other copies of that data. */
+        parsec_data_copy_take_version(host, move->source, 0);
+        /* Nobody else sees the new data yet */
+        host->original->short_columns = move->source->original->short_columns;
+        parsec_device_data_copy_unpin_reader(host);
+        parsec_future_set(move->future, host);
+    } else {
+        parsec_data_mark_written_back(host, move->minimum_version);
+        parsec_device_data_copy_unpin_reader(host);
+    }
+    if( NULL != move->ptg_writes ) ptg_writeback_done(es, move->ptg_writes);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
 typedef struct {
     parsec_task_t super;
-    parsec_writeback_t writeback;
+    parsec_data_move_t move;
     parsec_data_copy_t *refresh;
-} deferred_writeback_t;
+    int on_device;  /* try to make the move where the source is */
+} deferred_move_t;
 
 /* Only a worker may start a GPU manager. Retry without waiting for a
  * transfer that the submitting thread may itself have to complete. */
-static int deferred_writeback_hook(parsec_execution_stream_t *es, parsec_task_t *task)
+static int deferred_move_hook(parsec_execution_stream_t *es, parsec_task_t *task)
 {
-    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    deferred_move_t *deferred = (deferred_move_t *)task;
+    if( deferred->on_device ) {
+        deferred->on_device = 0;
+        if( PARSEC_SUCCESS == parsec_device_reshape(es, &deferred->move) )
+            return PARSEC_HOOK_RETURN_DONE;
+    }
     if( NULL != deferred->refresh ) {
         if( parsec_device_copy_needs_writeback(task->selected_device, deferred->refresh) ) {
             if( PARSEC_SUCCESS != parsec_device_request_writeback(es, deferred->refresh, task, 0) )
-                parsec_fatal("Cannot refresh the host tile before a partial write-back");
+                parsec_fatal("Cannot bring the value of copy %p back to the host", (void*)deferred->refresh);
             return PARSEC_HOOK_RETURN_AGAIN;
         }
         PARSEC_DATA_COPY_RELEASE(deferred->refresh);
@@ -217,64 +250,77 @@ static int deferred_writeback_hook(parsec_execution_stream_t *es, parsec_task_t 
     /* Leave serialized MPI and DTD continuations to the communication
      * thread. Do not send a busy tile back and forth while a pushout runs. */
     if( !(parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT) ||
-        NULL != deferred->writeback.resume ) {
-        if( parsec_atomic_fetch_add_int32(&deferred->writeback.destination->readers, 0) < 0 )
+        NULL != deferred->move.resume ) {
+        if( parsec_atomic_fetch_add_int32(&deferred->move.destination->readers, 0) < 0 )
             return PARSEC_HOOK_RETURN_AGAIN;
-        parsec_remote_dep_enqueue_writeback(&deferred->writeback);
+        parsec_remote_dep_enqueue_move(&deferred->move);
         return PARSEC_HOOK_RETURN_DONE;
     }
 #endif
-    return try_writeback(es, &deferred->writeback, &deferred->refresh);
+    return try_move(es, &deferred->move, &deferred->refresh);
 }
 
-static parsec_hook_return_t deferred_writeback_release(parsec_execution_stream_t *es, parsec_task_t *task)
+static parsec_hook_return_t deferred_move_release(parsec_execution_stream_t *es, parsec_task_t *task)
 {
-    deferred_writeback_t *deferred = (deferred_writeback_t *)task;
+    deferred_move_t *deferred = (deferred_move_t *)task;
     parsec_taskpool_t *taskpool = task->taskpool;
     (void)es;
-    PARSEC_DATA_COPY_RELEASE(deferred->writeback.source);
+    PARSEC_DATA_COPY_RELEASE(deferred->move.source);
     free(deferred);
     parsec_taskpool_update_runtime_nbtask(taskpool, -1);
     return PARSEC_HOOK_RETURN_DONE;
 }
 
-static const __parsec_chore_t deferred_writeback_chores[] = {
-    { .type = PARSEC_DEV_CPU, .hook = deferred_writeback_hook },
+static const __parsec_chore_t deferred_move_chores[] = {
+    { .type = PARSEC_DEV_CPU, .hook = deferred_move_hook },
     { .type = PARSEC_DEV_NONE }
 };
 
 /* Not a class of the taskpool: it has no profiling keys and no key functions,
  * and an out-of-range id keeps the task profiler from looking for them. */
-static const parsec_task_class_t deferred_writeback_class = {
-    .name = "Deferred tile write-back",
+static const parsec_task_class_t deferred_move_class = {
+    .name = "Deferred data move",
     .task_class_id = UINT8_MAX,
-    .incarnations = deferred_writeback_chores,
-    .release_task = deferred_writeback_release
+    .incarnations = deferred_move_chores,
+    .release_task = deferred_move_release
 };
 
-static void defer_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback,
-                            parsec_data_copy_t *refresh)
+static void defer_move(parsec_execution_stream_t *es, const parsec_data_move_t *move,
+                       parsec_data_copy_t *refresh, int on_device)
 {
-    deferred_writeback_t *deferred = calloc(1, sizeof(*deferred));
+    deferred_move_t *deferred = calloc(1, sizeof(*deferred));
     PARSEC_OBJ_CONSTRUCT(&deferred->super, parsec_task_t);
-    deferred->super.task_class = &deferred_writeback_class;
-    deferred->super.taskpool = writeback->taskpool;
+    deferred->super.task_class = &deferred_move_class;
+    deferred->super.taskpool = move->taskpool;
     deferred->super.chore_mask = 1;
     deferred->super.status = PARSEC_TASK_STATUS_HOOK;
-    deferred->writeback = *writeback;
+    deferred->move = *move;
     deferred->refresh = refresh;
-    PARSEC_DATA_COPY_RETAIN(writeback->source);
-    parsec_taskpool_update_runtime_nbtask(writeback->taskpool, 1);
+    deferred->on_device = on_device;
+    PARSEC_DATA_COPY_RETAIN(move->source);
+    parsec_taskpool_update_runtime_nbtask(move->taskpool, 1);
     __parsec_schedule(es->virtual_process->execution_streams[0], &deferred->super, 0);
 }
 
-int parsec_reshape_writeback(parsec_execution_stream_t *es, const parsec_writeback_t *writeback)
+int parsec_data_move(parsec_execution_stream_t *es, const parsec_data_move_t *move)
 {
     parsec_data_copy_t *refresh = NULL;
-    if( PARSEC_HOOK_RETURN_DONE == try_writeback(es, writeback, &refresh) )
+    if( PARSEC_HOOK_RETURN_DONE == try_move(es, move, &refresh) )
         return PARSEC_HOOK_RETURN_DONE;
-    defer_writeback(es, writeback, refresh);
+    defer_move(es, move, refresh, 0);
     return PARSEC_HOOK_RETURN_ASYNC;
+}
+
+/* Deferred even from a worker: a reshape is triggered under the lock of its
+ * future, and submitting to a device may make this thread its manager. */
+int parsec_reshape_defer_to_device(parsec_execution_stream_t *es, const parsec_data_move_t *move)
+{
+    if( NULL == move->source->original || !parsec_mca_device_is_gpu(move->source->device_index) ) return 0;
+    /* Leave the move the host path refuses to it */
+    if( move->source->original->short_columns &&
+        layout_outgrows(&move->layout.to, &move->layout.from) ) return 0;
+    defer_move(es, move, NULL, 1);
+    return 1;
 }
 
 /* PTG successors may overwrite src in place. Join only writes that leave
@@ -284,40 +330,40 @@ void parsec_ptg_writeback(parsec_execution_stream_t *es, parsec_task_t *producer
                           const parsec_dep_type_description_t *layout,
                           parsec_ptg_writebacks_t **pending)
 {
-    parsec_writeback_t writeback = { producer->taskpool, src, dst, *layout, NULL, 1, NULL };
+    parsec_data_move_t move = { .taskpool = producer->taskpool, .source = src, .destination = dst,
+                                .layout = *layout, .minimum_version = 1 };
     parsec_data_copy_t *refresh = NULL;
 #if defined(DISTRIBUTED)
     const bool can_inline = 0 != (parsec_ce.parsec_context->flags & PARSEC_CONTEXT_FLAG_COMM_MT);
 #else
     const bool can_inline = true;
 #endif
-    if( can_inline && PARSEC_HOOK_RETURN_DONE == try_writeback(es, &writeback, &refresh) ) return;
+    if( can_inline && PARSEC_HOOK_RETURN_DONE == try_move(es, &move, &refresh) ) return;
 
     if( NULL == *pending ) {
         *pending = malloc(sizeof(**pending));
         (*pending)->producer = producer;
         (*pending)->pending = 1;  /* submission is still in progress */
     }
-    writeback.ptg_writes = *pending;
-    (void)parsec_atomic_fetch_inc_int32(&writeback.ptg_writes->pending);
+    move.ptg_writes = *pending;
+    (void)parsec_atomic_fetch_inc_int32(&move.ptg_writes->pending);
 #if defined(DISTRIBUTED)
     if( !can_inline ) {
-        parsec_remote_dep_enqueue_writeback(&writeback);
+        parsec_remote_dep_enqueue_move(&move);
         return;
     }
 #endif
-    defer_writeback(es, &writeback, refresh);
+    defer_move(es, &move, refresh, 0);
 }
 
 #if !defined(DISTRIBUTED)
 /**
  * Fulfill a reshape promise in a build without remote dependencies.
  *
- * With no communication thread to hand the work to, the calling thread does
- * it: it allocates the copy the successors will read and has the
- * communication engine move the data from the source layout to the
- * destination one. The engine of a process on its own is safe to call from any
- * thread.
+ * With no communication thread to hand the work to, the calling thread
+ * allocates the copy the successors will read and starts the move from the
+ * source layout to the destination one. The engine of a process on its own is
+ * safe to call from any thread.
  */
 void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
 {
@@ -331,7 +377,6 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
     es = va_arg(ap, parsec_execution_stream_t*);
     task = va_arg(ap, parsec_task_t*);
     va_end(ap);
-    (void)task;
 
     parsec_reshape_promise_description_t *dt = (parsec_reshape_promise_description_t*)*in_data;
     parsec_dep_type_description_t *local = dt->local;
@@ -353,14 +398,11 @@ void parsec_local_reshape_cb(parsec_base_future_t *future, ... )
      * and a consumer that runs on an accelerator stages it in from there. */
     parsec_data_transfer_ownership_to_copy(reshape_data->original, 0, PARSEC_FLOW_ACCESS_WRITE);
 
-    if( 0 != parsec_reshape_copy(es, reshape_data, dt->data, local) ) {
-        parsec_fatal("Data reshaping failed: the source and destination layouts do not hold the same data");
-    }
-    /* A reshaped copy holds the value of its source in another layout, so it
-     * is the same version of it. It lives in a data of its own, so its
-     * version is only ever compared with the other copies of that data. */
-    reshape_data->version = dt->data->version;
-    parsec_future_set(future, reshape_data);
+    const parsec_data_move_t move = { .taskpool = (NULL == task) ? NULL : task->taskpool,
+                                      .source = dt->data, .destination = reshape_data,
+                                      .layout = *local, .future = (parsec_datacopy_future_t*)future };
+    if( NULL != task && parsec_reshape_defer_to_device(es, &move) ) return;
+    (void)parsec_data_move(es, &move);
 }
 
 void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
@@ -371,8 +413,9 @@ void parsec_remote_dep_memcpy(parsec_execution_stream_t* es,
 {
     assert( dst );
     /* A PTG assignment advances only the destination's version. */
-    const parsec_writeback_t writeback = { tp, src, dst, data->local, NULL, 1, NULL };
-    (void)parsec_reshape_writeback(es, &writeback);
+    const parsec_data_move_t move = { .taskpool = tp, .source = src, .destination = dst,
+                                      .layout = data->local, .minimum_version = 1 };
+    (void)parsec_data_move(es, &move);
 }
 #endif  /* !defined(DISTRIBUTED) */
 
@@ -490,15 +533,12 @@ parsec_new_reshape_promise(parsec_dep_data_description_t* data,
         match_data[0]                       = data->local.from.datatype;
         match_data[1]                       = data->local.to.datatype;
     } else {
-        match_data[0] = match_data[1]       = future_in_data->data->dtt;
+        match_data[0] = match_data[1]       = future_in_data->data->layout.datatype;
         /* JDF generated code set up src & dst to PARSEC_DATATYPE_NULL
          * to indicate no type on dependency. Correct for possible nested reshapes. */
-        future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->dtt;
+        future_in_data->local->from.datatype = future_in_data->local->to.datatype = future_in_data->data->layout.datatype;
     }
 
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    future_in_data->remote_send_guard            = 0;
-#endif
     future_in_data->remote_recv_guard            = 0;
 
     parsec_future_init(data_future, parsec_local_reshape_cb, future_in_data,
@@ -563,12 +603,48 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
         parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "RESHAPE_PROMISE CREATE %s %s [%p:..:%p -> ..:%p] fut %p dtt %s -> %s",
-                         type_string, orig_string, data_src, data_src->dtt,
+                         type_string, orig_string, data_src, data_src->layout.datatype,
                          data->local.to.datatype,
                          *future, type_name_src, type_name_dst);
 #endif  /* defined(PARSEC_DEBUG_NOISIER) || defined(PARSEC_DEBUG_PARANOID) */
 }
 
+
+/**
+ * Hand the copy itself to a successor that will read it as it is: the slot of
+ * the predecessor's entry holds it, or the successor's entry when the
+ * predecessor's slot is taken by something else.
+ */
+static void
+parsec_hand_over_copy(parsec_execution_stream_t *es,
+                      parsec_data_copy_t *copy,
+                      parsec_release_dep_fct_arg_t *arg,
+                      uint8_t predecessor_dep_flow_index,
+                      uint8_t successor_dep_flow_index,
+                      data_repo_t *successor_repo,
+                      parsec_key_t successor_repo_key)
+{
+    data_repo_entry_t *entry = arg->output_entry;
+
+    if( NULL == entry->data[predecessor_dep_flow_index] ) {
+        entry->data[predecessor_dep_flow_index] = copy;
+    }
+    if( entry->data[predecessor_dep_flow_index] == copy ) {
+        /* Count now, take the references once for all the successors */
+        if( arg->handed_copy != copy ) {
+            parsec_release_dep_fct_take_refs(arg);
+            arg->handed_copy = copy;
+        }
+        arg->handed_refs++;
+        arg->output_usage++;
+        return;
+    }
+    entry = data_repo_lookup_entry_and_create(es, successor_repo, successor_repo_key);
+    entry->data[successor_dep_flow_index] = copy;
+    PARSEC_DATA_COPY_RETAIN(copy);
+    parsec_repo_entry_refs_handed(entry, 1);
+    data_repo_entry_addto_usage_limit(successor_repo, successor_repo_key, 1);
+}
 
 /**
  *
@@ -585,12 +661,6 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
  * @param[in] es parsec_execution_stream_t.
  * @param[inout] data contains the description of the reshape and holds the
  * new future that is created on the first invocation (when data.data_future==NULL).
- * @param[in] src_rank, dst_rank used to check if this reshape will be used
- * for a remote communication. In that case, it will be set up and retained only
- * for the first remote successor per dep_datatype_index (set for the first one
- * for each different type_remote).
- * @param[in] dep_datatype_index on the predecessor indicating different type_remote.
- *
  * @param[in] predecessor_dep_flow_index predecessor repo info.
  * @param[inout] predecessor_repo predecessor repo info.
  * @param[in] predecessor_repo_entry predecessor repo info.
@@ -608,8 +678,6 @@ void parsec_setup_nested_future(parsec_datacopy_future_t** future, ...)
 static void
 parsec_create_reshape_promise(parsec_execution_stream_t *es,
                               parsec_dep_data_description_t *data,
-                              int src_rank, int dst_rank,
-                              uint8_t dep_datatype_index,
                               uint8_t predecessor_dep_flow_index,
                               data_repo_t *predecessor_repo,
                               data_repo_entry_t *predecessor_repo_entry,
@@ -625,7 +693,7 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
     uint8_t setup_flow_index;
     data_repo_entry_t *setup_repo_entry = NULL;
     int new_future = 0;
-    (void)src_rank; (void)dst_rank; (void)dep_datatype_index; (void)future_in_data;
+    (void)future_in_data;
 
     /* This routine relies on iterate_succcessors running on outputs ordered by
      * reshape type:
@@ -652,7 +720,9 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
             setup_repo_entry = data_repo_lookup_entry_and_create(es, successor_repo,
                                                                successor_repo_key);
         } else {
-            data->data_future = (parsec_datacopy_future_t*)predecessor_repo_entry->data[predecessor_dep_flow_index];
+            /* A copy handed over as it is leaves no promise to share */
+            const parsec_data_copy_t *slot = predecessor_repo_entry->data[predecessor_dep_flow_index];
+            data->data_future = parsec_repo_slot_is_promise(slot) ? parsec_repo_slot_promise(slot) : NULL;
             /* New fulfilled promises are set up on the successor repo in case
              * they track a data different to the one tracked by the predecessor repo.
              * The predecessor repo may hold an unfulfilled promise instead: after a
@@ -660,7 +730,8 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
              * another one with the datatype of its successor. The unfulfilled promise
              * does not track this data either, and must not be triggered from here,
              * with no execution stream and no task to run the reshape for. */
-            if( !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
+            if( (NULL == data->data_future) ||
+                !(data->data_future->super.status & PARSEC_DATA_FUTURE_STATUS_COMPLETED) ||
                 (data->data != parsec_future_get_or_trigger(data->data_future, NULL, NULL, NULL, NULL)) ) {
                 /* This case happens when a predecessor sends multiple copies with
                  * different shapes (type_remote) on the same output flow to a set
@@ -696,18 +767,11 @@ parsec_create_reshape_promise(parsec_execution_stream_t *es,
     future_in_data = ((parsec_reshape_promise_description_t *)data->data_future->cb_fulfill_data_in);
     assert( data->data == future_in_data->data );
 
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-    if ( dst_rank != src_rank ) {
-        if ( future_in_data->remote_send_guard & (1 << dep_datatype_index) ) return;
-        future_in_data->remote_send_guard |= (1 << dep_datatype_index);
-    }
-#endif
-
     /* retain the future if it's being reused. */
     if ( !new_future ) PARSEC_OBJ_RETAIN(data->data_future);
 
     /* Set up the reshape promise. */
-    setup_repo_entry->data[setup_flow_index] = (parsec_data_copy_t *)data->data_future;
+    setup_repo_entry->data[setup_flow_index] = parsec_repo_slot_of_promise(data->data_future);
     /* Increase the usage count of the repo where the reshape has been set up. */
     if ( (*setup_repo == successor_repo) && (( *setup_repo_key == successor_repo_key )) ) {
         /* If the reshape promise is set up on the successor repo, usage limit
@@ -795,6 +859,7 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     data_repo_t *setup_repo;
     parsec_key_t setup_repo_key;
     int promise_type;
+    int copy_needed = 0;
 
     parsec_release_dep_fct_arg_t *arg = (parsec_release_dep_fct_arg_t *)param;
 
@@ -806,16 +871,14 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     /* Check we have a correct type on the data. Otherwise no reshaping is requested.
      * (Don't force user to defined a datatype if no distributed run.
      *  e.g. tests/interfaces/ptg/compiler_checks/write_check ) */
-    assert( (data->data->dtt != PARSEC_DATATYPE_NULL)
-            || ((data->local.to.datatype == data->data->dtt)
-               && (data->local.from.datatype == data->data->dtt)));
+    assert( (data->data->layout.datatype != PARSEC_DATATYPE_NULL)
+            || ((data->local.to.datatype == data->data->layout.datatype)
+               && (data->local.from.datatype == data->data->layout.datatype)));
 
-#ifndef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
     if (dst_rank != es->virtual_process->parsec_context->my_rank){
         /* avoid setting up reshape for remotes */
         return PARSEC_ITERATE_CONTINUE;
     }
-#endif
 
     if(arg->action_mask & PARSEC_ACTION_RESHAPE_REMOTE_ON_RELEASE){
         /* Faking predecessor to release local dependencies. */
@@ -823,40 +886,59 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
             /* if this dep is not for this rank we don't care */
             return PARSEC_ITERATE_CONTINUE;
         }
-        src_rank = es->virtual_process->parsec_context->my_rank;
-        if( parsec_type_match(data->data->dtt, PARSEC_DATATYPE_PACKED) != PARSEC_SUCCESS){
+        const size_t mixed_bytes = data->data->original->mixed_receive_bytes;
+        const int packed =
+            PARSEC_SUCCESS == parsec_type_match(data->data->layout.datatype, PARSEC_DATATYPE_PACKED);
+        if( !packed && (0 == mixed_bytes) ) {
             /* Data has been received with the expected remote type of the
-             * successor contained on data->data->dtt. */
-            data->local.to.datatype = data->local.from.datatype = data->data->dtt;
+             * successor contained on data->data->layout.datatype. */
+            data->local.to.datatype = data->local.from.datatype = data->data->layout.datatype;
         } else {
-            /* Packed data because multiple unpacking alternatives at reception. */
+            /* The successors declare the payload differently: it was received
+             * as bytes, or with the description of one of them. */
             const parsec_task_class_t* fct = newcontext->task_class;
             uint32_t flow_mask = (1U << dep->flow->flow_index) | 0x80000000;  /* in flow */
             int dsize;
             parsec_dep_data_description_t aux_data;
 
             memset(&aux_data, 0, sizeof(aux_data));
-            /* The packed copy spans exactly the payload (remote_dep_copy_allocate):
-             * that is the size the properties of the dependency see. */
-            aux_data.incoming_bytes = data->data->original->span;
+            /* The size of the payload, which the properties of the dependency
+             * see. A packed copy spans exactly it (remote_dep_copy_allocate). */
+            const size_t held = packed ? data->data->original->span : mixed_bytes;
+            aux_data.incoming_bytes = held;
             if ( PARSEC_HOOK_RETURN_DONE == fct->get_datatype(es, newcontext, oldcontext, &flow_mask, &aux_data)){
                 parsec_fatal("Unable to find unpacking datatype.");
             }
-            data->local.arena = aux_data.wire.arena;
-            data->local.to    = aux_data.wire.layout;
-            data->local.from  = aux_data.wire.forward;
-            data->local.from.datatype = PARSEC_DATATYPE_PACKED;
-            data->local.from.displ = 0;  /* the packed bytes start the copy, see remote_dep_comm_retrieve_datatype */
             dsize = parsec_reshape_packed_size(aux_data.wire.layout.count, aux_data.wire.layout.datatype);
-            /* A successor may declare more than the producer sent (a padded
-             * receive). Its buffer keeps the declared size, but only what the
-             * packed copy holds can be unpacked into it: all the bytes held,
-             * which fill the first bytes of the receive whether or not they
-             * end on an element boundary. */
-            if( (dsize > 0) && ((size_t)dsize > data->data->original->span) ) {
-                dsize = (int)data->data->original->span;
+            /* A successor shares the buffer when it declares what the payload
+             * was received with, and does not write: the other successors
+             * convert from these bytes whenever they run. */
+            if( !packed &&
+                (aux_data.wire.layout.datatype == data->data->layout.datatype) &&
+                ((PARSEC_ARENA_AUTO == aux_data.wire.arena) ==
+                 (PARSEC_ARENA_AUTO == data->data->arena_chunk->origin)) &&
+                ((size_t)dsize <= held) &&
+                !(dep->flow->flow_flags & PARSEC_FLOW_ACCESS_WRITE) ) {
+                data->local.to.datatype = data->local.from.datatype = data->data->layout.datatype;
+            } else {
+                copy_needed = 1;
+                data->local.arena = aux_data.wire.arena;
+                data->local.to    = aux_data.wire.layout;
+                data->local.from  = aux_data.wire.forward;
+                data->local.from.datatype = PARSEC_DATATYPE_PACKED;
+                /* Packed bytes start the copy (remote_dep_wire_pack); otherwise
+                 * they were received at the displacement every successor gives. */
+                if( packed ) data->local.from.displ = 0;
+                /* A successor may declare more than the producer sent (a padded
+                 * receive). Its buffer keeps the declared size, but only what was
+                 * received can be unpacked into it: all the bytes held, which
+                 * fill the first bytes of the receive whether or not they end on
+                 * an element boundary. */
+                if( (dsize > 0) && ((size_t)dsize > held) ) {
+                    dsize = (int)held;
+                }
+                data->local.from.count = dsize;
             }
-            data->local.from.count = dsize;
 
             /* Check if the previous future set up on iterate successor is tracking the same
              * data with the same reshaping. This can not be the case when after a reception,
@@ -883,17 +965,24 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     }
 
 
-    if(    ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
-        || ( parsec_type_match(data->local.to.datatype, data->data->dtt) == PARSEC_SUCCESS) )     /* Same dtt: fulfilled reshape promise*/
+    if( !copy_needed &&
+        (  ( parsec_type_match(data->local.to.datatype, PARSEC_DATATYPE_NULL) == PARSEC_SUCCESS) /* No reshape dtt on dep: fulfilled reshape promise */
+        || ( parsec_type_match(data->local.to.datatype, data->data->layout.datatype) == PARSEC_SUCCESS) ) )   /* Same dtt: fulfilled reshape promise*/
     {
         promise_type = PARSEC_FULFILLED_RESHAPE_PROMISE;
     }else{
         promise_type = PARSEC_UNFULFILLED_RESHAPE_PROMISE;
     }
+    if( (PARSEC_FULFILLED_RESHAPE_PROMISE == promise_type) &&
+        (dep->belongs_to->flow_flags & PARSEC_FLOW_HANDS_OVER_COPY) ) {
+        parsec_hand_over_copy(es, data->data, arg,
+                              dep->belongs_to->flow_index, dep->flow->flow_index,
+                              successor_repo, successor_repo_key);
+        return PARSEC_ITERATE_CONTINUE;
+    }
+
     parsec_create_reshape_promise(es,
                                   data,
-                                  src_rank, dst_rank,
-                                  dep->dep_datatype_index,
                                   dep->belongs_to->flow_index, arg->output_repo, arg->output_entry,  /*Current task*/
                                   dep->flow->flow_index, successor_repo, successor_repo_key, /* Successor task */
                                   &setup_repo,
@@ -932,11 +1021,11 @@ parsec_set_up_reshape_promise(parsec_execution_stream_t *es,
     char type_name_data[MAX_TASK_STRLEN] = "NULL";
     if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.from.datatype, type_name_src, MAX_TASK_STRLEN);
     if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
-    if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+    if(data->data->layout.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->layout.datatype, type_name_data, MAX_TASK_STRLEN);
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE CREATE %s %s %s [%p:%s:%p -> %s:%p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
-                         es->th_id, type_string, side_string, orig_string, data->data, tmpo, data->data->dtt,
+                         es->th_id, type_string, side_string, orig_string, data->data, tmpo, data->data->layout.datatype,
                          tmpt, data->local.to.datatype,
                          dep->belongs_to->flow_index,
                          data->data_future,
@@ -988,13 +1077,14 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
     reshape_repo_entry = data_repo_lookup_entry(reshape_repo, reshape_entry_key);
     assert( reshape_repo_entry != NULL ); /* repo has been created at the beginning of data_lookup*/
     if (reshape_repo_entry != NULL){ /* reshape promise already set up on the repo */
-        data->data_future = (parsec_datacopy_future_t*)reshape_repo_entry->data[dep_flow_index];
+        /* The input was read from memory: only this routine fills the slot */
+        const parsec_data_copy_t *slot = reshape_repo_entry->data[dep_flow_index];
+        data->data_future = (NULL != slot) ? parsec_repo_slot_promise(slot) : NULL;
     }
 
     if(data->data_future == NULL) {
         parsec_create_reshape_promise(es,
                                       data,
-                                      0, -1, -1, /* no src dst rank */
                                       dep_flow_index, reshape_repo, reshape_repo_entry, /* Current task */
                                       0xFF, NULL, -1, /* Successor task */
                                       &setup_repo,
@@ -1012,11 +1102,11 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
         char type_name_data[MAX_TASK_STRLEN] = "NULL";
         if(data->local.from.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.from.datatype, type_name_src, MAX_TASK_STRLEN);
         if(data->local.to.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->local.to.datatype, type_name_dst, MAX_TASK_STRLEN);
-        if(data->data->dtt!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->dtt, type_name_data, MAX_TASK_STRLEN);
+        if(data->data->layout.datatype!=PARSEC_DATATYPE_NULL) parsec_type_get_name(data->data->layout.datatype, type_name_data, MAX_TASK_STRLEN);
 
         PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                              "th%d RESHAPE_PROMISE CREATE %s %s [%s:%p:%p -> %p] flow_idx %u fut %p on %s(%p) k%d dtt %s -> %s [data %s]",
-                             es->th_id, "UNFULFILLED", "LOCAL INLINE", task_name, data->data, data->data->dtt,
+                             es->th_id, "UNFULFILLED", "LOCAL INLINE", task_name, data->data, data->data->layout.datatype,
                              data->local.to.datatype,
                              dep_flow_index,
                              data->data_future,
@@ -1033,7 +1123,7 @@ parsec_get_copy_reshape_inline(parsec_execution_stream_t *es,
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE OBTAINED [%p:%p] fut %p",
-                         es->th_id, *reshape, (*reshape)->dtt, data->data_future);
+                         es->th_id, *reshape, (*reshape)->layout.datatype, data->data_future);
 
     /* reshape completed */
     PARSEC_DATA_COPY_RETAIN(*reshape);
@@ -1092,7 +1182,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
     }
 
     int needs_reshape = NULL != data->local.arena &&
-                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->dtt);
+                        PARSEC_SUCCESS != parsec_type_match(data->local.to.datatype, data->data->layout.datatype);
     /* A direct collection input starts at the host, but an application may
      * have published a newer value in its permanent accelerator buffer. The
      * scheduler can consume that copy directly or request a write-back. A
@@ -1104,7 +1194,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         if( original->owner_device > 0 ) {
             parsec_data_copy_t *owner = original->device_copies[original->owner_device];
             if( NULL != owner && !(owner->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) &&
-                PARSEC_DATA_COHERENCY_OWNED == owner->coherency_state &&
+                parsec_data_copy_owns_value(owner) &&
                 owner->version > data->data->version ) source = owner;
         }
         parsec_atomic_unlock(&original->lock);
@@ -1119,7 +1209,7 @@ parsec_get_copy_reshape_from_desc(parsec_execution_stream_t *es,
         }
     }
     if( !needs_reshape ) return PARSEC_HOOK_RETURN_DONE_NO_RESHAPE;
-    assert(data->data->dtt != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
+    assert(data->data->layout.datatype != PARSEC_DATATYPE_NULL); /* If this happens probably the datacollection has not a default dtt */
 
     ret = parsec_get_copy_reshape_inline(es, tp, task,
                                              dep_flow_index,
@@ -1197,7 +1287,7 @@ parsec_get_copy_reshape_from_dep(parsec_execution_stream_t *es,
 
     PARSEC_DEBUG_VERBOSE(12, parsec_debug_output,
                          "th%d RESHAPE_PROMISE OBTAINED [%p:%p] for %s fut %p",
-                         es->th_id, *reshape, (*reshape)->dtt, task_string, data->data_future);
+                         es->th_id, *reshape, (*reshape)->layout.datatype, task_string, data->data_future);
 
     PARSEC_DATA_COPY_RETAIN(*reshape);
     PARSEC_OBJ_RELEASE(data->data_future);

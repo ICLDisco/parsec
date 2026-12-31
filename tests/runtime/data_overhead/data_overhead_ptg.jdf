@@ -1,0 +1,98 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+
+/*
+ * Tasks with empty bodies, to measure what the runtime spends on the data of
+ * a task. Each pattern is enabled by giving it a non-zero size.
+ */
+%}
+
+descA   [type = "parsec_matrix_block_cyclic_t*"]
+NCHAIN  [type = int]
+NPIPE   [type = int]
+NFAN    [type = int]
+NR      [type = int]
+NCONV   [type = int]
+
+/* One tile modified in place by a chain of tasks. */
+CHAIN(k)
+  k = 0 .. NCHAIN-1
+
+: descA(0, 0)
+
+RW A <- (k == 0)        ? descA(0, 0) : A CHAIN(k-1)
+     -> (k < NCHAIN-1)  ? A CHAIN(k+1) : descA(0, 0)
+BODY
+END
+
+/* A temporary allocated, handed over, and released, one pair at a time. */
+PRODUCE(k)
+  k = 0 .. NPIPE-1
+
+: descA(0, 0)
+
+WRITE A <- NEW
+        -> A CONSUME(k)
+CTL C   <- (k > 0) ? C CONSUME(k-1)
+BODY
+END
+
+CONSUME(k)
+  k = 0 .. NPIPE-1
+
+: descA(0, 0)
+
+READ A <- A PRODUCE(k)
+CTL C  -> (k < NPIPE-1) ? C PRODUCE(k+1)
+BODY
+END
+
+/* NR readers of a tile, then its next writer. */
+WRITER(k)
+  k = 0 .. NFAN-1
+
+: descA(0, 0)
+
+RW A  <- (k == 0) ? descA(0, 0) : A WRITER(k-1)
+      -> A READER(k, 0 .. NR-1)
+      -> (k < NFAN-1) ? A WRITER(k+1) : descA(0, 0)
+CTL C <- (k > 0) ? C READER(k-1, 0 .. NR-1)
+BODY
+END
+
+READER(k, r)
+  k = 0 .. NFAN-1
+  r = 0 .. NR-1
+
+: descA(0, 0)
+
+READ A <- A WRITER(k)
+CTL C  -> (k < NFAN-1) ? C WRITER(k+1)
+BODY
+END
+
+/* A tile whose reader asks for another datatype, then its next writer. */
+SOURCE(k)
+  k = 0 .. NCONV-1
+
+: descA(0, 0)
+
+RW A  <- (k == 0) ? descA(0, 0) : A SOURCE(k-1)
+      -> A CONVERT(k)
+      -> (k < NCONV-1) ? A SOURCE(k+1) : descA(0, 0)
+CTL C <- (k > 0) ? C CONVERT(k-1)
+BODY
+END
+
+CONVERT(k)
+  k = 0 .. NCONV-1
+
+: descA(0, 0)
+
+READ A <- A SOURCE(k)     [type = OTHER]
+CTL C  -> (k < NCONV-1) ? C SOURCE(k+1)
+BODY
+END

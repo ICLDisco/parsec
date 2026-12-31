@@ -553,6 +553,23 @@ comm_local_datatype_contiguous_in_order(parsec_datatype_t type)
             (size_t)layout.size == layout.segments[0].length) ? PARSEC_SUCCESS : PARSEC_ERROR;
 }
 
+static int
+comm_local_datatype_segments(parsec_datatype_t type, int max_segments,
+                             parsec_type_segment_t **segments, int *nb_segments)
+{
+    parsec_comm_local_layout_t layout;
+    if( PARSEC_SUCCESS != comm_local_datatype_layout(type, &layout) ||
+        layout.nb_segments > max_segments ) return PARSEC_ERR_NOT_SUPPORTED;
+    *segments = malloc((size_t)(layout.nb_segments + 1) * sizeof(parsec_type_segment_t));
+    if( NULL == *segments ) return PARSEC_ERR_OUT_OF_RESOURCE;
+    for( int index = 0; index < layout.nb_segments; index++ ) {
+        (*segments)[index].displacement = layout.segments[index].displacement;
+        (*segments)[index].length       = layout.segments[index].length;
+    }
+    *nb_segments = layout.nb_segments;
+    return PARSEC_SUCCESS;
+}
+
 const parsec_datatype_module_t parsec_comm_local_datatype_module = {
     .size                 = comm_local_datatype_size,
     .extent               = comm_local_datatype_extent,
@@ -567,4 +584,5 @@ const parsec_datatype_module_t parsec_comm_local_datatype_module = {
     .create_resized       = comm_local_datatype_create_resized,
     .contiguous           = comm_local_datatype_contiguous,
     .contiguous_in_order  = comm_local_datatype_contiguous_in_order,
+    .segments             = comm_local_datatype_segments,
 };

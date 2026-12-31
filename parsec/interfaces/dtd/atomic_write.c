@@ -308,13 +308,51 @@ parsec_dtd_atomic_write_close_run(parsec_dtd_taskpool_t *dtd_tp, parsec_dtd_tile
 /* Execution                                                                     */
 /* **************************************************************************** */
 
-/* The tasks of a run execute concurrently on the copy and each one is a write: the version bump is atomic */
+/*
+ * The device of a run, and the version it starts from, are latched in its tile: each in one 64-bit
+ * word with the run, so the first task that records wins with a single CAS. Nothing is allocated and
+ * nothing is reset: the tasks of a run are only selected once the whole previous run is over
+ * (whatever follows a run waits for all its tasks), so a latch holding another run is stale, and
+ * nobody needing it is left.
+ */
+static inline int64_t
+parsec_dtd_atomic_write_latch_pack(int32_t run, int32_t value)
+{
+    return (int64_t)(((uint64_t)(uint32_t)run << 32) | (uint32_t)value);
+}
+
+static inline int32_t
+parsec_dtd_atomic_write_latch_run(int64_t latch)
+{
+    return (int32_t)((uint64_t)latch >> 32);
+}
+
+static inline int32_t
+parsec_dtd_atomic_write_latch_value(int64_t latch)
+{
+    return (int32_t)((uint64_t)latch & 0xffffffffu);
+}
+
 void
-parsec_dtd_atomic_write_cpu_update(parsec_data_copy_t *copy)
+parsec_dtd_atomic_write_set_version(const parsec_dtd_task_t *this_task, parsec_data_copy_t *copy)
+{
+    const parsec_dtd_tile_t *tile = FLOW_OF(this_task, this_task->atomic_write.flow)->tile;
+    const int64_t base = tile->atomic_write.base;
+    const uint32_t version = (uint32_t)parsec_dtd_atomic_write_latch_value(base) + 1;
+
+    assert(parsec_dtd_atomic_write_latch_run(base) == this_task->atomic_write.run);
+    if( copy->version != version ) {
+        parsec_data_copy_set_version(copy, version);
+    }
+}
+
+/* The tasks of a run execute concurrently on the copy, and together they make one version of it */
+void
+parsec_dtd_atomic_write_cpu_update(parsec_dtd_task_t *this_task, parsec_data_copy_t *copy)
 {
     int8_t data_owner_dev;
 
-    (void)parsec_atomic_fetch_inc_int32((volatile int32_t *)&copy->version);
+    parsec_dtd_atomic_write_set_version(this_task, copy);  /* they all store the same value */
     data_owner_dev = copy->original->owner_device;
     assert(data_owner_dev < parsec_mca_device_enabled());
     if( data_owner_dev >= 0 && parsec_mca_device_is_gpu(data_owner_dev) ) {
@@ -363,28 +401,22 @@ parsec_dtd_atomic_write_pick_device(parsec_task_t *this_task)
     return -1;
 }
 
-/*
- * The device of a run is latched in its tile: the run and the device index in one 64-bit word, so the
- * first task that picks wins with a single CAS. Nothing is allocated and nothing is reset: the tasks
- * of a run are only selected once the whole previous run is over (whatever follows a run waits for
- * all its tasks), so a latch holding another run is stale, and nobody needing it is left.
+/**
+ * Record the version a run starts from, the one of the copy its tasks were handed. A task of the run
+ * changes the copy only after going through here, so whoever wins the CAS read it unchanged.
  */
-static inline int64_t
-parsec_dtd_atomic_write_latch_pack(int32_t run, int32_t device)
+static inline void
+parsec_dtd_atomic_write_record_base(parsec_dtd_tile_t *tile, int32_t run, const parsec_data_copy_t *handed)
 {
-    return (int64_t)(((uint64_t)(uint32_t)run << 32) | (uint32_t)device);
-}
+    int64_t current = tile->atomic_write.base;
 
-static inline int32_t
-parsec_dtd_atomic_write_latch_run(int64_t latch)
-{
-    return (int32_t)((uint64_t)latch >> 32);
-}
-
-static inline int32_t
-parsec_dtd_atomic_write_latch_device(int64_t latch)
-{
-    return (int32_t)((uint64_t)latch & 0xffffffffu);
+    while( parsec_dtd_atomic_write_latch_run(current) != run ) {
+        if( parsec_atomic_cas_int64(&tile->atomic_write.base, current,
+                                    parsec_dtd_atomic_write_latch_pack(run, (int32_t)handed->version)) ) {
+            break;
+        }
+        current = tile->atomic_write.base;
+    }
 }
 
 /**
@@ -412,6 +444,11 @@ parsec_dtd_atomic_write_evaluate_chore(const parsec_task_t *task)
 
     for( chore = 0; !(this_task->chore_mask & (1 << chore)); chore++ ) /* nothing */;
 
+    if( picks && (NULL != this_task->data[dtd_task->atomic_write.flow].data_in) ) {
+        parsec_dtd_atomic_write_record_base(flow->tile, run,
+                                            this_task->data[dtd_task->atomic_write.flow].data_in);
+    }
+
     int64_t current = parsec_atomic_fetch_add_int64(latch, 0);
     while( parsec_dtd_atomic_write_latch_run(current) != run ) {
         if( !picks ) {
@@ -430,7 +467,7 @@ parsec_dtd_atomic_write_evaluate_chore(const parsec_task_t *task)
         }
     }
 
-    int32_t device_index = parsec_dtd_atomic_write_latch_device(current);
+    int32_t device_index = parsec_dtd_atomic_write_latch_value(current);
     parsec_device_module_t *device = parsec_mca_device_get(device_index);
     if( NULL != device && (this_task->task_class->incarnations[chore].type & device->type) &&
         (this_task->taskpool->devices_index_mask & (1 << device_index)) ) {

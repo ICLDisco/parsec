@@ -117,15 +117,15 @@ static int data_copy_checksum(const parsec_data_copy_t *copy, uint64_t *checksum
         parsec_atomic_fetch_inc_int64(&nb_skip_device);
         return 0;
     }
-    if( PARSEC_DATATYPE_NULL == copy->dtt ) {
+    if( PARSEC_DATATYPE_NULL == copy->layout.datatype ) {
         parsec_atomic_fetch_inc_int64(&nb_skip_no_dtt);
         return 0;
     }
-    if( 0 != parsec_type_size(copy->dtt, &size) || size <= 0 ) {
+    if( 0 != parsec_type_size(copy->layout.datatype, &size) || size <= 0 ) {
         parsec_atomic_fetch_inc_int64(&nb_skip_no_dtt);
         return 0;
     }
-    if( 0 != parsec_type_extent(copy->dtt, &lb, &extent) || extent != (ptrdiff_t)size ) {
+    if( 0 != parsec_type_extent(copy->layout.datatype, &lb, &extent) || extent != (ptrdiff_t)size ) {
         parsec_atomic_fetch_inc_int64(&nb_skip_strided);
         return 0;
     }

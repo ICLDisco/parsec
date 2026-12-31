@@ -1,0 +1,341 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * The default stage in and out on a matrix in LAPACK storage.
+ *
+ * The columns of a tile are llm elements apart in host memory and mb apart on
+ * the device, and the tiles of the last tile row and column own fewer elements
+ * than a full one. The matrix has padding rows after its lm rows.
+ *
+ * Every tile goes through
+ *
+ *   CPUW (host, +100) -> INC (device, +1) -> CHECK_DEV (device, read)
+ *                                        \-> CHECK_HOST (host, read)
+ *                                        \-> CHECK_NEXT (host, read, of the
+ *                                            next tile row: another rank)
+ *                                        \-> the matrix
+ *
+ * The full tiles also go, reshaped, to CHECK_PACKED (device, contiguous tile)
+ * and CHECK_PADDED (host, columns one element apart). The device holding a tile
+ * makes these reshapes, from its packed copy of the column-strided host layout.
+ *
+ * The device bodies check the tile they are handed, and the matrix is checked
+ * at the end, padding included. CHECK_NEXT only takes full tiles, sent and
+ * received with the datatype of the tile in the matrix.
+ */
+
+#include "parsec/parsec_config.h"
+#include "parsec.h"
+#include "parsec/data_dist/matrix/matrix.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_data.h"
+#include "parsec/mca/device/device.h"
+#include "tests/tests_runtime.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+#include "parsec/mca/device/cuda/device_cuda_internal.h"
+#endif
+
+#define GL_MB      32
+#define GL_NB      32
+#define GL_M       (3 * GL_MB + 5)      /* the last tile row owns 5 rows */
+#define GL_N       (2 * GL_NB + 7)      /* the last tile column owns 7 columns */
+#define GL_LDA     (GL_M + 19)
+#define GL_PADDING (-1.0)
+
+static int32_t gl_errors = 0;
+static int32_t gl_checked[5];           /* tiles checked on a device, on the host, by the next row,
+                                          * reshaped on a device and on the host */
+
+static double gl_value(int m, int n, int row, int col)
+{
+    return 1000.0 * (n * GL_NB + col) + (m * GL_MB + row) + 0.25;
+}
+
+static int gl_rows(int m) { return (m == GL_M / GL_MB) ? GL_M % GL_MB : GL_MB; }
+static int gl_cols(int n) { return (n == GL_N / GL_NB) ? GL_N % GL_NB : GL_NB; }
+
+/* Count the elements of a tile, of leading dimension ld, that are not their
+ * initial value plus added */
+static void gl_check(const double *tile, int ld, int m, int n, double added, const char *where)
+{
+    int bad = 0;
+    for( int col = 0; col < gl_cols(n); col++ ) {
+        for( int row = 0; row < gl_rows(m); row++ ) {
+            double expected = gl_value(m, n, row, col) + added;
+            double seen = tile[col * (size_t)ld + row];
+            if( seen == expected ) continue;
+            if( 0 == bad++ ) {
+                fprintf(stderr, "gpu_lapack: %s: element (%d, %d) of tile (%d, %d) is %g instead of %g\n",
+                        where, row, col, m, n, seen, expected);
+            }
+        }
+    }
+    if( bad ) (void)parsec_atomic_fetch_inc_int32(&gl_errors);
+}
+
+/* Check a tile in device memory, then add increment to what it owns */
+static int gl_on_device(void *tile, int m, int n, double added, double increment, const char *where)
+{
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT)
+    size_t count = (size_t)(gl_cols(n) - 1) * GL_MB + gl_rows(m);
+    double *seen = (double*)malloc(count * sizeof(double));
+    cudaError_t status = cudaMemcpy(seen, tile, count * sizeof(double), cudaMemcpyDeviceToHost);
+
+    if( cudaSuccess == status ) {
+        gl_check(seen, GL_MB, m, n, added, where);
+        if( 0.0 != increment ) {
+            for( int col = 0; col < gl_cols(n); col++ ) {
+                for( int row = 0; row < gl_rows(m); row++ ) seen[col * GL_MB + row] += increment;
+            }
+            status = cudaMemcpy(tile, seen, count * sizeof(double), cudaMemcpyHostToDevice);
+        }
+    }
+    free(seen);
+    if( cudaSuccess != status ) {
+        fprintf(stderr, "gpu_lapack: cudaMemcpy: %s\n", cudaGetErrorString(status));
+        return -1;
+    }
+    return 0;
+#else
+    (void)tile; (void)m; (void)n; (void)added; (void)increment; (void)where;
+    return -1;
+#endif
+}
+%}
+
+descA [type = "parsec_tiled_matrix_t*"]
+
+CPUW(m, n)
+  m = 0 .. descA->mt-1
+  n = 0 .. descA->nt-1
+
+: descA(m, n)
+
+RW A <- descA(m, n)
+     -> A INC(m, n)
+
+BODY
+{
+    double *tile = (double*)A;
+    for( int col = 0; col < gl_cols(n); col++ ) {
+        for( int row = 0; row < gl_rows(m); row++ ) tile[col * (size_t)GL_LDA + row] += 100.0;
+    }
+}
+END
+
+INC(m, n)
+  m = 0 .. descA->mt-1
+  n = 0 .. descA->nt-1
+
+: descA(m, n)
+
+RW A <- A CPUW(m, n)
+     -> A CHECK_DEV(m, n)
+     -> A CHECK_HOST(m, n)
+     -> (m < descA->mt-2 && n < descA->nt-1) ? A CHECK_NEXT(m, n)  [type_remote = TILE]
+     -> (m < descA->mt-1 && n < descA->nt-1) ? A CHECK_PACKED(m, n)
+     -> (m < descA->mt-1 && n < descA->nt-1) ? A CHECK_PADDED(m, n)
+     -> descA(m, n)
+
+BODY [type=CUDA]
+{
+    if( 0 != gl_on_device(A, m, n, 100.0, 1.0, "stage in") ) return PARSEC_HOOK_RETURN_ERROR;
+}
+END
+
+CHECK_DEV(m, n)
+  m = 0 .. descA->mt-1
+  n = 0 .. descA->nt-1
+
+: descA(m, n)
+
+READ A <- A INC(m, n)
+
+BODY [type=CUDA]
+{
+    if( 0 != gl_on_device(A, m, n, 101.0, 0.0, "device reader") ) return PARSEC_HOOK_RETURN_ERROR;
+    (void)parsec_atomic_fetch_inc_int32(&gl_checked[0]);
+}
+END
+
+CHECK_HOST(m, n)
+  m = 0 .. descA->mt-1
+  n = 0 .. descA->nt-1
+
+: descA(m, n)
+
+READ A <- A INC(m, n)
+
+BODY
+{
+    gl_check((const double*)A, GL_LDA, m, n, 101.0, "host reader");
+    (void)parsec_atomic_fetch_inc_int32(&gl_checked[1]);
+}
+END
+
+CHECK_NEXT(m, n)
+  m = 0 .. descA->mt-3
+  n = 0 .. descA->nt-2
+
+: descA(m+1, n)
+
+READ A <- A INC(m, n)  [type_remote = TILE]
+
+BODY
+{
+    /* The tile as it is in the matrix, or as it arrived with the same layout */
+    gl_check((const double*)A, GL_LDA, m, n, 101.0, "next row reader");
+    (void)parsec_atomic_fetch_inc_int32(&gl_checked[2]);
+}
+END
+
+CHECK_PACKED(m, n)
+  m = 0 .. descA->mt-2
+  n = 0 .. descA->nt-2
+
+: descA(m, n)
+
+READ A <- A INC(m, n)  [type = DEFAULT]
+
+BODY [type=CUDA]
+{
+    if( 0 != gl_on_device(A, m, n, 101.0, 0.0, "reshaped device reader") ) return PARSEC_HOOK_RETURN_ERROR;
+    (void)parsec_atomic_fetch_inc_int32(&gl_checked[3]);
+}
+END
+
+CHECK_PADDED(m, n)
+  m = 0 .. descA->mt-2
+  n = 0 .. descA->nt-2
+
+: descA(m, n)
+
+READ A <- A INC(m, n)  [type = PADDED]
+
+BODY
+{
+    gl_check((const double*)A, GL_MB + 1, m, n, 101.0, "reshaped host reader");
+    (void)parsec_atomic_fetch_inc_int32(&gl_checked[4]);
+}
+END
+
+extern "C" %{
+int main(int argc, char *argv[])
+{
+    parsec_context_t *parsec = NULL;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_gpu_lapack_taskpool_t *tp;
+    int rank = 0, world = 1, rc, errors = 0;
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &argc, &argv, &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    if( parsec_context_query(parsec, PARSEC_CONTEXT_QUERY_DEVICES, PARSEC_DEV_CUDA) <= 0 ) {
+        /* Reported as skipped to ctest (SKIP_RETURN_CODE in tests/CMakeLists.txt) */
+        parsec_warning("This test requires at least one CUDA device");
+        rc = parsec_tests_context_fini(&parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+        return -PARSEC_ERR_DEVICE;
+    }
+
+    /* Each rank holds the whole matrix, and owns the tile rows of its turn */
+    parsec_matrix_block_cyclic_lapack_init(&descA, PARSEC_MATRIX_DOUBLE, PARSEC_MATRIX_LAPACK,
+                                           rank, GL_MB, GL_NB, GL_M, GL_N, 0, 0, GL_M, GL_N,
+                                           world, 1, 1, 1, 0, 0, GL_LDA, GL_N);
+    const size_t mat_bytes = (size_t)GL_LDA * GL_N * sizeof(double);
+    descA.mat = parsec_data_allocate(mat_bytes);
+    double *matrix = (double*)descA.mat;
+    /* What the matrix should hold once done: padding everywhere but in the tiles of this rank */
+    double *expected = (double*)malloc(mat_bytes);
+    int local_tiles = 0, next_row_readers = 0, full_tiles = 0;
+    for( size_t i = 0; i < (size_t)GL_LDA * GL_N; i++ ) matrix[i] = expected[i] = GL_PADDING;
+    for( int m = 0; m < descA.super.mt; m++ ) {
+        for( int n = 0; n < descA.super.nt; n++ ) {
+            parsec_data_collection_t *dc = &descA.super.super;
+            if( (m >= 1) && (m < descA.super.mt-1) && (n < descA.super.nt-1) &&
+                (dc->rank_of(dc, m, n) == (uint32_t)rank) ) next_row_readers++;
+            if( dc->rank_of(dc, m, n) != (uint32_t)rank ) continue;
+            double *tile = (double*)parsec_data_get_ptr(dc->data_of(dc, m, n), 0);
+            for( int col = 0; col < gl_cols(n); col++ ) {
+                for( int row = 0; row < gl_rows(m); row++ ) {
+                    size_t index = (size_t)(tile - matrix) + col * (size_t)GL_LDA + row;
+                    matrix[index]   = gl_value(m, n, row, col);
+                    expected[index] = gl_value(m, n, row, col) + 101.0;
+                }
+            }
+            local_tiles++;
+            if( (m < descA.super.mt-1) && (n < descA.super.nt-1) ) full_tiles++;
+        }
+    }
+    parsec_data_collection_set_key((parsec_data_collection_t*)&descA, "gpu_lapack");
+    rc = parsec_data_collection_register_memory(&descA.super.super, mat_bytes, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_register_memory");
+
+    tp = parsec_gpu_lapack_new((parsec_tiled_matrix_t*)&descA);
+    assert(NULL != tp);
+    rc = parsec_matrix_adt_define_square(&tp->arenas_datatypes[PARSEC_gpu_lapack_DEFAULT_ADT_IDX],
+                                         parsec_datatype_double_t, GL_MB);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_square");
+    /* A full tile as it is in the matrix */
+    rc = parsec_matrix_adt_define_rect(&tp->arenas_datatypes[PARSEC_gpu_lapack_TILE_ADT_IDX],
+                                       parsec_datatype_double_t, GL_MB, GL_NB, GL_LDA);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+    rc = parsec_matrix_adt_define_rect(&tp->arenas_datatypes[PARSEC_gpu_lapack_PADDED_ADT_IDX],
+                                       parsec_datatype_double_t, GL_MB, GL_NB, GL_MB + 1);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+
+    rc = parsec_context_add_taskpool(parsec, (parsec_taskpool_t*)tp);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+    rc = parsec_context_start(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+    rc = parsec_context_wait(parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+    parsec_matrix_arena_datatype_destruct_free_type(&tp->arenas_datatypes[PARSEC_gpu_lapack_DEFAULT_ADT_IDX]);
+    parsec_matrix_arena_datatype_destruct_free_type(&tp->arenas_datatypes[PARSEC_gpu_lapack_TILE_ADT_IDX]);
+    parsec_matrix_arena_datatype_destruct_free_type(&tp->arenas_datatypes[PARSEC_gpu_lapack_PADDED_ADT_IDX]);
+    parsec_taskpool_free((parsec_taskpool_t*)tp);
+
+    if( (local_tiles != gl_checked[0]) || (local_tiles != gl_checked[1]) ||
+        (next_row_readers != gl_checked[2]) ||
+        (full_tiles != gl_checked[3]) || (full_tiles != gl_checked[4]) ) {
+        fprintf(stderr, "gpu_lapack: checked %d tiles on a device, %d on the host, %d from the previous row,"
+                " %d reshaped on a device and %d on the host, expected %d, %d, %d, %d and %d\n",
+                (int)gl_checked[0], (int)gl_checked[1], (int)gl_checked[2], (int)gl_checked[3],
+                (int)gl_checked[4], local_tiles, local_tiles, next_row_readers, full_tiles, full_tiles);
+        errors++;
+    }
+    for( size_t i = 0; i < (size_t)GL_LDA * GL_N; i++ ) {
+        if( matrix[i] == expected[i] ) continue;
+        fprintf(stderr, "gpu_lapack: matrix element (%zu, %zu) is %g instead of %g\n",
+                i % GL_LDA, i / GL_LDA, matrix[i], expected[i]);
+        errors++;
+        break;
+    }
+    free(expected);
+    if( 0 != gl_errors ) {
+        fprintf(stderr, "gpu_lapack: %d tile(s) held the wrong data\n", (int)gl_errors);
+        errors++;
+    }
+
+    rc = parsec_data_collection_unregister_memory(&descA.super.super, PARSEC_DEVICES_ALL);
+    PARSEC_CHECK_ERROR(rc, "parsec_data_collection_unregister_memory");
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+
+    if( 0 != errors ) {
+        fprintf(stderr, "gpu_lapack: FAILED\n");
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+%}

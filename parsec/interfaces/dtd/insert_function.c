@@ -228,8 +228,8 @@ static inline int
 parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
 {
     return (NULL != copy) &&
-           (PARSEC_DATA_COHERENCY_INVALID != copy->coherency_state) &&
-           (PARSEC_DATA_STATUS_UNDER_TRANSFER != copy->data_transfer_status);
+           copy->valid &&
+           (!copy->filling);
 }
 
 /**
@@ -2308,9 +2308,9 @@ parsec_dtd_recv_inplace_target(parsec_dtd_taskpool_t *dtd_tp, uint64_t key, int 
     if( version <= host->version ) return NULL;
 
     /* The layout of the copy: same datatype, or a plain run of the same size */
-    if( type->layout.datatype != host->dtt ) {
+    if( type->layout.datatype != host->layout.datatype ) {
         if( !parsec_dtd_dtt_contiguous_size(type->layout.datatype, &recv_size) ||
-            !parsec_dtd_dtt_contiguous_size(host->dtt, &host_size) ||
+            !parsec_dtd_dtt_contiguous_size(host->layout.datatype, &host_size) ||
             (recv_size != host_size) ) return NULL;
     }
 
@@ -2414,10 +2414,6 @@ dtd_release_dep_fct(parsec_execution_stream_t *es,
                 /* both sides care about the dep_datatype_index which is the flow_index for DTD */
                 arg->remote_deps->outgoing_mask |= (1 << dep->dep_datatype_index);
                 output->data.data_future = NULL;
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-                output->data.repo = NULL;
-                output->data.repo_key = -1;
-#endif
                 if( !(output->rank_bits[_array_pos] & _array_mask)) {
                     output->rank_bits[_array_pos] |= _array_mask;
                     /* For DTD this means nothing at this point */
@@ -2778,6 +2774,18 @@ parsec_dtd_remote_task_release(parsec_dtd_task_t *this_task)
     assert(object->obj_reference_count >= 1);
 }
 
+/** Whether no parent hands flow @p flow_index of @p this_task the value to work on */
+static inline int
+parsec_dtd_looks_up_value(const parsec_dtd_task_t *this_task, int flow_index)
+{
+    const parsec_dtd_task_t *parent = PARENT_OF(this_task, flow_index)->task;
+
+    /* A task that uses the data in two flows is the parent of the second one */
+    return (NULL == parent) || (this_task == parent) ||
+           ((0 != this_task->atomic_write.run) && (flow_index == this_task->atomic_write.flow)) ||
+           (PARSEC_DTD_FLUSH_TC_ID == this_task->super.task_class->task_class_id);
+}
+
 /* Prepare_input function */
 int
 data_lookup_of_dtd_task(parsec_execution_stream_t *es,
@@ -2821,14 +2829,14 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
             if( (NULL != tile) && (parsec_dtd_tile_reader_count(tile) > 0) ) {
                 return PARSEC_HOOK_RETURN_AGAIN;
             }
-            /* The readers this writer waited for are gone, and some of them may have written: the tasks
-             * of a PARSEC_ATOMIC_WRITE run are readers to the dependencies, and a run on the CPU writes
-             * the host copy even when it was handed one on a device. The copy this task was handed when
-             * it was inserted may then be behind. Copies of the same version are identical, so take the
-             * highest version of the data it was handed (not the data of the tile, which a rank that does
-             * not own it does not have: a received copy belongs to a data of its own). That is true of any
-             * writer, a fence or a flush included. Behind readers that did not write, nothing is newer. */
-            if( (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) ) {
+            /* A task works on the value its parent handed it. Only one that was handed none looks up
+             * the current one: the first to use the data, and the ones behind a PARSEC_ATOMIC_WRITE run,
+             * whose tasks are readers to the dependencies and so hand nothing on: the epilogue of the run,
+             * and the flush. Copies of the same version are identical, so take the highest version of the
+             * data it was handed (not the data of the tile, which a rank that does not own it does not
+             * have: a received copy belongs to a data of its own). */
+            if( (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) &&
+                parsec_dtd_looks_up_value(current_task, current_dep) ) {
                 parsec_data_copy_t *latest = parsec_dtd_data_retain_latest_copy(copy->original);
                 if( (NULL != latest) && (latest->version > copy->version) ) {
                     current_task->super.data[current_dep].data_in = latest;
@@ -2838,6 +2846,16 @@ data_lookup_of_dtd_task(parsec_execution_stream_t *es,
                     parsec_dtd_release_data_copy(latest);
                 }
             }
+#if defined(PARSEC_DEBUG_PARANOID)
+            else if( (NULL == current_task->super.data[current_dep].data_out) && (NULL != copy->original) ) {
+                /* Nobody else may have made a newer value than the one handed over */
+                parsec_data_copy_t *latest = parsec_dtd_data_retain_latest_copy(copy->original);
+                if( NULL != latest ) {
+                    assert(latest->version <= copy->version);
+                    parsec_dtd_release_data_copy(latest);
+                }
+            }
+#endif  /* defined(PARSEC_DEBUG_PARANOID) */
             /* Whatever else reads the copy (a message in flight, a task body)
              * also keeps the writer out. That holds for a copy on a device as
              * much as for the host one: the engine pins the copy it sends, and
@@ -2911,7 +2929,7 @@ output_data_of_dtd_task(parsec_execution_stream_t *es,
             !parsec_dtd_is_ordering_only((const parsec_dtd_task_class_t *)current_task->super.task_class) &&
             ((PARSEC_INOUT == (flow->op_type & PARSEC_GET_OP_TYPE)) ||
              (PARSEC_OUTPUT == (flow->op_type & PARSEC_GET_OP_TYPE))) ) {
-            written->version++;
+            parsec_data_copy_advance_version(written);
         }
     }
 
@@ -3173,6 +3191,28 @@ parsec_dtd_destroy_template( const parsec_task_class_t *tc )
     free((void*)tc);
 }
 
+#if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
+/**
+ * Body of a GPU task that belongs to a PARSEC_ATOMIC_WRITE run, the epilogue included. The stage in
+ * counted it as a writer of its own: it makes no version but the one of its run.
+ */
+static int
+parsec_dtd_atomic_write_gpu_body(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task,
+                                 parsec_gpu_exec_stream_t *gpu_stream)
+{
+    parsec_dtd_task_t *dtd_task = (parsec_dtd_task_t *)gpu_task->ec;
+    parsec_dtd_task_class_t *dtd_tc = (parsec_dtd_task_class_t *)gpu_task->ec->task_class;
+    parsec_data_copy_t *copy = gpu_task->ec->data[dtd_task->atomic_write.flow].data_out;
+
+    if( NULL != copy ) {
+        parsec_atomic_lock(&copy->original->lock);
+        parsec_dtd_atomic_write_set_version(dtd_task, copy);
+        parsec_atomic_unlock(&copy->original->lock);
+    }
+    return dtd_tc->gpu_func_ptr(gpu_device, gpu_task, gpu_stream);
+}
+#endif
+
 static parsec_hook_return_t parsec_dtd_gpu_task_submit(parsec_execution_stream_t *es, parsec_task_t *this_task)
 {
     (void) es;
@@ -3182,7 +3222,8 @@ static parsec_hook_return_t parsec_dtd_gpu_task_submit(parsec_execution_stream_t
     parsec_dtd_task_class_t *dtd_tc = (parsec_dtd_task_class_t*)this_task->task_class;
     parsec_gpu_task_t *gpu_task = (parsec_gpu_task_t*)PARSEC_OBJ_NEW(parsec_gpu_dsl_task_t);
     gpu_task->ec = (parsec_task_t *) this_task;
-    gpu_task->submit = dtd_tc->gpu_func_ptr;
+    gpu_task->submit = (0 == dtd_task->atomic_write.run) ? dtd_tc->gpu_func_ptr
+                                                         : parsec_dtd_atomic_write_gpu_body;
     gpu_task->task_type = PARSEC_GPU_TASK_TYPE_KERNEL;
     gpu_task->pushout = 0;
     gpu_task->nb_flows = dtd_tc->super.nb_flows;  /* inherit the flows from the task class */
@@ -3222,7 +3263,7 @@ static parsec_hook_return_t parsec_dtd_cpu_task_submit(parsec_execution_stream_t
             continue;
         parsec_dtd_flow_info_t *flow = FLOW_OF(dtd_task, i);
         if( PARSEC_ATOMIC_WRITE == (flow->op_type & PARSEC_GET_OP_TYPE) ) {
-            parsec_dtd_atomic_write_cpu_update(this_task->data[i].data_in);
+            parsec_dtd_atomic_write_cpu_update(dtd_task, this_task->data[i].data_in);
             continue;
         }
         if(  PARSEC_INOUT == (flow->op_type & PARSEC_GET_OP_TYPE) ||

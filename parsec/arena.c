@@ -404,7 +404,7 @@ int  parsec_arena_allocate_device_private(parsec_data_copy_t *copy,
     copy->flags = PARSEC_DATA_FLAG_ARENA |
                   PARSEC_DATA_FLAG_PARSEC_OWNED |
                   PARSEC_DATA_FLAG_PARSEC_MANAGED;
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     copy->device_private = chunk->data;
     copy->arena_chunk = chunk;
 
@@ -504,7 +504,7 @@ parsec_arena_internal_copy_new(parsec_arena_t *arena,
 #endif
         goto free_and_return;
     }
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     copy->device_private = device_private;
 #if defined(PARSEC_GPU_ALLOC_PER_TILE)
     copy->arena_chunk = NULL;
@@ -515,9 +515,8 @@ parsec_arena_internal_copy_new(parsec_arena_t *arena,
     PARSEC_DEBUG_VERBOSE(10, parsec_debug_output, "Arena:\tallocate data copy on device %d of size %zu from zone %p, data ptr %p",
                          device, size, (void*)copy->arena_chunk, (void*)copy->device_private);
 #endif
-    copy->version = 0;
-    copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-    copy->original->owner_device = device;
+    parsec_data_copy_reset(copy);
+    parsec_data_set_owner(copy->original, device);
     copy->original->preferred_device = device;
     return copy;
   free_and_return:
@@ -539,8 +538,7 @@ parsec_arena_get_new_copy(parsec_arena_t *arena,
     if( NULL == dev0_copy ) {
         return NULL;
     }
-    dev0_copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-    dev0_copy->version = 0;  /* start from somewhere */
+    parsec_data_copy_reset(dev0_copy);  /* start from somewhere */
     if( 0 == device ) {
         copy = dev0_copy;
     } else {

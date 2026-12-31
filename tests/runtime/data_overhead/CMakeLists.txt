@@ -1,0 +1,4 @@
+parsec_addtest_executable(C data_overhead SOURCES data_overhead.c)
+target_include_directories(data_overhead PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(data_overhead PRIVATE tests_common tests_runtime_common)
+target_ptg_sources(data_overhead PRIVATE "data_overhead_ptg.jdf")

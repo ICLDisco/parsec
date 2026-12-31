@@ -32,13 +32,6 @@ BEGIN_C_DECLS
  */
 #define PARSEC_DEVICE_MAX_BATCH_SIZE  64
 
-/**
- * Claiming a copy exclusively is done by driving its readers this far below
- * zero. Whoever wants to read it counts itself in and then looks at what it
- * got: a negative count means somebody is emptying or disposing of the copy,
- * and the reader steps back out.
- */
-#define PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL 1024
 struct parsec_gpu_task_s;
 typedef struct parsec_gpu_task_s parsec_gpu_task_t;
 
@@ -537,14 +530,19 @@ parsec_gpu_task_t* parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_
 /**
  * Make the host copy a device copy is written back into when its data has none,
  * from the layout the DSL gives to a flow that receives the value. @p span is
- * the number of bytes the device copy holds. The caller holds the lock of
- * @p original. Returns NULL when the copy could not be made.
+ * the number of bytes the device copy holds, and the mirror takes the layout of
+ * @p device_copy. The caller holds the lock of @p original. Returns NULL when
+ * the copy could not be made.
  */
 parsec_data_copy_t* parsec_device_gpu_create_host_mirror(parsec_data_t *original, size_t span,
-                                                         const parsec_dep_data_description_t *layout);
+                                                         const parsec_dep_data_description_t *layout,
+                                                         const parsec_data_copy_t *device_copy);
 /* Returns the number of copies that were written back, and are therefore no
  * longer dirty and can now be evicted by a reservation. */
 int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *w2r_task, parsec_execution_stream_t *es);
+
+/** Fulfill the promise of a reshape whose copies are done, after its epilog (see parsec_device_reshape()). */
+void parsec_device_reshape_complete(parsec_device_gpu_module_t *gpu_device, parsec_gpu_task_t *gpu_task);
 
 /** Tell whoever asked to be told when the host holds what @p copy held (see parsec_device_request_writeback_notify()). */
 void parsec_device_writeback_done(parsec_data_copy_t *copy);
@@ -652,6 +650,7 @@ char *parsec_device_describe_gpu_task( char *tmp, size_t len, parsec_gpu_task_t 
 #define PARSEC_GPU_TASK_TYPE_RELEASE_COPY 0x0800
 #define PARSEC_GPU_TASK_TYPE_EVACUATE     0x0400
 #define PARSEC_GPU_TASK_TYPE_WRITEBACK    0x0200  /* request, to the manager, for the write-back of one copy */
+#define PARSEC_GPU_TASK_TYPE_RESHAPE      0x0100  /* a value converted to another layout, see parsec_device_reshape() */
 #define PARSEC_GPU_TASK_TYPE_INVALID      0xf000
 
 #if defined(PARSEC_PROF_TRACE)

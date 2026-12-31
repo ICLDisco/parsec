@@ -22,15 +22,18 @@ static void parsec_data_copy_construct(parsec_data_copy_t* obj)
 {
     obj->device_index         = 0;
     obj->flags                = 0;
-    obj->coherency_state      = PARSEC_DATA_COHERENCY_INVALID;
+    obj->valid                = 0;
+    obj->dirty                = 0;
     obj->readers              = 0;
     obj->version              = 0;
     obj->older                = NULL;
     obj->original             = NULL;
     obj->device_private       = NULL;
     obj->arena_chunk          = NULL;
-    obj->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
-    obj->dtt                  = PARSEC_DATATYPE_NULL;
+    obj->filling              = 0;
+    obj->layout.datatype      = PARSEC_DATATYPE_NULL;
+    obj->layout.count         = 1;
+    obj->layout.displ         = 0;
     obj->alloc_cb             = NULL;
     obj->release_cb           = NULL;
     obj->writers              = 0;
@@ -67,15 +70,16 @@ static void parsec_data_construct(parsec_data_t* obj )
 {
     obj->owner_device     = -1;
     obj->preferred_device = -1;
-    obj->auto_sized       = 0;
     obj->has_user_device_copy = 0;
-    obj->auto_displ       = 0;
+    obj->short_columns    = 0;
+    obj->mixed_receive_bytes = 0;
     obj->key              = 0;
     obj->span             = 0;
     obj->nb_copies        = 0;
     for( uint32_t i = 0; i < parsec_nb_devices;
          obj->device_copies[i] = NULL, i++ );
     obj->dc               = NULL;
+    obj->strided          = NULL;
     parsec_atomic_lock_init(&obj->lock);
     PARSEC_DEBUG_VERBOSE(20, parsec_debug_output, "Allocate data %p", obj);
 }
@@ -127,8 +131,7 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
             int claimed_device_copy = 0;
             if( keep_held_host && !releasable && (NULL == copy->older)
              && ((0 != copy->readers) || (copy->super.super.obj_reference_count > 1)
-                 || !(claimed_device_copy = parsec_atomic_cas_int32(&copy->readers, 0,
-                                                                    -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL))) ) {
+                 || !(claimed_device_copy = parsec_data_copy_try_claim(copy))) ) {
                 /* A copy on an accelerator that somebody still reads, or holds,
                  * must stay attached: whoever holds it dereferences its original
                  * (a reader handing its pin back does so to find the data to
@@ -145,8 +148,7 @@ static void parsec_data_release_copies(parsec_data_t* obj, int keep_held_host)
                 /* The device never saw the copy change hands: it frees the memory of what it
                  * finds detached when it gets to it. The claim only had to keep it from
                  * emptying the copy, and dropping the data, from under us while we did. */
-                (void)parsec_atomic_fetch_add_int32(&copy->readers,
-                                                    PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+                parsec_data_copy_unclaim(copy);
             }
             if ( releasable ) {
                 /**
@@ -234,8 +236,8 @@ parsec_data_copy_attach(parsec_data_t* data,
         /* The runtime gives a layout only to the device copies it allocates. A
          * transfer described against this copy and read from the host one keeps
          * its layout only if the two copies have the same datatype. */
-        if( (PARSEC_DATATYPE_NULL == copy->dtt) && (NULL != data->device_copies[0]) ) {
-            copy->dtt = data->device_copies[0]->dtt;
+        if( (PARSEC_DATATYPE_NULL == copy->layout.datatype) && (NULL != data->device_copies[0]) ) {
+            copy->layout = data->device_copies[0]->layout;
         }
     }
     parsec_atomic_fetch_add_int32(&data->nb_copies, 1);
@@ -284,7 +286,7 @@ parsec_data_copy_t* parsec_data_copy_new(parsec_data_t* data, uint8_t device,
         return NULL;
     }
     copy->flags = flags;
-    copy->dtt = dtt;
+    copy->layout.datatype = dtt;
     if( PARSEC_SUCCESS != parsec_data_copy_attach(data, copy, device) ) {
         PARSEC_DATA_COPY_RELEASE(copy);
         return NULL;
@@ -367,7 +369,7 @@ static void parsec_data_mark_modified_locked(parsec_data_t *data, uint32_t devic
     uint32_t version = minimum_version;
     for( uint32_t index = 0; index < parsec_nb_devices; index++ ) {
         const parsec_data_copy_t *copy = data->device_copies[index];
-        if( (NULL == copy) || (PARSEC_DATA_COHERENCY_INVALID == copy->coherency_state) ) continue;
+        if( (NULL == copy) || !copy->valid ) continue;
         if( copy->version >= version ) version = copy->version + 1;
     }
     data->device_copies[device]->version = version;
@@ -389,7 +391,7 @@ int parsec_data_mark_modified(parsec_data_t *data, uint32_t device)
         /* Only the accelerator manager can move a cached copy to its dirty list. */
         rc = PARSEC_ERR_NOT_SUPPORTED;
     } else if( (0 != copy->readers) || (0 != copy->writers) ||
-               (PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status) ) {
+               (copy->filling) ) {
         rc = PARSEC_ERR_BUSY;
     } else {
         parsec_data_mark_modified_locked(data, device, 1);
@@ -424,17 +426,10 @@ void parsec_data_end_transfer_ownership_to_copy(parsec_data_t* data,
                          "DEV[%d]: end transfer ownership of data %p to copy %p in mode %d",
                          device, data, copy, access_mode);
     assert( NULL != copy );
-    assert(copy->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER /* this must be set by the caller */);
-    /* A copy that already holds the latest, not yet written back, value stays
-     * owned when it is only read: nothing is shared with another copy, so
-     * demoting it would let the device reclaim it as if the host had its value. */
-    if( (PARSEC_FLOW_ACCESS_READ & access_mode)
-     && ((PARSEC_DATA_COHERENCY_OWNED != copy->coherency_state)
-         || (PARSEC_FLOW_ACCESS_WRITE & access_mode)) ) {
-        copy->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-    }
-    if( PARSEC_FLOW_ACCESS_WRITE & access_mode ) {
-        copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    assert(!copy->filling /* this must be set by the caller */);
+    if( PARSEC_FLOW_ACCESS_RW & access_mode ) {
+        copy->valid = 1;
+        copy->dirty |= (0 != (PARSEC_FLOW_ACCESS_WRITE & access_mode));
     }
 }
 
@@ -462,29 +457,25 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
                          "DEV[%d]: start transfer ownership of data %p to copy %p in mode %d",
                          device, data, copy, access_mode);
 
-    switch( copy->coherency_state ) {
-    case PARSEC_DATA_COHERENCY_INVALID:
+    /* The value wanted is the newest one. A replica of an older version stays
+     * readable: versions, not states, tell them apart. */
+    if( !copy->valid ) {
         transfer_required = 1;
         if( -1 == valid_copy ) {
             for( i = 0; i < parsec_nb_devices; i++ ) {
-                if( NULL == data->device_copies[i] ) continue;
-                if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-                assert( PARSEC_DATA_COHERENCY_EXCLUSIVE == data->device_copies[i]->coherency_state
-                     || PARSEC_DATA_COHERENCY_SHARED == data->device_copies[i]->coherency_state );
-                valid_copy = i;
+                if( (NULL == data->device_copies[i]) || !data->device_copies[i]->valid ) continue;
+                if( (-1 == valid_copy) ||
+                    (data->device_copies[i]->version > data->device_copies[valid_copy]->version) ) {
+                    valid_copy = i;
+                }
             }
         }
-        break;
-
-    case PARSEC_DATA_COHERENCY_SHARED:
-        /* Ownership is not a reliable marker of the most recent value here: a
-         * copy written on an accelerator is demoted to SHARED once it has been
-         * pushed out to the host, while the replicas that the write superseded
-         * on the other devices also stay SHARED. Only the version distinguishes
-         * them, so refresh this copy as soon as a readable one is newer. */
+    } else {
+        /* Ownership is not a reliable marker of the most recent value: a copy
+         * written on an accelerator keeps it until it is pushed out, while the
+         * replicas its write superseded stay readable. */
         for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
+            if( (NULL == data->device_copies[i]) || !data->device_copies[i]->valid ) continue;
             if( data->device_copies[i]->version <= copy->version ) continue;
             if( !transfer_required ||
                 (data->device_copies[i]->version > data->device_copies[valid_copy]->version) ) {
@@ -492,63 +483,10 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
             }
             transfer_required = 1;
         }
-        break;
-
-    case PARSEC_DATA_COHERENCY_EXCLUSIVE:
-#if defined(PARSEC_DEBUG_PARANOID)
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            assert( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state );
-        }
-#endif  /* defined(PARSEC_DEBUG_PARANOID) */
-        break;
-
-    case PARSEC_DATA_COHERENCY_OWNED:
-        assert( device == data->owner_device ); /* memory is owned, better be me otherwise 2 writers: wrong JDF */
-#if defined(PARSEC_DEBUG_PARANOID)
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            assert( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state
-                 || PARSEC_DATA_COHERENCY_SHARED == data->device_copies[i]->coherency_state );
-            assert( copy->version >= data->device_copies[i]->version );
-        }
-#endif  /* defined(PARSEC_DEBUG_PARANOID) */
-        break;
     }
 
-    if( PARSEC_FLOW_ACCESS_READ & access_mode ) {
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( device == i || NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-            if( PARSEC_DATA_COHERENCY_OWNED == copy->coherency_state
-             && !(PARSEC_FLOW_ACCESS_WRITE & access_mode) ) {
-                 if( data->device_copies[i]->version < copy->version ) {
-                     data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
-                 }
-                 data->owner_device = -1;
-            }
-            if( PARSEC_DATA_COHERENCY_EXCLUSIVE == data->device_copies[i]->coherency_state ) {
-                assert(data->device_copies[i]->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER);
-                data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-            }
-        }
-    }
-    else transfer_required = 0; /* finally we'll just overwrite w/o read */
-
-    if( PARSEC_FLOW_ACCESS_WRITE & access_mode ) {
-        for( i = 0; i < parsec_nb_devices; i++ ) {
-            if( NULL == data->device_copies[i] ) continue;
-            if( PARSEC_DATA_COHERENCY_INVALID == data->device_copies[i]->coherency_state ) continue;
-            /* A copy being filled is invalid and was skipped above. One that
-             * still holds its value and is marked under transfer is at one end
-             * of a write-back to the host: the device copy it reads, or the host
-             * copy it overwrites with an older version. Demoting it to shared
-             * is harmless (the host copy already is): the write-back completion
-             * marks both ends shared with the version that reached the host,
-             * which is older than the one the new owner is about to write.
-             */
-            data->device_copies[i]->coherency_state = PARSEC_DATA_COHERENCY_SHARED;
-        }
+    if( !(PARSEC_FLOW_ACCESS_READ & access_mode) ) {
+        transfer_required = 0; /* finally we'll just overwrite w/o read */
     }
 
   bookkeeping:
@@ -568,34 +506,24 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
 
     assert( -1 != valid_copy );
     /* transfer is required, mark the destination copy invalid until
-     * end_transfer_ownership removes the UNDER_TRANSFER flag. */
-    copy->coherency_state = PARSEC_DATA_COHERENCY_INVALID;
+     * end_transfer_ownership removes the filling bit. */
+    parsec_data_copy_invalidate(copy);
     return valid_copy;
 }
 
 void parsec_data_copy_dump(parsec_data_copy_t* copy)
 {
-    char *transfer = "---", flags[] = "-----", *coherency = "undef";
-    switch(copy->data_transfer_status) {
-        case PARSEC_DATA_STATUS_NOT_TRANSFER: transfer = "no"; break;
-        case PARSEC_DATA_STATUS_UNDER_TRANSFER: transfer = "yes"; break;
-        case PARSEC_DATA_STATUS_COMPLETE_TRANSFER: transfer = "no"; break;
-    }
+    char flags[] = "----";
     if (copy->flags & PARSEC_DATA_FLAG_ARENA) flags[0] = 'A';
-    if (copy->flags & PARSEC_DATA_FLAG_TRANSIT) flags[1] = 'T';
-    if (copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED) flags[2] = 'P';
-    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_MANAGED) flags[3] = 'M';
-    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) flags[4] = 'O';
+    if (copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED) flags[1] = 'P';
+    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_MANAGED) flags[2] = 'M';
+    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) flags[3] = 'O';
 
-    if( PARSEC_DATA_COHERENCY_INVALID   == copy->coherency_state ) coherency = "invalid";
-    if( PARSEC_DATA_COHERENCY_OWNED     == copy->coherency_state ) coherency = "owned";
-    if( PARSEC_DATA_COHERENCY_EXCLUSIVE == copy->coherency_state ) coherency = "exclusive";
-    if( PARSEC_DATA_COHERENCY_SHARED    == copy->coherency_state ) coherency = "shared";
 
-    parsec_debug_verbose(0, 0, "%s  [%d]: copy %p [ref %d] coherency %s readers %d version %u transit %s flags %s\n"
+    parsec_debug_verbose(0, 0, "%s  [%d]: copy %p [ref %d] %s readers %d version %u transit %s flags %s\n"
                                "          older %p orig %p [%llx] arena %p dev_priv %p\n",
                          ((NULL != copy->original) && (copy->original->owner_device == copy->device_index)) ? "*" : " ",
-                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, coherency, copy->readers, copy->version, transfer, flags,
+                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, copy->valid ? "valid" : "invalid", copy->readers, copy->version, copy->filling ? "yes" : "no", flags,
                          (void *)copy->older, (void *)copy->original,
                          (NULL != copy->original) ? (unsigned long)copy->original->key : (unsigned long)-1, (void *)copy->arena_chunk, copy->device_private);
 }
@@ -636,11 +564,10 @@ void* parsec_data_get_ptr(parsec_data_t* data, uint32_t device)
     return PARSEC_DATA_COPY_GET_PTR(copy);
 }
 
-parsec_data_t*
-parsec_data_create( parsec_data_t **holder,
-                   parsec_data_collection_t *desc,
-                   parsec_data_key_t key,
-                   void *ptr, size_t size, parsec_data_flag_t flags )
+static inline parsec_data_t*
+data_create( parsec_data_t **holder, parsec_data_collection_t *desc,
+             parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
+             parsec_datatype_t datatype, int short_columns, const parsec_data_strided_t *strided )
 {
     parsec_data_t *data = *holder;
 
@@ -648,15 +575,17 @@ parsec_data_create( parsec_data_t **holder,
         parsec_data_copy_t* data_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
         data = PARSEC_OBJ_NEW(parsec_data_t);
 
-        data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+        data_copy->valid = 1;
         data_copy->device_private = ptr;
-        data_copy->dtt = desc->default_dtt;
+        data_copy->layout.datatype = datatype;
         data_copy->flags = flags;
 
         data->owner_device = 0;
         data->key = key;
         data->dc = desc;
         data->span = size;
+        data->short_columns = (uint8_t)short_columns;
+        data->strided = strided;
         parsec_data_copy_attach(data, data_copy, 0);
 
         if( !parsec_atomic_cas_ptr(holder, NULL, data) ) {
@@ -670,13 +599,30 @@ parsec_data_create( parsec_data_t **holder,
     } else {
         /* Do we have a copy of this data */
         if( NULL == data->device_copies[0] ) {
-            parsec_data_copy_t* data_copy = parsec_data_copy_new(data, 0, desc->default_dtt, flags);
+            parsec_data_copy_t* data_copy = parsec_data_copy_new(data, 0, datatype, flags);
             data_copy->device_private = ptr;
         }
     }
 
     assert( data->key == key );
     return data;
+}
+
+parsec_data_t*
+parsec_data_create( parsec_data_t **holder,
+                   parsec_data_collection_t *desc,
+                   parsec_data_key_t key,
+                   void *ptr, size_t size, parsec_data_flag_t flags )
+{
+    return data_create(holder, desc, key, ptr, size, flags, desc->default_dtt, 0, NULL);
+}
+
+parsec_data_t*
+parsec_data_create_typed( parsec_data_t **holder, parsec_data_collection_t *desc,
+                          parsec_data_key_t key, void *ptr, size_t size, parsec_data_flag_t flags,
+                          parsec_datatype_t datatype, int short_columns, const parsec_data_strided_t *strided )
+{
+    return data_create(holder, desc, key, ptr, size, flags, datatype, short_columns, strided);
 }
 
 parsec_data_t*
@@ -689,9 +635,9 @@ parsec_data_create_with_type( parsec_data_collection_t *desc,
     parsec_data_copy_t* data_copy = PARSEC_OBJ_NEW(parsec_data_copy_t);
     clone = PARSEC_OBJ_NEW(parsec_data_t);
 
-    data_copy->coherency_state = PARSEC_DATA_COHERENCY_OWNED;
+    data_copy->valid = 1;
     data_copy->device_private = ptr;
-    data_copy->dtt = dtt;
+    data_copy->layout.datatype = dtt;
 
     clone->owner_device = 0;
     clone->key = key;
@@ -855,8 +801,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
         if( (copy->super.super.obj_reference_count > 1)
          || (0 != (copy->flags & PARSEC_DATA_FLAG_ORPHAN)) )
             break;
-        if( !parsec_atomic_cas_int32(&copy->readers, 0,
-                                     -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL) )
+        if( !parsec_data_copy_try_claim(copy) )
             break;
         /* A copy being filled counts as used, whatever its reader and reference
          * counts say. Whoever started the transfer comes back to it when the
@@ -866,17 +811,15 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
          * reads from, which for a copy being filled is the source, not this
          * one.
          */
-        if( PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status ) {
-            parsec_atomic_fetch_add_int32(&copy->readers,
-                                          PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+        if( copy->filling ) {
+            parsec_data_copy_unclaim(copy);
             break;
         }
     }
     if( claimed != parsec_nb_devices ) {  /* hand back what we had claimed */
         for( uint32_t i = 0; i < claimed; i++) {
             if (NULL == (copy = data->device_copies[i])) continue;
-            parsec_atomic_fetch_add_int32(&copy->readers,
-                                          PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL);
+            parsec_data_copy_unclaim(copy);
         }
         goto unlock;
     }
@@ -884,7 +827,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
     for( uint32_t i = 0; i < parsec_nb_devices; i++) {
         if (NULL == (copy = data->device_copies[i])) continue;
         assert(1 == copy->super.super.obj_reference_count &&
-               -PARSEC_DEVICE_DATA_COPY_ATOMIC_SENTINEL == copy->readers);
+               -PARSEC_DATA_COPY_CLAIMED == copy->readers);
         copy->flags &= ~PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED;
 #if defined(PARSEC_HAVE_DEV_CUDA_SUPPORT) || defined(PARSEC_HAVE_DEV_HIP_SUPPORT) || defined(PARSEC_HAVE_DEV_LEVEL_ZERO_SUPPORT)
         if (parsec_mca_device_is_gpu(copy->device_index) &&

@@ -12,6 +12,7 @@
 #include "parsec/parsec_internal.h"
 #include "parsec/utils/debug.h"
 #include "parsec/data.h"
+#include "parsec/data_internal.h"
 #include "parsec/data_distribution.h"
 #include "parsec/data_dist/matrix/matrix.h"
 #include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
@@ -28,17 +29,63 @@ static parsec_data_key_t tiled_matrix_data_key(struct parsec_data_collection_s *
 
 static int      tiled_matrix_key_to_string(struct parsec_data_collection_s * desc, parsec_data_key_t datakey, char * buffer, uint32_t buffer_size);
 
+/* Describe how a tile of a LAPACK storage moves between host memory, where its
+ * columns are llm elements apart, and a device, where they are mb apart. NULL
+ * for the tiles that are contiguous in host memory. */
+static const parsec_data_strided_t *
+tiled_matrix_tile_strided(parsec_tiled_matrix_t *matrix, parsec_data_key_t key)
+{
+    if( (PARSEC_MATRIX_LAPACK != matrix->storage) || (matrix->llm <= matrix->mb) ) return NULL;
+
+    const int last_row = (key % matrix->lmt) == (parsec_data_key_t)matrix->lmt - 1;
+    const int last_col = (key / matrix->lmt) == (parsec_data_key_t)matrix->lnt - 1;
+    const int rows = last_row ? matrix->lm - (matrix->lmt - 1) * matrix->mb : matrix->mb;
+    const int cols = last_col ? matrix->ln - (matrix->lnt - 1) * matrix->nb : matrix->nb;
+    const int kind = (rows < matrix->mb ? 1 : 0) | (cols < matrix->nb ? 2 : 0);
+
+    parsec_data_strided_t *strided = matrix->strided[kind];
+    if( NULL != strided ) return strided;
+
+    const size_t elem_size = parsec_datadist_getsizeoftype(matrix->mtype);
+    strided = malloc(sizeof(*strided));
+    strided->column_bytes  = (size_t)rows * elem_size;
+    strided->nb_columns    = (size_t)cols;
+    strided->host_stride   = (size_t)matrix->llm * elem_size;
+    strided->device_stride = (size_t)matrix->mb * elem_size;
+    if( !parsec_atomic_cas_ptr(&matrix->strided[kind], NULL, strided) ) free(strided);
+    return matrix->strided[kind];
+}
+
+/* The datatype of the tile of a key. short_columns is set when the tile owns
+ * fewer rows than a full one. */
+static parsec_datatype_t tiled_matrix_tile_datatype(const parsec_tiled_matrix_t *matrix,
+                                                    parsec_data_key_t key, int *short_columns)
+{
+    const parsec_data_key_t lmt = (parsec_data_key_t)matrix->lmt;
+    int kind = 0;
+
+    if( (PARSEC_DATATYPE_NULL != matrix->boundary_dtt[0]) && ((key % lmt) == lmt - 1) ) kind |= 1;
+    if( (PARSEC_DATATYPE_NULL != matrix->boundary_dtt[1]) &&
+        ((key / lmt) == (parsec_data_key_t)matrix->lnt - 1) ) kind |= 2;
+    *short_columns = kind & 1;
+    return (0 == kind) ? matrix->super.default_dtt : matrix->boundary_dtt[kind - 1];
+}
+
 parsec_data_t*
 parsec_tiled_matrix_create_data(parsec_tiled_matrix_t* matrix,
                          void* ptr,
                          int pos,
                          parsec_data_key_t key)
 {
+    int short_columns;
+    parsec_datatype_t datatype = tiled_matrix_tile_datatype(matrix, key, &short_columns);
+
     assert( pos <= matrix->nb_local_tiles );
-    return parsec_data_create( matrix->data_map + pos,
-                              &(matrix->super), key, ptr,
-                              matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
-                              PARSEC_DATA_FLAG_PARSEC_MANAGED);
+    return parsec_data_create_typed( matrix->data_map + pos,
+                                     &(matrix->super), key, ptr,
+                                     matrix->bsiz * parsec_datadist_getsizeoftype(matrix->mtype),
+                                     PARSEC_DATA_FLAG_PARSEC_MANAGED, datatype, short_columns,
+                                     tiled_matrix_tile_strided(matrix, key) );
 }
 
 void
@@ -134,6 +181,9 @@ void parsec_tiled_matrix_init( parsec_tiled_matrix_t *tdesc,
         o->key_dim = NULL;
     }
 
+    for( int kind = 0; kind < 3; kind++ ) tdesc->boundary_dtt[kind] = PARSEC_DATATYPE_NULL;
+    for( int kind = 0; kind < 4; kind++ ) tdesc->strided[kind] = NULL;
+
     /* Define the default datatype of the datacollection */
     parsec_datatype_t elem_dt = PARSEC_DATATYPE_NULL;
     ptrdiff_t extent;
@@ -151,8 +201,16 @@ parsec_tiled_matrix_destroy( parsec_tiled_matrix_t *tdesc )
 {
     parsec_data_collection_t *dc = (parsec_data_collection_t*)tdesc;
     parsec_type_free(&dc->default_dtt);
+    for( int kind = 0; kind < 3; kind++ ) {
+        if( PARSEC_DATATYPE_NULL != tdesc->boundary_dtt[kind] )
+            parsec_type_free(&tdesc->boundary_dtt[kind]);
+    }
 
     parsec_tiled_matrix_destroy_data( tdesc );
+    for( int kind = 0; kind < 4; kind++ ) {
+        free(tdesc->strided[kind]);
+        tdesc->strided[kind] = NULL;
+    }
     parsec_data_collection_destroy( dc );
 }
 

@@ -756,6 +756,8 @@ typedef struct {
     uint32_t                     output_usage;
     data_repo_entry_t           *output_entry; /* Current task repo entry */
     data_repo_t                 *output_repo;  /* Current task repo */
+    parsec_data_copy_t          *handed_copy;  /* Copy put in the output entry, and the number */
+    int32_t                      handed_refs;  /* of references still to be taken on it */
                                                /* Both entry and repo need to be passed to the callbacks
                                                 * of iterate successors during release deps of. The entry
                                                 * is set as input on the successor ready tasks during
@@ -767,6 +769,17 @@ typedef struct {
     struct parsec_remote_deps_s *remote_deps;
 #endif
 } parsec_release_dep_fct_arg_t;
+
+/* Take, at once, one reference for every successor handed the same copy. It has to
+ * happen before any of them can run. */
+static inline void parsec_release_dep_fct_take_refs(parsec_release_dep_fct_arg_t *arg)
+{
+    if( 0 != arg->handed_refs ) {
+        PARSEC_DATA_COPY_RETAIN_N(arg->handed_copy, arg->handed_refs);
+        parsec_repo_entry_refs_handed(arg->output_entry, arg->handed_refs);
+        arg->handed_refs = 0;
+    }
+}
 
 
 /**

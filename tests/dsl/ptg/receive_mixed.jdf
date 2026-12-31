@@ -1,0 +1,317 @@
+extern "C" %{
+/*
+ * Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
+ */
+
+/**
+ * One payload of N doubles, read on each remote process by tasks that declare
+ * it differently (the receive rule of docs/design/data-model.md).
+ *
+ * MODE 0: RV (a vector of N doubles), RH (the first N/2), W (N doubles,
+ *         writes), RD (N doubles) and RB (8N bytes). RD and RH share the
+ *         received buffer; the others get a converted copy.
+ * MODE 1: RV2 (another vector) and RH. No description holds the message in
+ *         order, so it is received packed and both convert.
+ * MODE 2: RA (AUTO), W and RB. RA shares the received buffer.
+ *
+ * W runs first and overwrites its copy, the other readers wait for it: their
+ * conversions happen after the write, so W must not write the buffer they
+ * convert from. A writer and a reader that declare the same type still share
+ * one converted copy, as PTG tasks of one type do (no copy-on-write yet).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "parsec.h"
+#include "parsec/data_internal.h"
+#include "parsec/data_dist/matrix/two_dim_rectangle_cyclic.h"
+#include "tests/tests_runtime.h"
+#include "tests/dsl/ptg/auto_receive.h"
+
+static int32_t g_errors = 0;
+static int32_t g_checks = 0;
+
+static inline double value_of(int k, int i) { return (double)k + 0.25 * (double)i; }
+
+/* Element i of the payload is at (i / block) * stride + i % block of the copy;
+ * shared says whether the copy must be the received buffer. */
+static void check(const char *name, int k, const parsec_data_copy_t *copy, const double *p,
+                  int count, int block, int stride, parsec_datatype_t dtt, size_t shared_bytes)
+{
+    int err = 0;
+    for(int i = 0; i < count; i++) {
+        double found = p[(i / block) * stride + i % block];
+        if( found != value_of(k, i) ) {
+            fprintf(stderr, "receive_mixed: %s(%d) element %d is %g, expected %g (shared bytes %u)\n",
+                    name, k, i, found, value_of(k, i), copy->original->mixed_receive_bytes);
+            err++;
+            break;
+        }
+    }
+    if( copy->layout.datatype != dtt ) {
+        fprintf(stderr, "receive_mixed: %s(%d) got a copy of another datatype\n", name, k);
+        err++;
+    }
+    if( copy->original->mixed_receive_bytes != shared_bytes ) {
+        fprintf(stderr, "receive_mixed: %s(%d) %s the received buffer\n", name, k,
+                (0 == shared_bytes) ? "was not expected to read" : "was expected to read");
+        err++;
+    }
+    (void)parsec_atomic_fetch_inc_int32(&g_checks);
+    if( err ) (void)parsec_atomic_fetch_add_int32(&g_errors, err);
+}
+%}
+
+descA      [type = "parsec_matrix_block_cyclic_t*"]
+NT         [type = int]
+N          [type = int]
+WS         [type = int]
+MODE       [type = int]
+VEC_DTT    [type = parsec_datatype_t]
+VEC2_DTT   [type = parsec_datatype_t]
+
+PROD(k)
+k = 0 .. NT-1
+prank = %{ return k % WS; %}
+
+: descA(prank, 0)
+
+WRITE A <- NEW                            [type = DEFAULT]
+     -> (0 == MODE) ? A RV(k, 1 .. WS-1)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (1 == MODE) ? A RV2(k, 1 .. WS-1) [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (2 == MODE) ? A RA(k, 1 .. WS-1)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (2 != MODE) ? A RH(k, 1 .. WS-1)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (1 != MODE) ? A W(k, 1 .. WS-1)   [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (0 == MODE) ? A RD(k, 1 .. WS-1)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+     -> (1 != MODE) ? A RB(k, 1 .. WS-1)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+
+BODY
+{
+    for(int i = 0; i < N; i++) ((double*)A)[i] = value_of(k, i);
+}
+END
+
+W(k, s)
+k = 0 .. NT-1
+s = 1 .. ((1 != MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+RW A  <- A PROD(k)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+CTL C -> (0 == MODE) ? C RD(k, s)
+      -> (1 != MODE) ? C RB(k, s)
+      -> (0 == MODE) ? C RH(k, s)
+      -> (0 == MODE) ? C RV(k, s)
+      -> (2 == MODE) ? C RA(k, s)
+
+BODY
+{
+    check("W", k, _f_A, (const double*)A, N, N, N, parsec_datatype_double_t, 0);
+    for(int i = 0; i < N; i++) ((double*)A)[i] = -1.0;
+}
+END
+
+RD(k, s)
+k = 0 .. NT-1
+s = 1 .. ((0 == MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N; %}]
+CTL C  <- (0 == MODE) ? C W(k, s)
+
+BODY
+{
+    check("RD", k, _f_A, (const double*)A, N, N, N, parsec_datatype_double_t,
+          (size_t)N * sizeof(double));
+}
+END
+
+RB(k, s)
+k = 0 .. NT-1
+s = 1 .. ((1 != MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [type_remote = DEFAULT  layout_remote = parsec_datatype_int8_t  count_remote = %{ return N * 8; %}]
+CTL C  <- (1 != MODE) ? C W(k, s)
+
+BODY
+{
+    check("RB", k, _f_A, (const double*)A, N, N, N, parsec_datatype_int8_t, 0);
+}
+END
+
+RH(k, s)
+k = 0 .. NT-1
+s = 1 .. ((2 != MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [type_remote = DEFAULT  layout_remote = parsec_datatype_double_t  count_remote = %{ return N / 2; %}]
+CTL C  <- (0 == MODE) ? C W(k, s)
+
+BODY
+{
+    check("RH", k, _f_A, (const double*)A, N / 2, N, N, parsec_datatype_double_t,
+          (0 == MODE) ? (size_t)N * sizeof(double) : 0);
+}
+END
+
+RV(k, s)
+k = 0 .. NT-1
+s = 1 .. ((0 == MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [type_remote = VEC]
+CTL C  <- (0 == MODE) ? C W(k, s)
+
+BODY
+{
+    check("RV", k, _f_A, (const double*)A, N, 2, 4, VEC_DTT, 0);
+}
+END
+
+RV2(k, s)
+k = 0 .. NT-1
+s = 1 .. ((1 == MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [type_remote = VEC2]
+
+BODY
+{
+    check("RV2", k, _f_A, (const double*)A, N, 4, 8, VEC2_DTT, 0);
+}
+END
+
+RA(k, s)
+k = 0 .. NT-1
+s = 1 .. ((2 == MODE) ? WS-1 : 0)
+r = %{ return (k + s) % WS; %}
+
+: descA(r, 0)
+
+READ A <- A PROD(k)  [shape = %{ auto_receive(&spec->data, dep_ctx, parsec_datatype_double_t); %}]
+CTL C  <- (2 == MODE) ? C W(k, s)
+
+BODY
+{
+    check("RA", k, _f_A, (const double*)A, N, N, N, parsec_datatype_double_t,
+          (size_t)N * sizeof(double));
+}
+END
+
+extern "C" %{
+int main(int argc, char **argv)
+{
+    parsec_context_t *parsec = NULL;
+    parsec_receive_mixed_taskpool_t *tp;
+    parsec_matrix_block_cyclic_t descA;
+    parsec_arena_datatype_t *adt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    parsec_arena_datatype_t *vadt = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    parsec_arena_datatype_t *vadt2 = PARSEC_OBJ_NEW(parsec_arena_datatype_t);
+    parsec_datatype_t vec, vec2;
+    int rank = 0, world = 1, nt = 32, n = 32, rc;
+    int32_t local[2], global[2];
+    int pargc = 0;
+    char **pargv = NULL;
+
+    for(int i = 1; i < argc; i++) {
+        if( 0 == strcmp(argv[i], "--") ) {
+            pargc = argc - i;
+            pargv = argv + i;
+            break;
+        }
+        if( 0 == strncmp(argv[i], "-n=", 3) ) {
+            nt = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+        if( 0 == strncmp(argv[i], "-d=", 3) ) {
+            n = (int)strtol(argv[i] + 3, NULL, 10);
+            continue;
+        }
+    }
+    if( nt < 1 ) nt = 1;
+    if( n < 8 ) n = 8;
+    n &= ~7;  /* a whole number of blocks of both vectors */
+
+    rc = parsec_tests_context_init(-1, PARSEC_TEST_THREAD_SERIALIZED, &pargc, &pargv,
+                                   &parsec, &rank, &world);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_init");
+
+    /* one tile per process, only to place the tasks */
+    parsec_matrix_block_cyclic_init(&descA, PARSEC_MATRIX_BYTE, PARSEC_MATRIX_TILE,
+                                    rank, 1, 1, world, 1,
+                                    0, 0, world, 1,
+                                    world, 1, 1, 1, 0, 0);
+    descA.mat = parsec_data_allocate((size_t)descA.super.nb_local_tiles *
+                                     (size_t)descA.super.bsiz *
+                                     parsec_datadist_getsizeoftype(PARSEC_MATRIX_BYTE));
+
+    rc = parsec_matrix_adt_define_rect(adt, parsec_datatype_double_t, n, 1, n);
+    PARSEC_CHECK_ERROR(rc, "parsec_matrix_adt_define_rect");
+    /* blocks of 2 doubles every 4, and blocks of 4 every 8: both hold n doubles */
+    rc = parsec_type_create_vector(n / 2, 2, 4, parsec_datatype_double_t, &vec);
+    PARSEC_CHECK_ERROR(rc, "parsec_type_create_vector");
+    rc = parsec_arena_datatype_set_type(vadt, (size_t)(2 * n) * sizeof(double),
+                                        PARSEC_ARENA_ALIGNMENT_SSE, vec);
+    PARSEC_CHECK_ERROR(rc, "parsec_arena_datatype_set_type");
+    rc = parsec_type_create_vector(n / 4, 4, 8, parsec_datatype_double_t, &vec2);
+    PARSEC_CHECK_ERROR(rc, "parsec_type_create_vector");
+    rc = parsec_arena_datatype_set_type(vadt2, (size_t)(2 * n) * sizeof(double),
+                                        PARSEC_ARENA_ALIGNMENT_SSE, vec2);
+    PARSEC_CHECK_ERROR(rc, "parsec_arena_datatype_set_type");
+
+    for(int mode = 0; mode < 3; mode++) {
+        tp = parsec_receive_mixed_new(&descA, nt, n, world, mode, vec, vec2);
+        assert(NULL != tp);
+        tp->arenas_datatypes[PARSEC_receive_mixed_DEFAULT_ADT_IDX] = *adt;
+        tp->arenas_datatypes[PARSEC_receive_mixed_VEC_ADT_IDX] = *vadt;
+        tp->arenas_datatypes[PARSEC_receive_mixed_VEC2_ADT_IDX] = *vadt2;
+        rc = parsec_context_add_taskpool(parsec, &tp->super);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_add_taskpool");
+        rc = parsec_context_start(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_start");
+        rc = parsec_context_wait(parsec);
+        PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
+        parsec_taskpool_free(&tp->super);
+    }
+
+    local[0] = g_errors;
+    local[1] = g_checks;
+    rc = parsec_tests_allreduce(parsec, local, global, 2, parsec_datatype_int32_t,
+                                PARSEC_TESTS_REDUCE_SUM);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_allreduce");
+
+    parsec_matrix_adt_free(&adt);
+    parsec_matrix_adt_free(&vadt);
+    parsec_matrix_adt_free(&vadt2);
+    parsec_data_free(descA.mat);
+    parsec_tiled_matrix_destroy((parsec_tiled_matrix_t*)&descA);
+    rc = parsec_tests_context_fini(&parsec);
+    PARSEC_CHECK_ERROR(rc, "parsec_tests_context_fini");
+
+    /* per remote process: 5 tasks in mode 0, 2 in mode 1, 3 in mode 2 */
+    if( (0 != global[0]) || (global[1] != 10 * nt * (world - 1)) ) {
+        fprintf(stderr, "receive_mixed: FAILED (%d errors, %d checks of %d)\n",
+                global[0], global[1], 10 * nt * (world - 1));
+        return EXIT_FAILURE;
+    }
+    if( 0 == rank ) {
+        printf("receive_mixed: PASS (nt=%d, doubles=%d, processes=%d, checks=%d)\n",
+               nt, n, world, global[1]);
+    }
+    return EXIT_SUCCESS;
+}
+%}

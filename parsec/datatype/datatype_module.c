@@ -230,6 +230,19 @@ parsec_type_contiguous_in_order(parsec_datatype_t dtt)
 }
 
 int
+parsec_type_segments(parsec_datatype_t type, int max_segments,
+                     parsec_type_segment_t **segments, int *nb_segments)
+{
+    if( !parsec_datatype_module_ready() ) {
+        return PARSEC_ERR_NOT_FOUND;
+    }
+    if( NULL == parsec_datatype_selected_module->segments ) {
+        return PARSEC_ERR_NOT_SUPPORTED;
+    }
+    return parsec_datatype_selected_module->segments(type, max_segments, segments, nb_segments);
+}
+
+int
 parsec_type_get_name(parsec_datatype_t type, char *name, size_t size)
 {
     /* No warning when the backend is missing: this is for traces, which may

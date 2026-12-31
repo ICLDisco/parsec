@@ -281,6 +281,11 @@ extern int parsec_device_default_chore_flags;
  * on the host to remain universally available.
  */
 extern int parsec_device_peer_mesh_incomplete;
+/**
+ * Whether a value an accelerator holds is reshaped there (MCA parameter
+ * device_reshape, enabled by default) or brought to the host first.
+ */
+extern int parsec_device_reshape_enabled;
 
 /**
  * Announce that something which is not a task is reading a copy's memory, and

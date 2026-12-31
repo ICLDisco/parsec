@@ -22,6 +22,7 @@
 #include "parsec/data_internal.h"
 #include "parsec/execution_stream.h"
 #include "parsec/datatype.h"
+#include "parsec/datatype_module.h"
 #include "parsec/parsec_comm_engine.h"
 #include "tests/tests_runtime.h"
 
@@ -332,6 +333,76 @@ static void test_pack_unpack(void)
     parsec_type_free(&two_rows);
 }
 
+/* Walking the runs of a type gives the bytes the engine takes through it, in
+ * the same order, and across consecutive elements. */
+static void check_segments(parsec_datatype_t type, const char *what)
+{
+    int32_t source[64], packed[64], walked[64];
+    parsec_type_segment_t *segments = NULL;
+    parsec_datatype_t dense = PARSEC_DATATYPE_NULL;
+    ptrdiff_t lower_bound, extent;
+    int size, nb_segments = 0, nb_ints;
+    size_t walked_bytes = 0;
+
+    for( int index = 0; index < 64; index++ ) source[index] = index;
+    if( (PARSEC_SUCCESS != parsec_type_size(type, &size)) ||
+        (PARSEC_SUCCESS != parsec_type_extent(type, &lower_bound, &extent)) ||
+        (PARSEC_SUCCESS != parsec_type_segments(type, 64, &segments, &nb_segments)) ) {
+        check(0, what);
+        return;
+    }
+    nb_ints = 2 * size / (int)sizeof(int32_t);
+    check(PARSEC_SUCCESS == parsec_type_create_contiguous(nb_ints, parsec_datatype_int32_t, &dense), what);
+    check(0 == reshape(dense, 1, packed, type, 2, source), what);
+    for( int element = 0; element < 2; element++ ) {
+        for( int index = 0; index < nb_segments; index++ ) {
+            memcpy((char*)walked + walked_bytes,
+                   (char*)source + element * extent + segments[index].displacement, segments[index].length);
+            walked_bytes += segments[index].length;
+        }
+    }
+    check((nb_ints * sizeof(int32_t) == walked_bytes) && (0 == memcmp(walked, packed, walked_bytes)), what);
+    free(segments);
+    parsec_type_free(&dense);
+}
+
+static void test_segments(void)
+{
+    parsec_datatype_t two_rows = PARSEC_DATATYPE_NULL, lower = PARSEC_DATATYPE_NULL;
+    parsec_datatype_t resized = PARSEC_DATATYPE_NULL, nested = PARSEC_DATATYPE_NULL;
+    int blocklengths[3] = { 3, 2, 1 }, displacements[3] = { 0, 4, 8 };
+    parsec_type_segment_t *segments = NULL;
+    int nb_segments = 0;
+
+    check(PARSEC_SUCCESS == make_two_rows(&two_rows), "create the vector");
+    check_segments(two_rows, "the runs of a vector");
+    check(PARSEC_ERR_NOT_SUPPORTED == parsec_type_segments(two_rows, 1, &segments, &nb_segments),
+          "a type with more runs than asked for is refused");
+
+    check(PARSEC_SUCCESS == parsec_type_create_indexed(3, blocklengths, displacements,
+                                                       parsec_datatype_int32_t, &lower),
+          "create the lower triangle");
+    check_segments(lower, "the runs of an indexed type");
+    check(PARSEC_SUCCESS == parsec_type_create_resized(lower, 0, 10 * sizeof(int32_t), &resized),
+          "resize the lower triangle");
+    check_segments(resized, "the runs of a resized type");
+    check(PARSEC_SUCCESS == parsec_type_create_contiguous(2, resized, &nested), "two triangles");
+    check_segments(nested, "the runs of a type built from another");
+    parsec_type_free(&nested);
+
+    nested = make_struct(parsec_datatype_int32_t, 2, 0, two_rows, 1, 4 * sizeof(int32_t));
+    check_segments(nested, "the runs of a structure");
+    parsec_type_free(&nested);
+    check(PARSEC_SUCCESS == parsec_type_create_hvector(3, 2, 5 * sizeof(int32_t), parsec_datatype_int32_t, &nested),
+          "hvector");
+    check_segments(nested, "the runs of a vector with a stride in bytes");
+    parsec_type_free(&nested);
+
+    parsec_type_free(&resized);
+    parsec_type_free(&lower);
+    parsec_type_free(&two_rows);
+}
+
 int main(int argc, char *argv[])
 {
     parsec_context_t *parsec;
@@ -360,6 +431,7 @@ int main(int argc, char *argv[])
     test_struct_extents();
     test_truncation();
     test_pack_unpack();
+    test_segments();
 
     parsec_tests_context_fini(&parsec);
     if( 0 != failures ) {

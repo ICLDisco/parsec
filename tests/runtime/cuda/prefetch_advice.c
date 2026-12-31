@@ -108,7 +108,7 @@ static int32_t reference_count_of_host_copy(parsec_data_t *data)
 static int prefetch_done(parsec_data_t *data, int device_index)
 {
     parsec_data_copy_t *copy = data->device_copies[device_index];
-    return (NULL != copy) && (PARSEC_DATA_STATUS_COMPLETE_TRANSFER == copy->data_transfer_status);
+    return (NULL != copy) && copy->valid && !copy->filling;
 }
 
 /* Phase 1: a task on a device that was advised to prefetch while it had no manager */

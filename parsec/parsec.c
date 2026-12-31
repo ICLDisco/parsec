@@ -2063,31 +2063,8 @@ parsec_release_dep_fct(parsec_execution_stream_t *es,
                 if( 0 == output->count_bits ) {
                     output->data = *data;
                     assert(output->data.data_future == NULL);
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-                    /* Now everything is a reshaping entry */
-                    /* Check if we need to reshape before sending */
-                    if(parsec_is_CTL_dep(output->data)) { /* CTL DEP */
-                        output->data.data_future = NULL;
-                        output->data.repo = NULL;
-                        output->data.repo_key = -1;
-                    } else {
-                        /* Get reshape from whatever repo it has been set up into */
-                        output->data.data_future = (parsec_datacopy_future_t*)target_dc;
-                        output->data.repo = target_repo;
-                        output->data.repo_key = target_repo_entry->ht_item.key;
-                        PARSEC_DEBUG_VERBOSE(4, parsec_debug_output,
-                                             "th%d RESHAPE_PROMISE SETUP FOR REMOTE DEPS [%p:%p] for INLINE REMOTE %s fut %p",
-                                             es->th_id, output->data.data, (output->data.data)->dtt,
-                                             (target_repo == successor_repo? "UNFULFILLED" : "FULFILLED"),
-                                             output->data.data_future);
-                    }
-#endif
                 } else {
                     assert(output->data.data == data->data);
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-                    /* There's a reshape entry that is not being managed. */
-                    assert( !((entry_for_reshapping != NULL) && (entry_for_reshapping->data[dst_flow->flow_index] != NULL)) );
-#endif
                 }
                 output->count_bits++;
                 if(newcontext->priority > output->priority) {
@@ -2098,10 +2075,6 @@ parsec_release_dep_fct(parsec_execution_stream_t *es,
             }  /* otherwise the bit is already flipped, the peer is already part of the propagation. */
             else{
                 assert(output->data.data == data->data);
-#ifdef PARSEC_RESHAPE_BEFORE_SEND_TO_REMOTE
-                /* There's a reshape entry that is not being managed. */
-                assert( !((entry_for_reshapping != NULL) && (entry_for_reshapping->data[dst_flow->flow_index] != NULL)) );
-#endif
             }
 
         }
@@ -2173,7 +2146,9 @@ parsec_task_snprintf( char* str, size_t size,
     if( index >= size ) return str;
     for( i = 0; i < tc->nb_flows; i++ ) {
         char *prefix = (i == 0) ? "" : ", ";
-        if ((NULL == task->data[i].data_in) || (NULL == task->data[i].data_in->original))
+        /* Until data_lookup, data_in is what the repository slot holds: maybe a promise */
+        if ((NULL == task->data[i].data_in) || parsec_repo_slot_is_promise(task->data[i].data_in) ||
+            (NULL == task->data[i].data_in->original))
             index += snprintf(str + index, size - index, "%s*", prefix);
         else
             index += snprintf(str + index, size - index, "%s%"PRIx64, prefix, task->data[i].data_in->original->key);

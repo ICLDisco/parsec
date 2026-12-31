@@ -117,6 +117,26 @@ if( MPI_C_FOUND )
 endif()
 parsec_addtest_cmd(collections/reshape/shape_arena_size ${SHM_TEST_CMD_LIST} collections/reshape/shape_arena_size -c 2)
 
+# Edge tiles of a LAPACK storage: short columns can be read into full tiles,
+# short rows cannot and must say so.
+parsec_addtest_cmd(collections/reshape/lapack_boundary:short_cols ${SHM_TEST_CMD_LIST} collections/reshape/lapack_boundary 8 10)
+parsec_addtest_cmd(collections/reshape/lapack_boundary:short_rows ${SHM_TEST_CMD_LIST} collections/reshape/lapack_boundary 10 10)
+set_tests_properties(collections/reshape/lapack_boundary:short_rows PROPERTIES
+    PASS_REGULAR_EXPRESSION "a tile with fewer rows than a full one" TIMEOUT 60)
+if( MPI_C_FOUND )
+  parsec_addtest_cmd(collections/reshape/lapack_boundary:send:mp ${MPI_TEST_CMD_LIST} 2 collections/reshape/lapack_boundary 10 8 send)
+  set_tests_properties(collections/reshape/lapack_boundary:send:mp PROPERTIES
+      PASS_REGULAR_EXPRESSION "of a tile with fewer rows than a full one" TIMEOUT 60)
+  # The same with the data received by rendezvous
+  parsec_addtest_cmd(collections/reshape/lapack_boundary:send_rdv:mp ${MPI_TEST_CMD_LIST} 2 collections/reshape/lapack_boundary 10 8 send -- --mca runtime_comm_short_limit 0)
+  set_tests_properties(collections/reshape/lapack_boundary:send_rdv:mp PROPERTIES
+      PASS_REGULAR_EXPRESSION "of a tile with fewer rows than a full one" TIMEOUT 60)
+  # Short columns arrive in place
+  parsec_addtest_cmd(collections/reshape/lapack_boundary:send_cols:mp ${MPI_TEST_CMD_LIST} 2 collections/reshape/lapack_boundary 8 10 send)
+  # A matching receive type keeps working: tiles smaller than the default
+  parsec_addtest_cmd(collections/reshape/lapack_boundary:send_exact:mp ${MPI_TEST_CMD_LIST} 2 collections/reshape/lapack_boundary 8 8 send)
+endif()
+
 if( MPI_C_FOUND )
   parsec_addtest_cmd(collections/matrix/band ${MPI_TEST_CMD_LIST} 8 collections/two_dim_band/testing_band -N 3200 -T 160 -P 4 -s 5 -S 10 -p 2 -f 2 -F 10 -b 2)
 else( MPI_C_FOUND )

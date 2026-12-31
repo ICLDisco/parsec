@@ -230,7 +230,7 @@ int __parsec_execute( parsec_execution_stream_t* es,
                                  task->selected_device->device_index, task->selected_device->name,
                                  copy);
                 }
-                assert(PARSEC_DATA_COHERENCY_INVALID != copy->original->device_copies[0]->coherency_state);
+                assert(copy->original->device_copies[0]->valid);
                 /* A PARSEC_FLOW_CONCURRENT_WRITE flow shares its copy with the other tasks of its
                  * run (DTD's PARSEC_ATOMIC_WRITE): those that executed on the host before this one
                  * have written the host copy and bumped its version. It may be ahead of the copy

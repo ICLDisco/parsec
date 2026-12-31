@@ -2,6 +2,7 @@
 # Copyright (c) 2026      NVIDIA Corporation.  All rights reserved.
 #
 
+add_subdirectory(data_overhead)
 add_subdirectory(scheduling)
 add_Subdirectory(cuda)
 add_subdirectory(nb_tasks)
