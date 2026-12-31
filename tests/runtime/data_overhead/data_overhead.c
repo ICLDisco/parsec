@@ -46,8 +46,12 @@ run_ptg(parsec_context_t *parsec, parsec_tiled_matrix_t *dcA, const char *patter
                                       (0 == strcmp(pattern, "chain")) ? size : 0,
                                       (0 == strcmp(pattern, "pipe")) ? size : 0,
                                       (0 == strcmp(pattern, "fan")) ? size : 0,
-                                      nb_readers);
+                                      nb_readers,
+                                      (0 == strcmp(pattern, "convert")) ? size : 0);
     parsec_matrix_adt_define_rect(&tp->arenas_datatypes[PARSEC_data_overhead_ptg_DEFAULT_ADT_IDX],
+                                  parsec_datatype_double_complex_t,
+                                  TILE_ELEMENTS, 1, TILE_ELEMENTS);
+    parsec_matrix_adt_define_rect(&tp->arenas_datatypes[PARSEC_data_overhead_ptg_OTHER_ADT_IDX],
                                   parsec_datatype_double_complex_t,
                                   TILE_ELEMENTS, 1, TILE_ELEMENTS);
 
@@ -59,6 +63,7 @@ run_ptg(parsec_context_t *parsec, parsec_tiled_matrix_t *dcA, const char *patter
     PARSEC_CHECK_ERROR(rc, "parsec_context_wait");
 
     parsec_matrix_adt_destruct_free_type(&tp->arenas_datatypes[PARSEC_data_overhead_ptg_DEFAULT_ADT_IDX]);
+    parsec_matrix_adt_destruct_free_type(&tp->arenas_datatypes[PARSEC_data_overhead_ptg_OTHER_ADT_IDX]);
     parsec_taskpool_free(&tp->super);
 }
 
@@ -117,7 +122,7 @@ main(int argc, char *argv[])
     int size, nb_readers, rank, world, rc;
 
     if( argc < 3 ) {
-        fprintf(stderr, "usage: %s chain|pipe|fan|dtd-chain|dtd-fan <size> [readers]\n", argv[0]);
+        fprintf(stderr, "usage: %s chain|pipe|fan|convert|dtd-chain|dtd-fan <size> [readers]\n", argv[0]);
         return EXIT_FAILURE;
     }
     pattern = argv[1];

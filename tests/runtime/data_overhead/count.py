@@ -27,6 +27,7 @@ PATTERNS = {
     "chain": lambda size: size,
     "pipe": lambda size: 2 * size,
     "fan": lambda size: size * (1 + READERS),
+    "convert": lambda size: 2 * size,
     "dtd-chain": lambda size: size,
     "dtd-fan": lambda size: size * (1 + READERS),
 }

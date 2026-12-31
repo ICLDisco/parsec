@@ -15,6 +15,7 @@ NCHAIN  [type = int]
 NPIPE   [type = int]
 NFAN    [type = int]
 NR      [type = int]
+NCONV   [type = int]
 
 /* One tile modified in place by a chain of tasks. */
 CHAIN(k)
@@ -70,5 +71,28 @@ READER(k, r)
 
 READ A <- A WRITER(k)
 CTL C  -> (k < NFAN-1) ? C WRITER(k+1)
+BODY
+END
+
+/* A tile whose reader asks for another datatype, then its next writer. */
+SOURCE(k)
+  k = 0 .. NCONV-1
+
+: descA(0, 0)
+
+RW A  <- (k == 0) ? descA(0, 0) : A SOURCE(k-1)
+      -> A CONVERT(k)
+      -> (k < NCONV-1) ? A SOURCE(k+1) : descA(0, 0)
+CTL C <- (k > 0) ? C CONVERT(k-1)
+BODY
+END
+
+CONVERT(k)
+  k = 0 .. NCONV-1
+
+: descA(0, 0)
+
+READ A <- A SOURCE(k)     [type = OTHER]
+CTL C  -> (k < NCONV-1) ? C SOURCE(k+1)
 BODY
 END
