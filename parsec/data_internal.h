@@ -110,14 +110,10 @@ struct parsec_data_copy_s {
     void                        *device_private;     /**< The pointer to the device-specific data.
                                                       *   Overlay data distributions assume that arithmetic
                                                       *   can be done on these pointers. */
-    parsec_data_status_t         data_transfer_status;  /**< Have we scheduled a communication to update this data yet?
-                                                      *   Possible values are NOT_TRANSFER, UNDER_TRANSFER, TRANSFER_COMPLETE.
-                                                      *   NB: this closely follows, but is not equivalent, to
-                                                      *   an invalid copy. A data copy that is 'under transfer' is
-                                                      *   always invalid. However, a data copy that is invalid could be
-                                                      *   so for many reasons, not necessarily because a transfer is ongoing.
-                                                      *   We use this transfer_status to guard scheduling multiple transfers
-                                                      *   on the same data. */
+    uint8_t                      filling;            /**< Set while a transfer or a receive brings a value
+                                                      *   in, to start one at most per copy. A copy being
+                                                      *   filled cannot be read, but an invalid copy is not
+                                                      *   necessarily being filled. */
     parsec_dep_layout_t          layout;             /**< What this copy holds, and what a dependency that does not say
                                                       *   otherwise sends of it: its datatype, one element at
                                                       *   displacement 0. A copy received as AUTO
@@ -171,7 +167,7 @@ static inline int parsec_data_copy_is_placeholder(const parsec_data_copy_t *copy
 }
 
 /*
- * The state of a data copy (version, validity, transfer status, readers,
+ * The state of a data copy (version, validity, filling, readers,
  * writers) and the owner of a data change only through data.c and the
  * functions below. They are inline: each is the field update it names, with
  * no test or atomic of its own beyond what the name says.
@@ -228,35 +224,28 @@ static inline int parsec_data_copy_leave_writers(parsec_data_copy_t *copy)
     return 1 == parsec_atomic_fetch_dec_int32(&copy->writers);
 }
 
-/* Transfer status. */
+/* Transfers. */
 static inline void parsec_data_copy_begin_transfer(parsec_data_copy_t *copy)
 {
-    copy->data_transfer_status = PARSEC_DATA_STATUS_UNDER_TRANSFER;
+    copy->filling = 1;
 }
 
+/** Nothing is in flight anymore, whether or not a value arrived. */
 static inline void parsec_data_copy_end_transfer(parsec_data_copy_t *copy)
 {
-    copy->data_transfer_status = PARSEC_DATA_STATUS_COMPLETE_TRANSFER;
-}
-
-/** Nothing is in flight and nothing was brought in. */
-static inline void parsec_data_copy_reset_transfer(parsec_data_copy_t *copy)
-{
-    copy->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+    copy->filling = 0;
 }
 
 /* A message coming into a copy. */
 static inline void parsec_data_copy_begin_receive(parsec_data_copy_t *copy)
 {
     parsec_data_copy_begin_transfer(copy);
-    copy->flags |= PARSEC_DATA_FLAG_TRANSIT;
 }
 
 static inline void parsec_data_copy_end_receive(parsec_data_copy_t *copy)
 {
     copy->valid = 1;
     copy->dirty = 1;
-    copy->flags &= ~PARSEC_DATA_FLAG_TRANSIT;
     parsec_data_copy_end_transfer(copy);
 }
 

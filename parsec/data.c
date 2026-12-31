@@ -30,7 +30,7 @@ static void parsec_data_copy_construct(parsec_data_copy_t* obj)
     obj->original             = NULL;
     obj->device_private       = NULL;
     obj->arena_chunk          = NULL;
-    obj->data_transfer_status = PARSEC_DATA_STATUS_NOT_TRANSFER;
+    obj->filling              = 0;
     obj->layout.datatype      = PARSEC_DATATYPE_NULL;
     obj->layout.count         = 1;
     obj->layout.displ         = 0;
@@ -391,7 +391,7 @@ int parsec_data_mark_modified(parsec_data_t *data, uint32_t device)
         /* Only the accelerator manager can move a cached copy to its dirty list. */
         rc = PARSEC_ERR_NOT_SUPPORTED;
     } else if( (0 != copy->readers) || (0 != copy->writers) ||
-               (PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status) ) {
+               (copy->filling) ) {
         rc = PARSEC_ERR_BUSY;
     } else {
         parsec_data_mark_modified_locked(data, device, 1);
@@ -426,7 +426,7 @@ void parsec_data_end_transfer_ownership_to_copy(parsec_data_t* data,
                          "DEV[%d]: end transfer ownership of data %p to copy %p in mode %d",
                          device, data, copy, access_mode);
     assert( NULL != copy );
-    assert(copy->data_transfer_status != PARSEC_DATA_STATUS_UNDER_TRANSFER /* this must be set by the caller */);
+    assert(!copy->filling /* this must be set by the caller */);
     if( PARSEC_FLOW_ACCESS_RW & access_mode ) {
         copy->valid = 1;
         copy->dirty |= (0 != (PARSEC_FLOW_ACCESS_WRITE & access_mode));
@@ -506,30 +506,24 @@ int parsec_data_start_transfer_ownership_to_copy(parsec_data_t* data,
 
     assert( -1 != valid_copy );
     /* transfer is required, mark the destination copy invalid until
-     * end_transfer_ownership removes the UNDER_TRANSFER flag. */
+     * end_transfer_ownership removes the filling bit. */
     parsec_data_copy_invalidate(copy);
     return valid_copy;
 }
 
 void parsec_data_copy_dump(parsec_data_copy_t* copy)
 {
-    char *transfer = "---", flags[] = "-----";
-    switch(copy->data_transfer_status) {
-        case PARSEC_DATA_STATUS_NOT_TRANSFER: transfer = "no"; break;
-        case PARSEC_DATA_STATUS_UNDER_TRANSFER: transfer = "yes"; break;
-        case PARSEC_DATA_STATUS_COMPLETE_TRANSFER: transfer = "no"; break;
-    }
+    char flags[] = "----";
     if (copy->flags & PARSEC_DATA_FLAG_ARENA) flags[0] = 'A';
-    if (copy->flags & PARSEC_DATA_FLAG_TRANSIT) flags[1] = 'T';
-    if (copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED) flags[2] = 'P';
-    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_MANAGED) flags[3] = 'M';
-    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) flags[4] = 'O';
+    if (copy->flags & PARSEC_DATA_FLAG_CPU_MIRROR_PROTECTED) flags[1] = 'P';
+    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_MANAGED) flags[2] = 'M';
+    if (copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED) flags[3] = 'O';
 
 
     parsec_debug_verbose(0, 0, "%s  [%d]: copy %p [ref %d] %s readers %d version %u transit %s flags %s\n"
                                "          older %p orig %p [%llx] arena %p dev_priv %p\n",
                          ((NULL != copy->original) && (copy->original->owner_device == copy->device_index)) ? "*" : " ",
-                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, copy->valid ? "valid" : "invalid", copy->readers, copy->version, transfer, flags,
+                         (int)copy->device_index, copy, copy->super.super.obj_reference_count, copy->valid ? "valid" : "invalid", copy->readers, copy->version, copy->filling ? "yes" : "no", flags,
                          (void *)copy->older, (void *)copy->original,
                          (NULL != copy->original) ? (unsigned long)copy->original->key : (unsigned long)-1, (void *)copy->arena_chunk, copy->device_private);
 }
@@ -817,7 +811,7 @@ int parsec_data_release_self_contained_data_ext(parsec_data_t *data, int32_t ext
          * reads from, which for a copy being filled is the source, not this
          * one.
          */
-        if( PARSEC_DATA_STATUS_UNDER_TRANSFER == copy->data_transfer_status ) {
+        if( copy->filling ) {
             parsec_data_copy_unclaim(copy);
             break;
         }

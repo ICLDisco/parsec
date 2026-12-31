@@ -96,7 +96,7 @@ static int check_copy(parsec_data_t *data, unsigned int gpu_index, int expected,
         parsec_fatal("%s: user CUDA copy was replaced or taken over by PaRSEC", phase);
     if( user_copy->version != parsec_data_get_copy(data, 0)->version ||
         !user_copy->valid ||
-        PARSEC_DATA_STATUS_UNDER_TRANSFER == user_copy->data_transfer_status )
+        user_copy->filling )
         parsec_fatal("%s: user CUDA copy not current at taskpool completion", phase);
     /* The copy's intrusive links must still form a singleton, off both device LRUs. */
     if( user_copy->super.list_next != &user_copy->super || user_copy->super.list_prev != &user_copy->super )

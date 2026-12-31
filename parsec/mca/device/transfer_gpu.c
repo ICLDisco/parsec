@@ -455,7 +455,7 @@ parsec_gpu_create_w2r_task_for_copy(parsec_device_gpu_module_t *gpu_device,
     available = (gpu_copy->flags & PARSEC_DATA_FLAG_PARSEC_OWNED)
         ? (((parsec_list_item_t*)gpu_copy)->list_next != (parsec_list_item_t*)gpu_copy)
         : (0 == gpu_copy->readers && 0 == gpu_copy->writers &&
-           PARSEC_DATA_STATUS_UNDER_TRANSFER != gpu_copy->data_transfer_status);
+           !gpu_copy->filling);
     if( available && (NULL == original->device_copies[0]) ) {
         /* The data was never on the host, or let go of its copy there: the
          * value is written back into a copy made for it, as it would be for a
@@ -557,7 +557,7 @@ int parsec_gpu_complete_w2r_task(parsec_device_gpu_module_t *gpu_device,
         /* The host bytes are final, whichever of the two the write-back turned
          * out to be, so the mirror this transfer had taken goes back to the
          * readers that were kept out of it. */
-        assert(PARSEC_DATA_STATUS_UNDER_TRANSFER == cpu_copy->data_transfer_status);
+        assert(cpu_copy->filling);
         parsec_data_copy_end_transfer(cpu_copy);
         parsec_data_copy_unclaim(cpu_copy);
         /* A reader that waited for the mirror runs from here on, and the last

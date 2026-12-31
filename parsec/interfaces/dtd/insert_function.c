@@ -229,7 +229,7 @@ parsec_dtd_copy_is_readable(const parsec_data_copy_t *copy)
 {
     return (NULL != copy) &&
            copy->valid &&
-           (PARSEC_DATA_STATUS_UNDER_TRANSFER != copy->data_transfer_status);
+           (!copy->filling);
 }
 
 /**

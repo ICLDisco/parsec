@@ -421,7 +421,7 @@ and is mergeable.
 | 2 | Layout on every copy | `dtt` and `auto_*` read from it |
 | 3 | One asynchronous `move`; reshape and staging use it; collection hooks; receive rule | [#920], [#919], [#898] closed |
 | 4 | Coherency states replaced by `valid` and `dirty`. Done. | `coherency_state` deleted |
-| 5 | Replica states and pins | sentinel, transfer status and most flags deleted |
+| 5 | Replica states and pins. Transfer status done | sentinel, transfer status and most flags deleted |
 | 6 | Versions inside a datum, linked by `older`; dependencies carry versions (PTG repositories, DTD tiles, device, communication) | `version` counter and self-contained release deleted |
 | 7 | Taskpool version chains on one rank; datum sources | |
 | 8 | Distributed version chains | |
@@ -443,6 +443,11 @@ Two parts of the first stage 4 moved later:
   write would break the performance gate.
 - Datum sources go to stage 7. "The source is updated only on an explicit flush and at
   context wait" needs a flush ordered after the earlier taskpools.
+
+Of stage 5, the transfer status is now a `filling` bit and the flag that marked a message
+in flight, written and never read, is gone. The readers sentinel and the other flags wait
+for stage 6: what tells a device it may reclaim a buffer is the consumer count of its
+version, and until that exists `readers` and its claim remain the mechanism.
 
 Stage 6 is the largest and hardest to split.
 If taskpool ordering is needed before stage 7, [#858] provides it for PTG, through
