@@ -244,6 +244,13 @@ int parsec_select_best_device( parsec_task_t* this_task ) {
     if( this_task->selected_device ) {
         PARSEC_DEBUG_VERBOSE(30, parsec_device_output, "%s: Task %s a-priori selected_device %d:%s",
                              __func__, tmp, this_task->selected_device->device_index, this_task->selected_device->name);
+        /* Like the CPU-only shortcut below, which does not require the CPU in
+         * the devices of the taskpool: the startup task of a taskpool whose
+         * task classes all run on GPUs comes back here when its hook returns
+         * PARSEC_HOOK_RETURN_AGAIN. */
+        if( (PARSEC_DEV_CPU == this_task->selected_device->type) &&
+            !(tp->devices_index_mask & (1 << this_task->selected_device->device_index)) )
+            return PARSEC_SUCCESS;
         goto device_selected;
     }
 
