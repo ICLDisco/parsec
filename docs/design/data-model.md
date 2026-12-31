@@ -476,6 +476,7 @@ edge. DTD tests and production code declare their accesses correctly in what was
    object per written flow adds an allocation and an atomic per task, against the gate.
    Versions embedded in the entry avoid that, but each then needs its own count for a
    writer to wait for its own readers only.
+   A proposed answer, and a plan for the stage, are in [data-model-stage6.md](data-model-stage6.md).
 
 [#720]: https://github.com/ICLDisco/parsec/pull/720
 [#858]: https://github.com/ICLDisco/parsec/pull/858
